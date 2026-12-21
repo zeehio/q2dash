@@ -1,0 +1,19 @@
+[package]
+name = "dash-exec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dash-ir = { path = "../dash-ir" }
+dash-plan = { path = "../dash-plan" }
+dash-runtime = { path = "../dash-runtime" }
+dash-semantics = { path = "../dash-semantics" }
+ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+dash-pred = { path = "../dash-pred" }
+dash-q2-adapter = { path = "../dash-q2-adapter" }

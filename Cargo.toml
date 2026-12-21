@@ -8,6 +8,7 @@ members = [
     "crates/dash-runtime",
     "crates/dash-render",
     "crates/dash-plan",
+    "crates/dash-exec",
 ]
 resolver = "2"
 
