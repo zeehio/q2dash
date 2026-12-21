@@ -136,6 +136,21 @@ impl Runtime {
         }
     }
 
+    /// Render an arbitrary SQL template with the current parameter values
+    /// (parameter/dimension/model/metric references allowed, no selection
+    /// filters applied). Useful for validating parameter choice queries and
+    /// other standalone SQL snippets.
+    pub fn render_sql(&self, template: &str) -> Result<String, RuntimeError> {
+        let mut stack = Vec::new();
+        self.render_sql_template_inner(
+            template,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            true,
+            &mut stack,
+        )
+    }
+
     /// Render a dimension expression with current parameters.
     pub fn render_dimension(&self, name: &str) -> Result<String, RuntimeError> {
         let mut stack = Vec::new();
