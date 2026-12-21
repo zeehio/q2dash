@@ -34,7 +34,13 @@ impl Literal {
                     Err(PredError::UnsupportedJson(value.clone()))
                 }
             }
-            serde_json::Value::String(s) => Ok(Literal::String(s.clone())),
+            serde_json::Value::String(s) => {
+                if s.contains('\0') {
+                    Err(PredError::NulByte)
+                } else {
+                    Ok(Literal::String(s.clone()))
+                }
+            }
             other => Err(PredError::UnsupportedJson(other.clone())),
         }
     }
@@ -54,15 +60,7 @@ impl Literal {
                     "NULL".to_string()
                 }
             }
-            Literal::String(s) => {
-                let escaped = s.replace('\'', "''");
-                match dialect {
-                    // Databricks accepts ANSI single-quoted string literals.
-                    Dialect::Databricks | Dialect::Ansi | Dialect::DuckDb | Dialect::Sqlite => {
-                        format!("'{escaped}'")
-                    }
-                }
-            }
+            Literal::String(s) => dialect.string_literal(s),
         }
     }
 }
@@ -95,6 +93,8 @@ pub fn render_json_param(value: &serde_json::Value, dialect: Dialect) -> Result<
 pub enum PredError {
     #[error("unsupported JSON value in SQL predicate: {0}")]
     UnsupportedJson(serde_json::Value),
+    #[error("string literal contains a NUL byte and cannot be rendered safely")]
+    NulByte,
     #[error("a parameter cannot be rendered as a single SQL literal: {0}")]
     NonScalarParam(String),
     #[error("selection has columns {columns:?} but a row has {row_len} values")]
@@ -107,14 +107,64 @@ pub enum PredError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
     Ansi,
-    Databricks,
-    DuckDb,
     Sqlite,
+    DuckDb,
+    /// Databricks / Spark SQL: backtick identifiers, backslash string escapes.
+    Databricks,
+    MySql,
+    BigQuery,
+    ClickHouse,
+    /// Double-quoted identifiers but backslash string escapes.
+    Snowflake,
+    Redshift,
+    /// Bracketed identifiers, doubled single-quote escapes.
+    MsSql,
 }
 
 impl Dialect {
+    /// Whether the backend treats a backslash inside a string literal as an
+    /// escape character (following ggsql's dialect definitions).
+    pub fn uses_backslash_escapes(self) -> bool {
+        matches!(
+            self,
+            Dialect::Databricks
+                | Dialect::MySql
+                | Dialect::BigQuery
+                | Dialect::ClickHouse
+                | Dialect::Snowflake
+                | Dialect::Redshift
+        )
+    }
+
     pub fn quote_ident(self, ident: &str) -> String {
-        format!("\"{}\"", ident.replace('"', "\"\""))
+        match self {
+            Dialect::Databricks | Dialect::MySql | Dialect::BigQuery | Dialect::ClickHouse => {
+                format!("`{}`", ident.replace('`', "``"))
+            }
+            Dialect::MsSql => format!("[{}]", ident.replace(']', "]]")),
+            Dialect::Ansi
+            | Dialect::Sqlite
+            | Dialect::DuckDb
+            | Dialect::Snowflake
+            | Dialect::Redshift => format!("\"{}\"", ident.replace('"', "\"\"")),
+        }
+    }
+
+    /// Render a string literal using the backend's escaping rules.
+    pub fn string_literal(self, value: &str) -> String {
+        if self.uses_backslash_escapes() {
+            format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+        } else {
+            format!("'{}'", value.replace('\'', "''"))
+        }
+    }
+
+    pub fn boolean_literal(self, value: bool) -> String {
+        if value {
+            "TRUE".to_string()
+        } else {
+            "FALSE".to_string()
+        }
     }
 }
 
@@ -421,14 +471,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strings_are_escaped() {
+    fn strings_are_escaped_per_dialect() {
+        let literal = Literal::String("O'Hare".into());
+        assert_eq!(literal.to_sql(Dialect::Ansi), "'O''Hare'");
+        assert_eq!(literal.to_sql(Dialect::Sqlite), "'O''Hare'");
+        assert_eq!(literal.to_sql(Dialect::Databricks), "'O\\'Hare'");
+        assert_eq!(literal.to_sql(Dialect::BigQuery), "'O\\'Hare'");
+        assert_eq!(literal.to_sql(Dialect::Snowflake), "'O\\'Hare'");
+
+        // Backslashes must be doubled on backslash-escaping backends so they
+        // cannot consume the closing quote, and are literal on ANSI backends.
+        let tricky = Literal::String("a\\b'c".into());
+        assert_eq!(tricky.to_sql(Dialect::Ansi), "'a\\b''c'");
+        assert_eq!(tricky.to_sql(Dialect::Databricks), "'a\\\\b\\'c'");
+        assert_eq!(tricky.to_sql(Dialect::MsSql), "'a\\b''c'");
+
         let p = Predicate::eq("region", Literal::String("O'Hare".into()));
         // Direct expressions are used verbatim; escaping is the literal's job.
         assert_eq!(p.render_sql(Dialect::Ansi), "(region = 'O''Hare')");
-        assert_eq!(
-            Literal::String("O'Hare".into()).to_sql(Dialect::Databricks),
-            "'O''Hare'"
-        );
+    }
+
+    #[test]
+    fn identifiers_are_quoted_per_dialect() {
+        assert_eq!(Dialect::Ansi.quote_ident("a\"b"), "\"a\"\"b\"");
+        assert_eq!(Dialect::Databricks.quote_ident("a`b"), "`a``b`");
+        assert_eq!(Dialect::MsSql.quote_ident("a]b"), "[a]]b]");
     }
 
     #[test]
@@ -575,6 +642,10 @@ mod tests {
             Literal::Integer(3)
         );
         assert!(Literal::from_json(&serde_json::json!([1, 2])).is_err());
+        assert!(matches!(
+            Literal::from_json(&serde_json::json!("bad\u{0}value")),
+            Err(PredError::NulByte)
+        ));
     }
 
     #[test]
@@ -590,7 +661,7 @@ mod tests {
         assert_eq!(
             render_json_param(&serde_json::json!(["North", "O'Hare"]), Dialect::Databricks)
                 .unwrap(),
-            "('North', 'O''Hare')"
+            "('North', 'O\\'Hare')"
         );
         assert_eq!(
             render_json_param(&serde_json::json!([]), Dialect::Databricks).unwrap(),
