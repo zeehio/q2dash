@@ -187,6 +187,11 @@ body { margin: 0; padding: 24px; font-family: system-ui, -apple-system, "Segoe U
 .plot-card svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
 .input-placeholder label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 4px; }
 .input-placeholder select { width: 100%; padding: 6px 8px; border: 1px solid #cfd6dc; border-radius: 6px; background: #fff; }
+.input-placeholder input[type="text"], .input-placeholder input[type="search"], .input-placeholder input[type="date"] { width: 100%; padding: 6px 8px; border: 1px solid #cfd6dc; border-radius: 6px; }
+.range-row { display: flex; align-items: center; gap: 8px; }
+.range-row input[type="range"] { flex: 1; }
+.date-range { display: flex; align-items: center; gap: 6px; }
+.date-range input[type="date"] { flex: 1; min-width: 0; }
 .text-card p { margin: 0; white-space: pre-wrap; }
 .error { color: #b42318; background: #fef3f2; border: 1px solid #fecdca; border-radius: 6px; padding: 10px; }
 table { border-collapse: collapse; }
@@ -212,10 +217,34 @@ const INTERACTIVE_JS: &str = r#"
     }
     window.location.reload();
   }
+  function paramValue(target) {
+    if (target.matches('select[multiple]')) {
+      return Array.from(target.selectedOptions).map((option) => option.value);
+    }
+    if (target.matches('input[type="checkbox"]')) {
+      return target.checked;
+    }
+    if (target.matches('input[type="number"], input[type="range"]')) {
+      return Number(target.value);
+    }
+    if (target.matches('input[type="date"][data-param-part]')) {
+      const container = target.closest('.input-placeholder');
+      if (container) {
+        return Array.from(container.querySelectorAll('input[type="date"][data-param]')).map(
+          (element) => element.value
+        );
+      }
+    }
+    return target.value;
+  }
   document.addEventListener('change', (event) => {
     const target = event.target;
-    if (target && target.matches && target.matches('select[data-param]')) {
-      post({ type: 'set_param', name: target.dataset.param, value: target.value });
+    if (target && target.matches && target.matches('select[data-param], input[data-param]')) {
+      if (target.matches('input[type="range"]')) {
+        const output = target.parentElement && target.parentElement.querySelector('output');
+        if (output) output.textContent = target.value;
+      }
+      post({ type: 'set_param', name: target.dataset.param, value: paramValue(target) });
     }
   });
   document.addEventListener('click', (event) => {
@@ -588,6 +617,13 @@ fn render_ggsql_table<R: Reader>(
     }
 }
 
+fn json_scalar_string(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 fn render_input<R: Reader>(
     dashboard: &Dashboard,
     executor: &Executor<R>,
@@ -601,14 +637,12 @@ fn render_input<R: Reader>(
         ));
     };
     let label = param.label.clone().unwrap_or_else(|| input.param.clone());
-    let mut choices: Vec<String> = param
-        .choices
-        .iter()
-        .map(|choice| match choice {
-            serde_json::Value::String(s) => s.clone(),
-            other => other.to_string(),
-        })
-        .collect();
+    let param_name_raw = input.param.clone();
+    let param_name = escape_attr(&param_name_raw);
+    let control_id = format!("control-{}", escape_attr(&param_name_raw));
+    let disabled = if options.interactive { "" } else { " disabled" };
+
+    let mut choices: Vec<String> = param.choices.iter().map(json_scalar_string).collect();
     if choices.is_empty() {
         if let Some(sql) = &param.from {
             if let Ok(df) = executor.execute_warehouse_sql(sql) {
@@ -620,18 +654,17 @@ fn render_input<R: Reader>(
             }
         }
     }
-    let selected = param
-        .default
-        .as_ref()
-        .map(|value| match value {
-            serde_json::Value::String(s) => s.clone(),
-            other => other.to_string(),
-        })
-        .unwrap_or_default();
+    let selected_values: Vec<String> = match &param.default {
+        Some(serde_json::Value::Array(items)) => items.iter().map(json_scalar_string).collect(),
+        Some(value) => vec![json_scalar_string(value)],
+        None => Vec::new(),
+    };
+    let selected = selected_values.first().cloned().unwrap_or_default();
+    let is_selected = |choice: &String| selected_values.iter().any(|value| value == choice);
     let option_tags = choices
         .iter()
         .map(|choice| {
-            let selected_attr = if choice == &selected { " selected" } else { "" };
+            let selected_attr = if is_selected(choice) { " selected" } else { "" };
             format!(
                 "<option value=\"{}\"{}>{}</option>",
                 escape_attr(choice),
@@ -641,15 +674,53 @@ fn render_input<R: Reader>(
         })
         .collect::<Vec<_>>()
         .join("");
-    let disabled = if options.interactive { "" } else { " disabled" };
-    let param_name = escape_attr(&input.param);
-    Ok(format!(
-        "<div class=\"input-placeholder\"><label>{}</label><select data-param=\"{}\"{}>{}</select></div>",
-        escape_html(&label),
-        param_name,
-        disabled,
-        option_tags
-    ))
+    let label_html = escape_html(&label);
+
+    let body = match param.kind {
+        dash_ir::ParamKind::Select => format!(
+            "<label for=\"{control_id}\">{label_html}</label><select id=\"{control_id}\" data-param=\"{param_name}\"{disabled}>{option_tags}</select>"
+        ),
+        dash_ir::ParamKind::MultiSelect => format!(
+            "<label for=\"{control_id}\">{label_html}</label><select id=\"{control_id}\" data-param=\"{param_name}\" multiple size=\"4\"{disabled}>{option_tags}</select>"
+        ),
+        dash_ir::ParamKind::Slider => {
+            let min = param.min.unwrap_or(0.0);
+            let max = param.max.unwrap_or(100.0);
+            let step = param.step.unwrap_or(1.0);
+            let value = if selected.is_empty() {
+                min.to_string()
+            } else {
+                selected.clone()
+            };
+            format!(
+                "<label for=\"{control_id}\">{label_html}</label><div class=\"range-row\"><input id=\"{control_id}\" type=\"range\" data-param=\"{param_name}\" min=\"{min}\" max=\"{max}\" step=\"{step}\" value=\"{value}\"{disabled}><output for=\"{control_id}\">{value}</output></div>"
+            )
+        }
+        dash_ir::ParamKind::Toggle => {
+            let checked = if selected == "true" { " checked" } else { "" };
+            format!(
+                "<label class=\"toggle\"><input id=\"{control_id}\" type=\"checkbox\" data-param=\"{param_name}\"{checked}{disabled}> <span>{label_html}</span></label>"
+            )
+        }
+        dash_ir::ParamKind::Search => format!(
+            "<label for=\"{control_id}\">{label_html}</label><input id=\"{control_id}\" type=\"search\" data-param=\"{param_name}\" value=\"{}\"{disabled}>",
+            escape_attr(&selected)
+        ),
+        dash_ir::ParamKind::Text => format!(
+            "<label for=\"{control_id}\">{label_html}</label><input id=\"{control_id}\" type=\"text\" data-param=\"{param_name}\" value=\"{}\"{disabled}>",
+            escape_attr(&selected)
+        ),
+        dash_ir::ParamKind::DateRange => {
+            let start = selected_values.first().cloned().unwrap_or_default();
+            let finish = selected_values.get(1).cloned().unwrap_or_default();
+            format!(
+                "<label for=\"{control_id}-start\">{label_html}</label><div class=\"date-range\"><input id=\"{control_id}-start\" type=\"date\" data-param=\"{param_name}\" data-param-part=\"start\" value=\"{}\"{disabled}><span>to</span><input id=\"{control_id}-end\" type=\"date\" data-param=\"{param_name}\" data-param-part=\"end\" value=\"{}\"{disabled}></div>",
+                escape_attr(&start),
+                escape_attr(&finish)
+            )
+        }
+    };
+    Ok(format!("<div class=\"input-placeholder\">{body}</div>"))
 }
 
 fn metric_value<R: Reader>(
@@ -1099,6 +1170,138 @@ FORMAT revenue LABEL * => '{:num %.0f}'
         assert!(
             !html.contains("async function post(payload)"),
             "hybrid mode should use the module client, not the old server-only script: {html}"
+        );
+    }
+
+    #[test]
+    fn renders_all_parameter_control_types() {
+        use dash_ir::{Frontmatter, InputControl, Param, ParamKind, StringMap};
+
+        let param = |kind: ParamKind| Param {
+            label: None,
+            kind,
+            default: None,
+            from: None,
+            choices: vec![],
+            min: None,
+            max: None,
+            step: None,
+        };
+        let mut fm = Frontmatter::default();
+        let mut region = param(ParamKind::Select);
+        region.choices = vec![serde_json::json!("North"), serde_json::json!("South")];
+        region.default = Some(serde_json::json!("North"));
+        fm.params.insert("region".into(), region);
+
+        let mut regions = param(ParamKind::MultiSelect);
+        regions.choices = vec![serde_json::json!("North"), serde_json::json!("South")];
+        regions.default = Some(serde_json::json!(["North", "South"]));
+        fm.params.insert("regions".into(), regions);
+
+        let mut threshold = param(ParamKind::Slider);
+        threshold.min = Some(0.0);
+        threshold.max = Some(100.0);
+        threshold.step = Some(5.0);
+        threshold.default = Some(serde_json::json!(50));
+        fm.params.insert("threshold".into(), threshold);
+
+        let mut active = param(ParamKind::Toggle);
+        active.default = Some(serde_json::json!(true));
+        fm.params.insert("active".into(), active);
+
+        let mut query = param(ParamKind::Search);
+        query.default = Some(serde_json::json!("penguin"));
+        fm.params.insert("query".into(), query);
+
+        let mut note = param(ParamKind::Text);
+        note.default = Some(serde_json::json!("hello"));
+        fm.params.insert("note".into(), note);
+
+        let mut period = param(ParamKind::DateRange);
+        period.default = Some(serde_json::json!(["2026-01-01", "2026-03-31"]));
+        fm.params.insert("period".into(), period);
+
+        let layout = [
+            "region",
+            "regions",
+            "threshold",
+            "active",
+            "query",
+            "note",
+            "period",
+        ]
+        .into_iter()
+        .map(|name| {
+            LayoutNode::Component(Component::Input(InputControl {
+                param: name.into(),
+                attrs: StringMap::new(),
+            }))
+        })
+        .collect();
+        let dashboard = Dashboard {
+            frontmatter: fm,
+            layout,
+        };
+        let reader = memory_reader();
+        let runtime = Runtime::new(dashboard.clone());
+        let mut executor = Executor::new(&dashboard, &reader).unwrap();
+        executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+        let html = render_dashboard_with_executor(
+            &dashboard,
+            &runtime,
+            &executor,
+            &RenderOptions {
+                interactive: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(html.contains("data-param=\"region\""), "select: {html}");
+        assert!(
+            html.contains("data-param=\"regions\" multiple size=\"4\""),
+            "multi-select: {html}"
+        );
+        assert!(
+            html.contains("type=\"range\" data-param=\"threshold\" min=\"0\" max=\"100\" step=\"5\" value=\"50\">"),
+            "slider: {html}"
+        );
+        assert!(
+            html.contains("<output for=\"control-threshold\">50</output>"),
+            "slider output: {html}"
+        );
+        assert!(
+            html.contains("type=\"checkbox\" data-param=\"active\" checked"),
+            "toggle: {html}"
+        );
+        assert!(
+            html.contains("type=\"search\" data-param=\"query\" value=\"penguin\""),
+            "search: {html}"
+        );
+        assert!(
+            html.contains("type=\"text\" data-param=\"note\" value=\"hello\""),
+            "text: {html}"
+        );
+        assert!(
+            html.contains(
+                "type=\"date\" data-param=\"period\" data-param-part=\"start\" value=\"2026-01-01\""
+            ),
+            "date start: {html}"
+        );
+        assert!(
+            html.contains(
+                "type=\"date\" data-param=\"period\" data-param-part=\"end\" value=\"2026-03-31\""
+            ),
+            "date end: {html}"
+        );
+        // Server interactive script reads all input value types.
+        assert!(
+            html.contains("select[multiple]"),
+            "client paramValue helper: {html}"
+        );
+        assert!(
+            html.contains("input[type=\"checkbox\"]"),
+            "client checkbox handling: {html}"
         );
     }
 
