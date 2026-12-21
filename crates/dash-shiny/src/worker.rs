@@ -12,10 +12,11 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
+use dash_exec::{UriReader, open_dashboard_reader};
 use dash_ir::Dashboard;
 use dash_render::{RenderOptions, render_dashboard_fragment};
 use dash_serve::{DashboardApp, StateEvent};
-use ggsql::reader::{Reader, SqliteReader};
+use ggsql::reader::Reader;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -43,20 +44,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dashboard_path = dashboard_path.ok_or("missing --dashboard <path>")?;
     let dashboard: Dashboard = serde_json::from_str(&fs::read_to_string(&dashboard_path)?)?;
 
-    let reader_uri = dashboard
-        .frontmatter
-        .sources
-        .values()
-        .next()
-        .map(|source| source.reader.clone())
-        .unwrap_or_else(|| "sqlite://:memory:".to_string());
-    if !reader_uri.starts_with("sqlite://") {
-        return Err(format!(
-            "dash-shiny-worker currently supports sqlite:// readers only, got {reader_uri:?}"
-        )
-        .into());
-    }
-    let reader = SqliteReader::from_connection_string(&reader_uri)?;
+    let reader = open_dashboard_reader(&dashboard)?;
     if let Some(init_sql_path) = init_sql_path {
         let sql = fs::read_to_string(&init_sql_path)?;
         for statement in split_sql(&sql) {
@@ -88,7 +76,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn handle_request(line: &str, app: &mut DashboardApp<SqliteReader>) -> String {
+fn handle_request(line: &str, app: &mut DashboardApp<UriReader>) -> String {
     let request: WorkerRequest = match serde_json::from_str(line) {
         Ok(request) => request,
         Err(err) => return error_json(format!("invalid request: {err}")),

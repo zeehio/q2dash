@@ -17,10 +17,15 @@ dash-ir = { path = "../dash-ir" }
 dash-render = { path = "../dash-render" }
 dash-runtime = { path = "../dash-runtime" }
 dash-serve = { path = "../dash-serve" }
-ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite"] }
+ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[features]
+default = []
+duckdb = ["ggsql/duckdb"]
+parquet = ["ggsql/parquet"]
 
 [dev-dependencies]
 dash-q2-adapter = { path = "../dash-q2-adapter" }
