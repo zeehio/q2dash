@@ -60,13 +60,20 @@
   (`set_param`, `set_selection`, `clear_selection`, `clear_selections`),
   table-cell click cross-filtering and state reload, with HTTP integration
   tests.
-- [ ] `dash-cli` / q2 integration (`q2 dash build/preview`).
-- [ ] Shiny (R/Python) target with native `dash-runtime` via extendr/PyO3.
-- [ ] Wasm target (`dash-wasm`) with `sqlite-wasm-rs` + minimal TS glue so
-  interactions run fully client-side against embedded extracts.
-- [ ] Inputs: full control coverage for `multi_select`, `date_range`,
-  `slider`, `search`, `toggle`, `text` (currently the interactive script
-  handles select/parameter controls and tuple selections).
+- [x] Wasm state/SQL runtime (`dash-wasm`: `dash_alloc`/`dash_call` JSON ABI
+  compiled to `wasm32-unknown-unknown`) and JS `ClientDashboard` using
+  `ggsql-wasm` to register extracts as SQLite tables and re-render plots,
+  tables and KPIs locally; Node smoke test covers selection cross-filtering
+  and clearing.
+- [ ] Browser DOM wiring for the WASM client (attach events to the existing
+  HTML inputs/table cells and replace plot/table/KPI elements).
+- [ ] Shiny (R/Python) target with native `dash-runtime` via extendr/PyO3 for
+  live warehouse parameter changes/viewer credentials.
+- [ ] Parameter changes in WASM mode trigger a server/warehouse refresh (the
+  client extract is a snapshot; selection/view interactions are local).
+- [ ] Full input control coverage for `date_range`, `slider`, `multi_select`,
+  `search`, `toggle`, `text` (interactive script currently handles select
+  parameters and tuple selections).
 
 ## Phase 5 — Selection and cross-filter
 

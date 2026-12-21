@@ -44,9 +44,15 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   (`set_param`, `set_selection`, `clear_selection`, `clear_selections`),
   updates runtime/executor state and reloads; inputs are real controls and
   table cells trigger selection/cross-filter clicks. **Server-backed
-  interactivity done; WASM/Shiny targets still pending.**
-- Remaining stages (Databricks ADBC reader, WASM/Shiny runtimes):
-  **designed, not implemented yet.**
+  interactivity done.**
+- `crates/dash-wasm`: client-side WASM runtime: raw JSON ABI over
+  `dash-alloc`/`dash-call` exposing state, selections and SQL generation
+  (cache-table overrides), plus a JS `ClientDashboard` that pairs it with
+  `ggsql-wasm` to execute SQL against embedded extracts and render SVG/table
+  outputs locally. **Selection/cross-filter client runtime done; tested in
+  Node against ggsql-wasm.**
+- Remaining stages (browser DOM wiring for the WASM client, Shiny target,
+  Databricks ADBC reader): **designed, not implemented yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
 
@@ -78,6 +84,7 @@ crates/
   dash-plan/          warehouse/cache/browser execution planner
   dash-exec/          plan executor, session cache and browser extracts
   dash-serve/         interactive HTTP runtime and state events
+  dash-wasm/          WASM state/SQL runtime + JS client (ggsql-wasm)
 ```
 
 ## Toolchain
@@ -106,6 +113,15 @@ Serve it interactively (inputs + table-cell selection clicks):
 ```sh
 cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080
 # open http://127.0.0.1:8080
+```
+
+Test the client-side WASM selection runtime in Node (uses `ggsql-wasm` from
+npm):
+
+```sh
+cd crates/dash-wasm
+npm install
+npm test   # builds dash_wasm.wasm and runs tests/node_client_smoke.mjs
 ```
 
 The first build takes a few minutes (`pampa`, `ggsql` and their dependencies);
