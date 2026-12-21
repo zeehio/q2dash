@@ -24,13 +24,18 @@ pub enum RenderError {
 }
 
 /// Rendering options.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RenderOptions {
     /// Render a visible "Execution plan" panel in the HTML output.
     pub debug_plan: bool,
-    /// Enable the client event script (inputs + selection clicks) that talks
-    /// to a `dash-serve` backend at `/api/state`.
+    /// Enable the server-backed event script (inputs + selection clicks) that
+    /// talks to a `dash-serve` backend at `/api/state`.
     pub interactive: bool,
+    /// Enable the client-side WASM runtime: base URL containing
+    /// `dash_wasm.wasm`, `dash-client.mjs` and `ggsql-wasm/`. When set, the
+    /// embedded extracts are queried/rendered in the browser instead of
+    /// posting events to a server.
+    pub client_assets: Option<String>,
 }
 
 /// Render the whole dashboard to a standalone HTML document. Evaluates the
@@ -128,13 +133,22 @@ fn render_embeds<R: Reader>(
             "<script type=\"application/json\" id=\"dash-extracts\">{json}</script>\n"
         ));
     }
+    let dashboard_json = serde_json::to_string(dashboard)?.replace('<', "\\u003c");
+    out.push_str(&format!(
+        "<script type=\"application/json\" id=\"dash-dashboard\">{dashboard_json}</script>\n"
+    ));
     let selections =
         serde_json::to_string(&dashboard.frontmatter.selections)?.replace('<', "\\u003c");
     out.push_str(&format!(
         "<script type=\"application/json\" id=\"dash-selections\">{selections}</script>\n"
     ));
-    if options.interactive {
+    let client_mode = options.client_assets.is_some();
+    if options.interactive || client_mode {
         out.push_str("<div class=\"dash-toolbar\"><button type=\"button\" data-clear-selections>Clear selections</button></div>\n");
+    }
+    if let Some(base) = &options.client_assets {
+        out.push_str(&render_client_script(base));
+    } else if options.interactive {
         out.push_str(&format!("<script>{INTERACTIVE_JS}</script>\n"));
     }
     if let Some(plan) = executor.last_plan() {
@@ -227,6 +241,38 @@ const INTERACTIVE_JS: &str = r#"
   });
 })();
 "#;
+
+fn render_client_script(asset_base: &str) -> String {
+    let base = asset_base.trim_end_matches('/');
+    let ggsql_url =
+        serde_json::to_string(&format!("{base}/ggsql-wasm/ggsql.js")).unwrap_or_default();
+    let client_url = serde_json::to_string(&format!("{base}/dash-client.mjs")).unwrap_or_default();
+    let wasm_url = serde_json::to_string(&format!("{base}/dash_wasm.wasm")).unwrap_or_default();
+    let fonts_url = serde_json::to_string(&format!("{base}/ggsql-wasm/fonts/")).unwrap_or_default();
+    let template = r#"<script type="module">
+import initGgsql, { GgsqlContext, registerDefaultFonts } from __GGSQL__;
+import { ClientDashboard, bindDashboardDom } from __CLIENT__;
+try {
+  const wasmBytes = await (await fetch(__WASM__)).arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  await initGgsql();
+  await registerDefaultFonts(__FONTS__);
+  const dashboard = JSON.parse(document.getElementById("dash-dashboard").textContent);
+  const extracts = JSON.parse(document.getElementById("dash-extracts").textContent || "{}");
+  const ctx = new GgsqlContext();
+  const client = new ClientDashboard({ wasm: instance.exports, ggsqlContext: ctx, dashboard, extracts });
+  bindDashboardDom(client);
+} catch (error) {
+  console.error("dash-wasm client failed", error);
+}
+</script>
+"#;
+    template
+        .replace("__GGSQL__", &ggsql_url)
+        .replace("__CLIENT__", &client_url)
+        .replace("__WASM__", &wasm_url)
+        .replace("__FONTS__", &fonts_url)
+}
 
 fn is_sidebar(node: &LayoutNode) -> bool {
     matches!(node, LayoutNode::Section(section) if section.classes.iter().any(|c| c == "sidebar"))
@@ -407,8 +453,16 @@ fn render_component<R: Reader>(
                         .and_then(|metric| metric.label.clone())
                 })
                 .unwrap_or_else(|| card.metric.clone());
+            let format_attr = dashboard
+                .frontmatter
+                .metrics
+                .get(&card.metric)
+                .and_then(|metric| metric.format.clone())
+                .unwrap_or_default();
             let inner = format!(
-                "<div class=\"kpi-label\">{}</div><div class=\"kpi-value\">{}</div>",
+                "<div class=\"metric-output\" data-kind=\"metric\" data-metric=\"{}\" data-format=\"{}\"><div class=\"kpi-label\">{}</div><div class=\"kpi-value\" data-kpi-value>{}</div></div>",
+                escape_attr(&card.metric),
+                escape_attr(&format_attr),
                 escape_html(&title),
                 escape_html(&value)
             );
@@ -467,10 +521,18 @@ fn render_ggsql_plot<R: Reader>(
         .as_ref()
         .map(|title| format!("<h3>{}</h3>", escape_html(title)))
         .unwrap_or_default();
+    let output = format!(
+        "<div class=\"component-output\" data-kind=\"plot\" data-component=\"{}\" data-width=\"{}\" data-height=\"{}\">{svg}</div>",
+        escape_attr(&id),
+        width,
+        height
+    );
     if in_card {
-        Ok(format!("{title}{svg}"))
+        Ok(format!("{title}{output}"))
     } else {
-        Ok(format!("<div class=\"card plot-card\">{title}{svg}</div>"))
+        Ok(format!(
+            "<div class=\"card plot-card\">{title}{output}</div>"
+        ))
     }
 }
 
@@ -496,11 +558,15 @@ fn render_ggsql_table<R: Reader>(
         .as_ref()
         .map(|title| format!("<h3>{}</h3>", escape_html(title)))
         .unwrap_or_default();
+    let output = format!(
+        "<div class=\"component-output\" data-kind=\"table\" data-component=\"{}\">{html}</div>",
+        escape_attr(&id)
+    );
     if in_card {
-        Ok(format!("{title}{html}"))
+        Ok(format!("{title}{output}"))
     } else {
         Ok(format!(
-            "<div class=\"card table-card\">{title}{html}</div>"
+            "<div class=\"card table-card\">{title}{output}</div>"
         ))
     }
 }
@@ -558,7 +624,11 @@ fn render_input<R: Reader>(
         })
         .collect::<Vec<_>>()
         .join("");
-    let disabled = if options.interactive { "" } else { " disabled" };
+    let disabled = if options.interactive && options.client_assets.is_none() {
+        ""
+    } else {
+        " disabled"
+    };
     let param_name = escape_attr(&input.param);
     Ok(format!(
         "<div class=\"input-placeholder\"><label>{}</label><select data-param=\"{}\"{}>{}</select></div>",
@@ -914,6 +984,66 @@ FORMAT revenue LABEL * => '{:num %.0f}'
         let json = &html[start..end];
         assert!(json.contains("South"), "extract json: {json}");
         assert!(json.contains("\"row_count\":5"), "extract json: {json}");
+    }
+
+    #[test]
+    fn client_mode_embeds_dashboard_dom_hooks_and_wasm_module_script() {
+        let dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let reader = memory_reader();
+        let runtime = Runtime::new(dashboard.clone());
+        let mut executor = Executor::new(&dashboard, &reader).unwrap();
+        executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+
+        let html = render_dashboard_with_executor(
+            &dashboard,
+            &runtime,
+            &executor,
+            &RenderOptions {
+                client_assets: Some("/assets".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(html.contains("id=\"dash-dashboard\""), "html: {html}");
+        assert!(
+            html.contains(
+                "data-kind=\"plot\" data-component=\"trend\" data-width=\"900\" data-height=\"420\""
+            ),
+            "plot DOM hooks: {html}"
+        );
+        assert!(
+            html.contains("data-kind=\"table\" data-component=\"detail\""),
+            "table DOM hooks: {html}"
+        );
+        assert!(
+            html.contains("data-kind=\"metric\" data-metric=\"revenue\" data-format=\"usd\""),
+            "metric DOM hooks: {html}"
+        );
+        assert!(
+            html.contains("data-kpi-value>$550</div>"),
+            "KPI value hook: {html}"
+        );
+        assert!(
+            html.contains("/assets/dash-client.mjs"),
+            "client import: {html}"
+        );
+        assert!(
+            html.contains("/assets/ggsql-wasm/ggsql.js"),
+            "ggsql-wasm import: {html}"
+        );
+        assert!(
+            html.contains("/assets/dash_wasm.wasm"),
+            "wasm fetch: {html}"
+        );
+        assert!(
+            !html.contains("/api/state"),
+            "client mode must not install server script: {html}"
+        );
+        assert!(
+            html.contains("data-param=\"region\" disabled"),
+            "parameter controls are disabled in snapshot client mode: {html}"
+        );
     }
 
     #[test]
