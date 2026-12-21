@@ -21,7 +21,8 @@ pub fn validate_with_schema<R: Reader>(dashboard: &Dashboard, reader: &R) -> Val
     let mut validator = SchemaValidator {
         dashboard,
         reader,
-        runtime: Runtime::new(dashboard.clone()),
+        runtime: Runtime::new(dashboard.clone())
+            .with_dialect(dash_exec::dialect_for_reader(reader)),
         diagnostics: Vec::new(),
     };
     validator.run();

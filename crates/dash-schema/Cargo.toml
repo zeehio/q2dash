@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+dash-exec = { path = "../dash-exec" }
 dash-ir = { path = "../dash-ir" }
 dash-semantics = { path = "../dash-semantics" }
 dash-runtime = { path = "../dash-runtime" }

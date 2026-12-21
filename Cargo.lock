@@ -892,6 +892,7 @@ dependencies = [
 name = "dash-schema"
 version = "0.1.0"
 dependencies = [
+ "dash-exec",
  "dash-ir",
  "dash-q2-adapter",
  "dash-runtime",

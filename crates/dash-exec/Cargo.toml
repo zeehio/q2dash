@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 dash-ir = { path = "../dash-ir" }
 dash-plan = { path = "../dash-plan" }
+dash-pred = { path = "../dash-pred" }
 dash-runtime = { path = "../dash-runtime" }
 dash-semantics = { path = "../dash-semantics" }
 ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
@@ -21,5 +22,4 @@ duckdb = ["ggsql/duckdb"]
 parquet = ["ggsql/parquet"]
 
 [dev-dependencies]
-dash-pred = { path = "../dash-pred" }
 dash-q2-adapter = { path = "../dash-q2-adapter" }

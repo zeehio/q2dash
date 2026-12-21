@@ -89,7 +89,8 @@ impl<R: Reader> DashboardApp<R> {
                 .join("; ");
             return Err(ServeError::Validation(messages));
         }
-        let runtime = Runtime::new(dashboard.clone());
+        let dialect = dash_exec::dialect_for_reader(&reader);
+        let runtime = Runtime::new(dashboard.clone()).with_dialect(dialect);
         let mut executor = Executor::from_owned(dashboard, reader)?;
         executor.evaluate(&runtime, ChangeKind::Initial)?;
         Ok(Self {

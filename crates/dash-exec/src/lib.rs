@@ -219,6 +219,34 @@ impl<'a, R: Reader> Executor<RefReader<'a, R>> {
 /// scheme compiled into ggsql is available (SQLite, ADBC/ODBC backends such as
 /// Databricks, PostgreSQL, Snowflake, BigQuery, ...; DuckDB/Parquet when the
 /// optional crate features are enabled).
+/// Choose the SQL literal/identifier dialect for `dash-runtime` from a ggsql
+/// reader dialect. Detection is behavioural (probing how the dialect escapes
+/// a quote/backslash and quotes identifiers), so it follows ggsql's dialect
+/// table without duplicating backend names.
+pub fn dialect_from_sql_dialect(dialect: &dyn SqlDialect) -> dash_pred::Dialect {
+    let string_probe = dialect.sql_string_literal("a'b\\c");
+    let backslash_strings = string_probe.contains("\\'");
+    let ident_probe = dialect.quote_ident("x");
+    let ident_style = if ident_probe.starts_with('`') {
+        1
+    } else if ident_probe.starts_with('[') {
+        2
+    } else {
+        0
+    };
+    match (ident_style, backslash_strings) {
+        (1, true) => dash_pred::Dialect::Databricks,
+        (2, _) => dash_pred::Dialect::MsSql,
+        (_, true) => dash_pred::Dialect::Snowflake,
+        _ => dash_pred::Dialect::Ansi,
+    }
+}
+
+/// Choose the literal/identifier dialect for a reader.
+pub fn dialect_for_reader<R: Reader + ?Sized>(reader: &R) -> dash_pred::Dialect {
+    dialect_from_sql_dialect(reader.dialect())
+}
+
 pub struct UriReader {
     inner: Box<dyn Reader + Send>,
 }
@@ -844,6 +872,30 @@ TABULATE region, category, revenue
         );
         let err = expand_env_with("postgres://${MISSING}@host/db", lookup).unwrap_err();
         assert!(err.to_string().contains("MISSING"));
+    }
+
+    #[test]
+    fn dialect_detection_matches_ggsql_dialects() {
+        use dash_pred::Dialect;
+        use ggsql::reader::dialects::{
+            AnsiDialect, DatabricksDialect, MssqlDialect, SnowflakeDialect,
+        };
+        assert_eq!(dialect_from_sql_dialect(&AnsiDialect), Dialect::Ansi);
+        assert_eq!(
+            dialect_from_sql_dialect(&DatabricksDialect),
+            Dialect::Databricks
+        );
+        assert_eq!(
+            dialect_from_sql_dialect(&SnowflakeDialect),
+            Dialect::Snowflake
+        );
+        // ggsql's Mssql dialect uses the default double-quote identifier and
+        // doubled-quote string escaping, which matches the ANSI style here.
+        assert_eq!(dialect_from_sql_dialect(&MssqlDialect), Dialect::Ansi);
+        assert_eq!(
+            dialect_for_reader(&SqliteReader::from_connection_string("sqlite://:memory:").unwrap()),
+            Dialect::Ansi
+        );
     }
 
     #[test]
