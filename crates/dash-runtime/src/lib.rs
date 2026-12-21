@@ -40,6 +40,10 @@ pub struct Runtime {
     dashboard: Dashboard,
     params: BTreeMap<String, serde_json::Value>,
     selections: BTreeMap<String, SelectionValue>,
+    /// SQL literal/identifier dialect used when rendering templates and
+    /// predicates. Defaults to ANSI; callers with a ggsql reader should set
+    /// this from the reader's dialect.
+    dialect: Dialect,
 }
 
 impl Runtime {
@@ -67,7 +71,21 @@ impl Runtime {
             dashboard,
             params,
             selections,
+            dialect: Dialect::Ansi,
         }
+    }
+
+    pub fn with_dialect(mut self, dialect: Dialect) -> Self {
+        self.dialect = dialect;
+        self
+    }
+
+    pub fn set_dialect(&mut self, dialect: Dialect) {
+        self.dialect = dialect;
+    }
+
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
     }
 
     pub fn dashboard(&self) -> &Dashboard {
@@ -194,8 +212,8 @@ impl Runtime {
         )?;
         Ok(format!(
             "SELECT {expr} AS {} FROM ({model_sql}) AS {}",
-            Dialect::Ansi.quote_ident("value"),
-            Dialect::Ansi.quote_ident("_dash_metric")
+            self.dialect.quote_ident("value"),
+            self.dialect.quote_ident("_dash_metric")
         ))
     }
 
@@ -280,10 +298,7 @@ impl Runtime {
         }
         stack.push(key);
         let base = if let Some(table) = cache_overrides.get(name) {
-            Ok(format!(
-                "SELECT * FROM {}",
-                Dialect::Ansi.quote_ident(table)
-            ))
+            Ok(format!("SELECT * FROM {}", self.dialect.quote_ident(table)))
         } else {
             self.render_sql_template_inner(
                 &model.sql,
@@ -336,10 +351,10 @@ impl Runtime {
             Ok(base)
         } else {
             let predicate = dash_pred::Predicate::all(predicates);
-            let rendered = predicate.render_sql(Dialect::Databricks);
+            let rendered = predicate.render_sql(self.dialect);
             Ok(format!(
                 "SELECT * FROM ({base}) AS {} WHERE {rendered}",
-                Dialect::Ansi.quote_ident("_dash_base")
+                self.dialect.quote_ident("_dash_base")
             ))
         }
     }
@@ -394,7 +409,7 @@ impl Runtime {
                         name: reference.name.clone(),
                     });
                 };
-                let literal = render_json_param(value, Dialect::Databricks).map_err(|err| {
+                let literal = render_json_param(value, self.dialect).map_err(|err| {
                     TemplateError::InvalidParam {
                         name: reference.name.clone(),
                         message: err.to_string(),
@@ -456,7 +471,7 @@ impl Runtime {
                     })?;
                 Ok(format!(
                     "({sql}) AS {}",
-                    Dialect::Ansi.quote_ident(&reference.name)
+                    self.dialect.quote_ident(&reference.name)
                 ))
             }
             RefKind::Selection => Err(TemplateError::NonRenderable {
@@ -873,6 +888,31 @@ mod tests {
                 .unwrap()
                 .contains("VISUALISE")
         );
+    }
+
+    #[test]
+    fn runtime_uses_configured_dialect_for_literals_and_identifiers() {
+        let mut rt = Runtime::new(dashboard()).with_dialect(Dialect::Databricks);
+        rt.set_param("region", serde_json::json!("a\\b'c")).unwrap();
+        let base = rt.render_model_base_sql("sales").unwrap();
+        assert!(
+            base.contains("region = 'a\\\\b\\'c'"),
+            "base sql was {base}"
+        );
+
+        let relation = Relation::new(
+            vec!["region".into()],
+            vec![vec![Literal::String("North".into())]],
+        )
+        .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(relation))
+            .unwrap();
+        let filtered = rt.render_model_sql("sales").unwrap();
+        assert!(
+            filtered.contains("AS `_dash_base`"),
+            "filtered sql was {filtered}"
+        );
+        assert_eq!(rt.dialect(), Dialect::Databricks);
     }
 
     #[test]
