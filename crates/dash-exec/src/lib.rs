@@ -16,6 +16,7 @@ use dash_runtime::{Runtime, RuntimeError};
 use dash_semantics::{RefKind, scan_refs};
 use ggsql::DataFrame;
 use ggsql::array_util::value_to_string;
+use ggsql::reader::connection::reader_from_uri;
 use ggsql::reader::{Reader, ResolvedSpec, SqlDialect, SqliteReader};
 use serde::Serialize;
 
@@ -29,6 +30,8 @@ pub enum ExecError {
     Ggsql(String),
     #[error("cache error: {0}")]
     Cache(String),
+    #[error("reader error: {0}")]
+    Reader(String),
 }
 
 impl From<ggsql::GgsqlError> for ExecError {
@@ -207,6 +210,119 @@ impl<'a, R: Reader> Executor<RefReader<'a, R>> {
     /// renderer/test path).
     pub fn new(dashboard: &Dashboard, warehouse: &'a R) -> Result<Self, ExecError> {
         Executor::from_owned(dashboard.clone(), RefReader(warehouse))
+    }
+}
+
+/// Generic ggsql reader opened from a connection URI.
+///
+/// Delegates to `ggsql::reader::connection::reader_from_uri`, so every reader
+/// scheme compiled into ggsql is available (SQLite, ADBC/ODBC backends such as
+/// Databricks, PostgreSQL, Snowflake, BigQuery, ...; DuckDB/Parquet when the
+/// optional crate features are enabled).
+pub struct UriReader {
+    inner: Box<dyn Reader + Send>,
+}
+
+impl UriReader {
+    /// Open a reader from a ggsql connection string. `${VAR}` placeholders are
+    /// expanded from the process environment.
+    pub fn open(uri: &str) -> Result<Self, ExecError> {
+        let expanded = expand_env_placeholders(uri)?;
+        let inner = reader_from_uri(&expanded).map_err(|err| ExecError::Reader(err.to_string()))?;
+        Ok(Self { inner })
+    }
+}
+
+/// Open any ggsql-supported reader from `uri`.
+pub fn open_uri_reader(uri: &str) -> Result<UriReader, ExecError> {
+    UriReader::open(uri)
+}
+
+/// Open the first declared source of `dashboard` (defaults to an in-memory
+/// SQLite database when the dashboard has no `sources`).
+pub fn open_dashboard_reader(dashboard: &Dashboard) -> Result<UriReader, ExecError> {
+    let uri = dashboard
+        .frontmatter
+        .sources
+        .values()
+        .next()
+        .map(|source| source.reader.as_str())
+        .unwrap_or("sqlite://:memory:");
+    UriReader::open(uri)
+}
+
+fn expand_env_placeholders(uri: &str) -> Result<String, ExecError> {
+    expand_env_with(uri, |name| std::env::var(name).ok())
+}
+
+fn expand_env_with<F>(uri: &str, lookup: F) -> Result<String, ExecError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mut out = String::with_capacity(uri.len());
+    let mut index = 0;
+    while index < uri.len() {
+        let rest = &uri[index..];
+        if rest.starts_with("${") {
+            if let Some(close) = rest[2..].find('}') {
+                let name = &rest[2..2 + close];
+                let value = lookup(name).ok_or_else(|| {
+                    ExecError::Reader(format!(
+                        "environment variable {name:?} referenced in connection URI is not set"
+                    ))
+                })?;
+                out.push_str(&value);
+                index += 2 + close + 1;
+                continue;
+            }
+        }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        index += ch.len_utf8();
+    }
+    Ok(out)
+}
+
+impl Reader for UriReader {
+    fn execute_sql(&self, sql: &str) -> ggsql::Result<DataFrame> {
+        self.inner.execute_sql(sql)
+    }
+
+    fn execute_sql_cached(&self, sql: &str) -> ggsql::Result<DataFrame> {
+        self.inner.execute_sql_cached(sql)
+    }
+
+    fn register(&self, name: &str, df: DataFrame, replace: bool) -> ggsql::Result<()> {
+        self.inner.register(name, df, replace)
+    }
+
+    fn unregister(&self, name: &str) -> ggsql::Result<()> {
+        self.inner.unregister(name)
+    }
+
+    fn execute(&self, query: &str) -> ggsql::Result<ResolvedSpec> {
+        self.inner.execute(query)
+    }
+
+    fn dialect(&self) -> &dyn SqlDialect {
+        self.inner.dialect()
+    }
+
+    fn materialize_table(
+        &self,
+        name: &str,
+        column_aliases: &[String],
+        body_sql: &str,
+    ) -> ggsql::Result<()> {
+        self.inner.materialize_table(name, column_aliases, body_sql)
+    }
+
+    fn caches_sources(&self) -> bool {
+        self.inner.caches_sources()
+    }
+
+    fn clear_cache(&self) -> ggsql::Result<()> {
+        self.inner.clear_cache()
     }
 }
 
@@ -708,6 +824,38 @@ TABULATE region, category, revenue
         assert_eq!(metric_query.engine, Engine::Warehouse);
         let frame = executor.execute_sql_query(&metric_query).unwrap();
         assert_eq!(value_to_string(&frame.get_columns()[0], 0), "350");
+    }
+
+    #[test]
+    fn environment_placeholders_expand() {
+        let lookup = |name: &str| match name {
+            "HOST" => Some("example.com".to_string()),
+            "TOKEN" => Some("s3cr3t".to_string()),
+            _ => None,
+        };
+        let expanded = expand_env_with(
+            "databricks://token:${TOKEN}@${HOST}/sql/1.0/warehouses/abc?catalog=main",
+            lookup,
+        )
+        .unwrap();
+        assert_eq!(
+            expanded,
+            "databricks://token:s3cr3t@example.com/sql/1.0/warehouses/abc?catalog=main"
+        );
+        let err = expand_env_with("postgres://${MISSING}@host/db", lookup).unwrap_err();
+        assert!(err.to_string().contains("MISSING"));
+    }
+
+    #[test]
+    fn opens_sqlite_reader_from_uri() {
+        let reader = open_uri_reader("sqlite://:memory:").unwrap();
+        reader.execute_sql("CREATE TABLE t (x INTEGER)").unwrap();
+        reader.execute_sql("INSERT INTO t VALUES (1), (2)").unwrap();
+        let frame = reader.execute_sql("SELECT SUM(x) AS total FROM t").unwrap();
+        assert_eq!(
+            ggsql::array_util::value_to_string(&frame.get_columns()[0], 0),
+            "3"
+        );
     }
 
     #[test]

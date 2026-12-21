@@ -9,10 +9,16 @@ dash-ir = { path = "../dash-ir" }
 dash-plan = { path = "../dash-plan" }
 dash-runtime = { path = "../dash-runtime" }
 dash-semantics = { path = "../dash-semantics" }
-ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite"] }
+ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
+
+[features]
+default = []
+# Optional readers; enable with `--features duckdb` / `--features parquet`.
+duckdb = ["ggsql/duckdb"]
+parquet = ["ggsql/parquet"]
 
 [dev-dependencies]
 dash-pred = { path = "../dash-pred" }
