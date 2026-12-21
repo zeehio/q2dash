@@ -145,3 +145,90 @@ export class ClientDashboard {
     return formatMetric(raw, format);
   }
 }
+
+function readJsonScript(doc, id) {
+  const element = doc.getElementById(id);
+  if (!element) return {};
+  try {
+    return JSON.parse(element.textContent || "{}");
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Wire a [ClientDashboard] to the rendered HTML DOM.
+ *
+ * Updates every `[data-kind="plot"|"table"]` output container and every
+ * `[data-kind="metric"]` KPI value locally. Table-cell clicks on a column that
+ * matches a declared selection dimension set that selection; the clear button
+ * clears all selections. Returns an object with `rerender` and `dispose`.
+ */
+export function bindDashboardDom(client, doc = document) {
+  const selections = readJsonScript(doc, "dash-selections");
+
+  function rerender() {
+    for (const element of doc.querySelectorAll('[data-kind="plot"]')) {
+      const id = element.dataset.component;
+      const width = Number(element.dataset.width || 900);
+      const height = Number(element.dataset.height || 420);
+      element.innerHTML = client.renderPlot(id, width, height);
+    }
+    for (const element of doc.querySelectorAll('[data-kind="table"]')) {
+      element.innerHTML = client.renderTable(element.dataset.component);
+    }
+    for (const element of doc.querySelectorAll('[data-kind="metric"]')) {
+      const valueElement = element.querySelector("[data-kpi-value]");
+      if (valueElement) {
+        valueElement.textContent = client.renderMetric(
+          element.dataset.metric,
+          element.dataset.format || undefined,
+        );
+      }
+    }
+  }
+
+  function onChange(event) {
+    const target = event.target;
+    if (target && target.matches && target.matches("select[data-param]")) {
+      client.setParam(target.dataset.param, target.value);
+      rerender();
+    }
+  }
+
+  function onClick(event) {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    if (target.closest("[data-clear-selections]")) {
+      client.clearSelections();
+      rerender();
+      return;
+    }
+    const cell = target.closest("td");
+    const table = cell && cell.closest("table");
+    if (!cell || !table) return;
+    const headers = Array.from(table.querySelectorAll("thead th")).map((th) =>
+      th.textContent.trim(),
+    );
+    const column = headers[cell.cellIndex];
+    if (!column) return;
+    const value = cell.textContent.trim();
+    for (const [name, selection] of Object.entries(selections)) {
+      if (Array.isArray(selection.dimensions) && selection.dimensions.includes(column)) {
+        client.setSelection(name, [column], [[value]]);
+        rerender();
+        return;
+      }
+    }
+  }
+
+  doc.addEventListener("change", onChange);
+  doc.addEventListener("click", onClick);
+  return {
+    rerender,
+    dispose() {
+      doc.removeEventListener("change", onChange);
+      doc.removeEventListener("click", onClick);
+    },
+  };
+}
