@@ -52,8 +52,11 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   embedded extracts and re-render plots/tables/KPIs locally after selection
   clicks. **Client DOM wiring done; tested with ggsql-wasm in Node and jsdom;
   served from `dash-serve` assets.**
-- Remaining stages (Shiny target, server fallback for parameter changes in
-  WASM mode, Databricks ADBC reader): **designed, not implemented yet.**
+- **Hybrid mode** (`interactive: true` + `client_assets`): selection clicks
+  re-render locally in WASM while parameter changes post to `/api/state` so
+  the server refreshes warehouse scope/extracts and reloads.
+- Remaining stages (Shiny target, Databricks ADBC reader, full input widgets):
+  **designed, not implemented yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
 
@@ -126,8 +129,8 @@ npm test   # builds dash_wasm.wasm, runs ggsql-wasm + DOM binding tests
 npm run build:assets   # writes target/dash-assets for the browser
 ```
 
-Serve the browser WASM-client demo (client-side selection clicks, no server
-round-trip):
+Serve the browser WASM-client demo (hybrid: selection clicks stay local in
+WASM, parameter changes refresh via the server):
 
 ```sh
 cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080 --wasm

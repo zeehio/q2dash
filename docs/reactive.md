@@ -5,8 +5,8 @@
 > `dash-serve` (server-backed events and `/assets` hosting) and `dash-wasm`
 > (client-side state/SQL + `ggsql-wasm` rendering over embedded extracts;
 > browser DOM binding for selection clicks/cross-filter verified in Node and
-> jsdom) implement the core of this spec. A Shiny target, server fallback for
-> parameter-scope changes in WASM mode, richer selection gestures, TTL expiry
+> jsdom; hybrid parameter changes bridged to `/api/state`) implement the core
+> of this spec. A Shiny target, richer selection gestures, TTL expiry
 > enforcement, debounce/cancellation and Databricks ADBC wiring are still
 > pending.
 

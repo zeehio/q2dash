@@ -98,15 +98,15 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
   that registers embedded extracts as CSV tables in `ggsql-wasm`, attaches
   DOM events to rendered components and re-renders plots/tables/KPIs locally.
   Verified in Node (ggsql-wasm) and jsdom (DOM binding); `dash-serve` serves
-  the browser asset bundle under `/assets/`. Parameter changes that need a
-  new warehouse scope remain server-side.
+  the browser asset bundle under `/assets/` and combines it with interactive
+  server mode as a hybrid: selections re-render locally while parameter
+  changes post to `/api/state` for a warehouse refresh.
 
 ### Planned
 
-- **Shiny target / WASM parameter refresh.** Run the same event loop and
-  cache/extract logic server-side via Shiny (live warehouse, viewer
-  credentials) and add a server fallback for parameter changes in WASM mode;
-  add the remaining input widgets/selection gestures.
+- **Shiny target.** Run the same event loop and cache/extract logic
+  server-side via Shiny (live warehouse, viewer credentials) and add the
+  remaining input widgets/selection gestures.
 
 - **`dash-static` (Rust).** Static HTML target using q2's renderer and the
   embedded Wasm runtime.

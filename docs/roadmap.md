@@ -71,11 +71,12 @@
   clearing, re-rendering plots/tables/KPIs locally; `dash-serve` serves
   `/assets/*` and `serve_retail --wasm` loads the client bundle. Tested with
   jsdom DOM binding tests and a Node ggsql-wasm integration test.
+- [x] Parameter changes in hybrid WASM mode: `bindDashboardDom` delegates to
+  an async `onParam` handler which posts `set_param` to `/api/state`; the
+  server refreshes warehouse scope/extracts and reloads. Snapshot client mode
+  (no server) keeps parameter controls disabled.
 - [ ] Shiny (R/Python) target with native `dash-runtime` via extendr/PyO3 for
   live warehouse parameter changes/viewer credentials.
-- [ ] Parameter changes in WASM mode trigger a server/warehouse refresh (the
-  client extract is a snapshot; parameter controls are disabled in client
-  mode while selection/view interactions are local).
 - [ ] Full input control coverage for `date_range`, `slider`, `multi_select`,
   `search`, `toggle`, `text` (interactive script currently handles select
   parameters and tuple selections).
