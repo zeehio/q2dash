@@ -76,10 +76,17 @@
   `ModelStats`/signals, extract row/byte budgets and `explain()`. Parameter
   changes always go to warehouse; selection/view prefer browser → fresh cache
   → warehouse escalation; missing stats never ship to browser.
+- [x] `dash-exec`: evaluates the plan, executes base model SQL on the
+  warehouse, materializes an in-memory SQLite session cache, publishes
+  browser extracts (projected to requested columns and verified against the
+  budget), invalidates stale cache/extracts on parameter changes, and routes
+  component/metric queries to cache-table overrides or warehouse.
+- [x] `dash-render` integration: embeds extracts/plan JSON in the HTML and an
+  optional debug plan panel (`RenderOptions { debug_plan: true }`).
 - [ ] Real `databricks://` reader (ADBC with ODBC fallback) and Unity Catalog.
-- [ ] Session DuckDB cache, browser extracts, cancellation/debounce.
-- [ ] Execute the plan in `dash-runtime` (stats probes, cache materialization,
-  extract publication) and show the plan in a debug/explain pane.
+- [ ] TTL expiry enforcement in the executor loop, cancellation/debounce and
+  stats probes (EXPLAIN) before first load.
+- [ ] Execute client-side interactions (WASM) against the embedded extracts.
 
 ## Phase 7 — Polish
 

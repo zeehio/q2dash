@@ -1,8 +1,10 @@
 # Reactivity, selection/cross-filter and execution
 
-> Status: **design**. None of this is implemented yet; it is the
-> specification for `dash-graph`, `dash-pred`, `dash-plan` and
-> `dash-runtime`.
+> Status: **design + partial implementation**. `dash-pred`, `dash-graph`,
+> `dash-plan`, `dash-exec` (session cache/extracts) and the static renderer
+> implement the core of this spec; interactive runtimes (WASI/WASM/Shiny),
+> TTL expiry enforcement, debounce/cancellation and Databricks ADBC wiring
+> are still pending.
 
 ## Reactive graph
 

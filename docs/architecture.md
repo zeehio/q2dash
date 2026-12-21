@@ -78,12 +78,17 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
   `query_warehouse`, `materialize_cache`, `publish_extract`, `escalated`,
   `extract_columns`, reason) with `explain()`.
 
+- **`dash-exec` (Rust, done).**
+  Executes the plan: runs base model SQL on the warehouse, stores results in
+  an in-memory SQLite session cache, publishes browser extracts (projected
+  columns, budget-checked), invalidates stale entries on parameter changes and
+  routes component/metric queries through cache-table overrides
+  (`Engine::Cache`) or the warehouse. The static renderer embeds extracts and
+  plan JSON in the HTML.
+
 ### Planned
 
-- **`dash-runtime` executor/cache (Rust native + `wasm32`).** Executes the
-  plan: warehouse queries through ggsql readers, session DuckDB/SQLite cache,
-  Wasm-side filtering, cancellation, debounce and memoization. Depends on
-  `dash-plan`, `ggsql`, `tokio`; on Wasm, `sqlite-wasm-rs`/`wasm-bindgen`.
+- **WASM/Shiny interactive runtimes and `dash-plan` stats probes.**
 
 - **`dash-static` (Rust).** Static HTML target using q2's renderer and the
   embedded Wasm runtime.

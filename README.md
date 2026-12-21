@@ -23,19 +23,24 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   metrics, selections, components), topological order and cycle detection;
   selection sources ignore their own filter unless `self: filter`. **Done.**
 - `crates/dash-runtime`: runtime state (parameter defaults, selection values,
-  model/component SQL rendering with filters applied, `filter_by` → filtered
-  subqueries, metric SQL). **State layer done; planner/cache executor pending.**
+  model/component/metric SQL rendering with filters applied, cache-table
+  overrides). **State layer done.**
 - `crates/dash-render`: static HTML target: `VISUALISE` → SVG via ggsql,
   `TABULATE` → HTML, KPI cards with formatting, inputs rendered with choices
-  from the database, layout CSS. **Done for the vertical slice.**
+  from the database, layout CSS, embedded extracts/plan JSON and optional
+  debug plan panel. **Done for the vertical slice.**
 - `examples/retail.qmd`: end-to-end sample using an in-memory SQLite dataset;
   `cargo run -p dash-render --example render_retail` writes
   `examples/retail.html`.
 - `crates/dash-plan`: deterministic warehouse/cache/browser planner: policy
   parsing (TTL, byte sizes), `ChangeKind`, size/availability signals, extract
   budgets, escalation rules, inspectable plans and `explain()`. **Done.**
-- Remaining stages (warehouse/cache executor integration, interactive
-  runtimes/targets): **designed, not implemented yet.**
+- `crates/dash-exec`: executes the plan, materializes base models into an
+  in-memory SQLite session cache, publishes browser extracts (projected and
+  budget-checked), invalidates stale entries on parameter changes and routes
+  component/metric queries to cache or warehouse. **Done.**
+- Remaining stages (Databricks ADBC reader, interactive runtimes/targets):
+  **designed, not implemented yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
 
@@ -65,6 +70,7 @@ crates/
   dash-runtime/       runtime state and filtered SQL rendering
   dash-render/        static HTML renderer (ggsql SVG/HTML + KPI cards)
   dash-plan/          warehouse/cache/browser execution planner
+  dash-exec/          plan executor, session cache and browser extracts
 ```
 
 ## Toolchain
