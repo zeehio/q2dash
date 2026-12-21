@@ -129,6 +129,23 @@ impl ModelPolicy {
         })
     }
 
+    /// Whether extract policy is configured with browser allowed and at least
+    /// one budget bound.
+    pub fn extract_allowed(&self) -> bool {
+        self.allow_browser && (self.max_rows.is_some() || self.max_bytes.is_some())
+    }
+
+    /// Whether an initial/refreshed result should attempt to publish an
+    /// extract. Without a pre-execution estimate we allow the attempt (the
+    /// executor verifies the actual size against the budget before
+    /// publishing); with an estimate it must fit.
+    pub fn should_publish_extract(&self, stats: Option<ModelStats>) -> bool {
+        match stats {
+            Some(stats) => self.fits_extract(Some(stats)),
+            None => self.extract_allowed(),
+        }
+    }
+
     /// Whether a result with `stats` fits the browser extract budget.
     pub fn fits_extract(&self, stats: Option<ModelStats>) -> bool {
         if !self.allow_browser {
@@ -303,7 +320,8 @@ fn plan_model(
                 ),
                 _ => (Placement::Warehouse, "initial load from warehouse"),
             };
-            let publish_extract = fits_extract && !matches!(placement, Placement::Browser);
+            let publish_extract = policy.should_publish_extract(signals.stats)
+                && !matches!(placement, Placement::Browser);
             ModelPlan {
                 model: name.to_string(),
                 placement,
@@ -319,7 +337,7 @@ fn plan_model(
         }
         ChangeKind::Parameter => {
             // Parameters change the scope of the data: always warehouse.
-            let publish_extract = fits_extract;
+            let publish_extract = policy.should_publish_extract(signals.stats);
             ModelPlan {
                 model: name.to_string(),
                 placement: Placement::Warehouse,
@@ -405,7 +423,8 @@ fn plan_model(
                 query_warehouse: placement == Placement::Warehouse,
                 materialize_cache: placement == Placement::Warehouse
                     && policy.materialize.is_some(),
-                publish_extract: placement == Placement::Warehouse && fits_extract,
+                publish_extract: placement == Placement::Warehouse
+                    && policy.should_publish_extract(signals.stats),
                 ttl: policy.ttl,
                 escalated,
                 extract_columns,
