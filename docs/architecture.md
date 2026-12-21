@@ -117,6 +117,15 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
   Verified via `shiny::testServer`; direct extendr/PyO3 bindings and Shiny
   for Python remain future options.
 
+- **`dash-schema` (Rust, done).**
+  Schema-aware validation against a live `ggsql::reader::Reader`: probes each
+  rendered model SQL, selection dimension expression against the model it
+  filters, metric query, parameter choice query and component SQL with
+  zero-row derived tables (`WHERE 1 = 0`), plus ggsql syntax validation for
+  component queries. Exposes `validate_with_schema` and `validate_all`
+  (static `dash-semantics` + schema diagnostics). Used by `render_qmd` and
+  `DashboardApp`/Shiny startup.
+
 ### Planned
 
 - **Live database hardening / direct Shiny bindings / Shiny for Python.**

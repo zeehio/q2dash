@@ -192,6 +192,9 @@ queries may use references:
 `dash-semantics` scans and validates references (unknown, malformed, or
 selections used directly in SQL are errors) and detects cycles between
 models. Template rendering lives in `SqlContext` (`dash-semantics`).
+`dash-schema` additionally probes the connected database reader (zero-row
+queries) to validate model SQL, dimensions against filtered models, metrics,
+parameter queries and component SQL before rendering.
 
 ## Example
 

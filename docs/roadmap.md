@@ -121,8 +121,14 @@
   `open_dashboard_reader` use `ggsql::reader::connection::reader_from_uri`
   with `${ENV_VAR}` placeholder expansion; optional `duckdb`/`parquet`
   features; `render_qmd` example and worker open any declared source URI.
-- [ ] Live integration tests and per-viewer credentials/RLS against
-  Databricks/other external databases (drivers are external, not bundled).
+- [x] Schema-aware validation (`dash-schema`): zero-row probes against the
+  live reader validate model SQL tables/columns, selection dimension
+  expressions against filtered models, metric expressions, parameter choice
+  queries and component ggsql/SQL; `validate_all` merges static + schema
+  diagnostics; used in `render_qmd` and `DashboardApp`/Shiny startup.
+- [ ] Schema-aware editor integration (q2 LSP diagnostics/autocomplete) and
+  explicit column/type checks for ggsql mapping aesthetics beyond SQL probing.
+- [ ] Live integration tests against non-SQLite readers.
 - [ ] TTL expiry enforcement in the executor loop, cancellation/debounce and
   stats probes (EXPLAIN) before first load.
 - [ ] Execute client-side interactions (WASM) against the embedded extracts.

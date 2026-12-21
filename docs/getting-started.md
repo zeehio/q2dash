@@ -302,8 +302,12 @@ for the complete runnable example.
 7. **Lay out components** in `dashboard.qmd`: sidebar inputs, KPI cards, plot
    and table cards. Query models with `{{models.sales}}` inside `{ggsql}`
    blocks; use `VISUALISE` for plots and `TABULATE` for tables.
-8. **Validate and render.** Run the Rust tests/example (below); the compiler
-   reports unknown references, missing dimensions, bad parameters and cycles.
+8. **Validate and render.** `dash-semantics` checks references, cycles and
+   declarations; `dash-schema` probes the actual reader (zero-row queries) to
+   validate model SQL/tables/columns, selection dimension expressions against
+   filtered models, metric expressions, parameter choice queries and component
+   ggsql/SQL. `render_qmd` runs both (`validate_all`), and `dash-serve`/Shiny
+   refuse to start an invalid dashboard.
 9. **Choose a target.** Static HTML for reports, hybrid/server for live
    parameter refresh, WASM for local selection filtering, Shiny for native
    Shiny sessions/deployment.
@@ -377,6 +381,14 @@ Rscript -e 'shiny::runApp("target/shiny-retail", port = 8080, launch.browser = F
 ```
 
 ## Troubleshooting checklist
+
+- **Schema-aware validation fails** — `dash-schema` reports codes such as
+  `model_schema_error` (table/column/SQL error in a model),
+  `metric_schema_error` (bad metric expression), `param_choices_schema_error`
+  (bad parameter `from` query), `selection_dimension_schema_error` (dimension
+  expression not valid against a model it filters) and
+  `component_ggsql_error`/`component_sql_schema_error` (bad plot/table query).
+  Fix the named path; the message includes the database error.
 
 - **Unknown model/dimension/param** — check the spelling and that the shared
   file is referenced with the right relative path; `dash-semantics` reports

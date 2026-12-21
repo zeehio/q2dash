@@ -54,8 +54,14 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   `RenderOptions { interactive: true }`, accepts `POST /api/state` events
   (`set_param`, `set_selection`, `clear_selection`, `clear_selections`),
   updates runtime/executor state and reloads; inputs are real controls and
-  table cells trigger selection/cross-filter clicks. **Server-backed
-  interactivity done.**
+  table cells trigger selection/cross-filter clicks. `DashboardApp` runs
+  schema validation at startup (via `dash-schema`) and rejects invalid
+  dashboards early. **Server-backed interactivity done.**
+- `crates/dash-schema`: schema-aware validation against the live reader:
+  zero-row probes (`SELECT * FROM (<sql>) alias WHERE 1 = 0`) validate model
+  SQL, selection dimension expressions against filtered models, metric
+  expressions, parameter choice queries, and component ggsql/SQL queries
+  (syntax via `ggsql::validate` + schema probe). **Done.**
 - `crates/dash-wasm`: client-side WASM runtime: raw JSON ABI over
   `dash_alloc`/`dash_call` exposing state, selections and SQL generation
   (cache-table overrides), plus a JS `ClientDashboard` and
@@ -113,6 +119,7 @@ crates/
   dash-serve/         interactive HTTP runtime and state events
   dash-wasm/          WASM state/SQL runtime + JS client (ggsql-wasm)
   dash-shiny/         Shiny for R app generator + session worker
+  dash-schema/        schema-aware validation against database readers
 ```
 
 ## Toolchain
