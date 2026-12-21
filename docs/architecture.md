@@ -86,9 +86,17 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
   (`Engine::Cache`) or the warehouse. The static renderer embeds extracts and
   plan JSON in the HTML.
 
+- **`dash-serve` (Rust, minimal interactive server done).**
+  Serves the rendered page with `RenderOptions { interactive: true }` and
+  handles `POST /api/state` by applying events to the runtime, re-evaluating
+  executor/cache/extracts and reloading the page. The client script enables
+  parameter selects, table-cell selection clicks and clearing selections.
+
 ### Planned
 
-- **WASM/Shiny interactive runtimes and `dash-plan` stats probes.**
+- **`dash-wasm` / Shiny interactive targets.** Run the same event loop and
+  cache/extract logic client-side (WASM + SQLite) or server-side via Shiny,
+  and add the remaining input widgets/selection gestures.
 
 - **`dash-static` (Rust).** Static HTML target using q2's renderer and the
   embedded Wasm runtime.

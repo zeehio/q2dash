@@ -1,10 +1,12 @@
 # Reactivity, selection/cross-filter and execution
 
 > Status: **design + partial implementation**. `dash-pred`, `dash-graph`,
-> `dash-plan`, `dash-exec` (session cache/extracts) and the static renderer
-> implement the core of this spec; interactive runtimes (WASI/WASM/Shiny),
-> TTL expiry enforcement, debounce/cancellation and Databricks ADBC wiring
-> are still pending.
+> `dash-plan`, `dash-exec` (session cache/extracts), the static renderer and
+> `dash-serve` (server-backed events for parameter controls, table-cell
+> selection clicks and clearing) implement the core of this spec. Fully
+> client-side WASM/Shiny targets, richer selection gestures, TTL expiry
+> enforcement, debounce/cancellation and Databricks ADBC wiring are still
+> pending.
 
 ## Reactive graph
 

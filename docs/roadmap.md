@@ -55,11 +55,18 @@
 
 ## Phase 4 — Reactivity and targets
 
+- [x] `dash-serve` minimal server-backed interactive runtime: interactive HTML
+  script, enabled parameter controls, `POST /api/state` events
+  (`set_param`, `set_selection`, `clear_selection`, `clear_selections`),
+  table-cell click cross-filtering and state reload, with HTTP integration
+  tests.
 - [ ] `dash-cli` / q2 integration (`q2 dash build/preview`).
 - [ ] Shiny (R/Python) target with native `dash-runtime` via extendr/PyO3.
-- [ ] Wasm target (`dash-wasm`) with `sqlite-wasm-rs` + minimal TS glue.
-- [ ] Inputs: `select`, `multi_select`, `date_range`, `slider`, `search`,
-  `toggle`, `text`; choices derived from `params.from`.
+- [ ] Wasm target (`dash-wasm`) with `sqlite-wasm-rs` + minimal TS glue so
+  interactions run fully client-side against embedded extracts.
+- [ ] Inputs: full control coverage for `multi_select`, `date_range`,
+  `slider`, `search`, `toggle`, `text` (currently the interactive script
+  handles select/parameter controls and tuple selections).
 
 ## Phase 5 — Selection and cross-filter
 

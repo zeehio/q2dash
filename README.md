@@ -39,7 +39,13 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   in-memory SQLite session cache, publishes browser extracts (projected and
   budget-checked), invalidates stale entries on parameter changes and routes
   component/metric queries to cache or warehouse. **Done.**
-- Remaining stages (Databricks ADBC reader, interactive runtimes/targets):
+- `crates/dash-serve`: minimal interactive HTTP runtime: serves the page with
+  `RenderOptions { interactive: true }`, accepts `POST /api/state` events
+  (`set_param`, `set_selection`, `clear_selection`, `clear_selections`),
+  updates runtime/executor state and reloads; inputs are real controls and
+  table cells trigger selection/cross-filter clicks. **Server-backed
+  interactivity done; WASM/Shiny targets still pending.**
+- Remaining stages (Databricks ADBC reader, WASM/Shiny runtimes):
   **designed, not implemented yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
@@ -71,6 +77,7 @@ crates/
   dash-render/        static HTML renderer (ggsql SVG/HTML + KPI cards)
   dash-plan/          warehouse/cache/browser execution planner
   dash-exec/          plan executor, session cache and browser extracts
+  dash-serve/         interactive HTTP runtime and state events
 ```
 
 ## Toolchain
@@ -92,6 +99,13 @@ Render the sample dashboard:
 ```sh
 cargo run -p dash-render --example render_retail
 # writes examples/retail.html
+```
+
+Serve it interactively (inputs + table-cell selection clicks):
+
+```sh
+cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080
+# open http://127.0.0.1:8080
 ```
 
 The first build takes a few minutes (`pampa`, `ggsql` and their dependencies);
