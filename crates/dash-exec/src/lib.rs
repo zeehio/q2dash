@@ -16,7 +16,7 @@ use dash_runtime::{Runtime, RuntimeError};
 use dash_semantics::{RefKind, scan_refs};
 use ggsql::DataFrame;
 use ggsql::array_util::value_to_string;
-use ggsql::reader::{Reader, ResolvedSpec, SqliteReader};
+use ggsql::reader::{Reader, ResolvedSpec, SqlDialect, SqliteReader};
 use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -202,17 +202,56 @@ pub struct ExecutionQuery {
     pub engine: Engine,
 }
 
-pub struct Executor<'a, R: Reader> {
-    dashboard: &'a Dashboard,
-    warehouse: &'a R,
+impl<'a, R: Reader> Executor<RefReader<'a, R>> {
+    /// Create an executor borrowing a dashboard and reader (the common
+    /// renderer/test path).
+    pub fn new(dashboard: &Dashboard, warehouse: &'a R) -> Result<Self, ExecError> {
+        Executor::from_owned(dashboard.clone(), RefReader(warehouse))
+    }
+}
+
+/// Owned/dyn-friendly reference wrapper so an [`Executor`] can borrow a
+/// reader (e.g. in the renderer) without making `Executor` self-referential.
+pub struct RefReader<'a, R: Reader>(pub &'a R);
+
+impl<R: Reader> Reader for RefReader<'_, R> {
+    fn execute_sql(&self, sql: &str) -> ggsql::Result<DataFrame> {
+        self.0.execute_sql(sql)
+    }
+
+    fn execute_sql_cached(&self, sql: &str) -> ggsql::Result<DataFrame> {
+        self.0.execute_sql_cached(sql)
+    }
+
+    fn register(&self, name: &str, df: DataFrame, replace: bool) -> ggsql::Result<()> {
+        self.0.register(name, df, replace)
+    }
+
+    fn unregister(&self, name: &str) -> ggsql::Result<()> {
+        self.0.unregister(name)
+    }
+
+    fn execute(&self, query: &str) -> ggsql::Result<ResolvedSpec> {
+        self.0.execute(query)
+    }
+
+    fn dialect(&self) -> &dyn SqlDialect {
+        self.0.dialect()
+    }
+}
+
+pub struct Executor<R: Reader> {
+    dashboard: Dashboard,
+    warehouse: R,
     cache: SessionCache,
     extracts: BTreeMap<String, Extract>,
     placements: BTreeMap<String, Placement>,
     last_plan: Option<DashboardPlan>,
 }
 
-impl<'a, R: Reader> Executor<'a, R> {
-    pub fn new(dashboard: &'a Dashboard, warehouse: &'a R) -> Result<Self, ExecError> {
+impl<R: Reader> Executor<R> {
+    /// Build an executor owning the dashboard clone and the warehouse reader.
+    pub fn from_owned(dashboard: Dashboard, warehouse: R) -> Result<Self, ExecError> {
         Ok(Self {
             dashboard,
             warehouse,
@@ -224,11 +263,11 @@ impl<'a, R: Reader> Executor<'a, R> {
     }
 
     pub fn dashboard(&self) -> &Dashboard {
-        self.dashboard
+        &self.dashboard
     }
 
     pub fn warehouse(&self) -> &R {
-        self.warehouse
+        &self.warehouse
     }
 
     pub fn cache(&self) -> &SessionCache {
@@ -277,7 +316,7 @@ impl<'a, R: Reader> Executor<'a, R> {
             change,
             signals: self.signals(),
         };
-        let dashboard_plan = build_plan(self.dashboard, &request)?;
+        let dashboard_plan = build_plan(&self.dashboard, &request)?;
 
         for model_plan in &dashboard_plan.models {
             self.placements
