@@ -91,4 +91,81 @@ assert(
 );
 
 binding.dispose();
+
+// Hybrid mode: parameter changes can be delegated to a server handler while
+// selection clicks stay local. An async onParam returning true suppresses the
+// local rerender (the server reloads the page).
+{
+  const hybridDom = new JSDOM(`<!DOCTYPE html><html><body>
+    <select data-param="region"><option value="North">North</option><option value="South">South</option></select>
+  </body></html>`);
+  const hybridDocument = hybridDom.window.document;
+  const hybridCalls = [];
+  const hybridClient = {
+    setParam(name, value) {
+      hybridCalls.push(["local-param", name, value]);
+    },
+    renderPlot() {},
+    renderTable() {},
+    renderMetric() {},
+    clearSelections() {},
+    setSelection() {},
+  };
+  const hybridBinding = bindDashboardDom(hybridClient, hybridDocument, {
+    onParam: async (name, value) => {
+      hybridCalls.push(["server-param", name, value]);
+      return true;
+    },
+  });
+  const select = hybridDocument.querySelector("select[data-param]");
+  select.value = "South";
+  select.dispatchEvent(new hybridDom.window.Event("change", { bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(
+    hybridCalls.length === 1 &&
+      hybridCalls[0][0] === "server-param" &&
+      hybridCalls[0][1] === "region" &&
+      hybridCalls[0][2] === "South",
+    "server param handler called",
+  );
+  assert(
+    !hybridCalls.some((call) => call[0] === "local-param"),
+    "local param path skipped when server handles it",
+  );
+  hybridBinding.dispose();
+}
+
+// If the server handler returns false, fall back to local state update.
+{
+  const localDom = new JSDOM(`<!DOCTYPE html><html><body>
+    <select data-param="region"><option value="North">North</option><option value="South">South</option></select>
+  </body></html>`);
+  const localDocument = localDom.window.document;
+  const localCalls = [];
+  const localClient = {
+    setParam(name, value) {
+      localCalls.push(["local-param", name, value]);
+    },
+    renderPlot() {},
+    renderTable() {},
+    renderMetric() {},
+    clearSelections() {},
+    setSelection() {},
+  };
+  const localBinding = bindDashboardDom(localClient, localDocument, {
+    onParam: async () => false,
+  });
+  const select = localDocument.querySelector("select[data-param]");
+  select.value = "South";
+  select.dispatchEvent(new localDom.window.Event("change", { bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(
+    localCalls.length === 1 &&
+      localCalls[0][0] === "local-param" &&
+      localCalls[0][2] === "South",
+    "local param path used when server declines",
+  );
+  localBinding.dispose();
+}
+
 console.log("dash-wasm DOM binding test passed");

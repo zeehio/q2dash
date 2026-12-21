@@ -164,7 +164,7 @@ function readJsonScript(doc, id) {
  * matches a declared selection dimension set that selection; the clear button
  * clears all selections. Returns an object with `rerender` and `dispose`.
  */
-export function bindDashboardDom(client, doc = document) {
+export function bindDashboardDom(client, doc = document, options = {}) {
   const selections = readJsonScript(doc, "dash-selections");
 
   function rerender() {
@@ -188,10 +188,16 @@ export function bindDashboardDom(client, doc = document) {
     }
   }
 
-  function onChange(event) {
+  async function onChange(event) {
     const target = event.target;
     if (target && target.matches && target.matches("select[data-param]")) {
-      client.setParam(target.dataset.param, target.value);
+      const name = target.dataset.param;
+      const value = target.value;
+      if (typeof options.onParam === "function") {
+        const handled = await options.onParam(name, value);
+        if (handled) return;
+      }
+      client.setParam(name, value);
       rerender();
     }
   }
