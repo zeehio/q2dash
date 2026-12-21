@@ -11,8 +11,8 @@ params:
   region:
     type: select
     label: Region
-    from: "SELECT DISTINCT region FROM fct_orders ORDER BY region"
-    default: North
+    from: "SELECT 'all' AS region UNION SELECT DISTINCT region FROM fct_orders ORDER BY 1"
+    default: all
 selections:
   region_pick:
     from: trend
@@ -23,6 +23,7 @@ models:
     sql: |
       SELECT week, region, category, revenue, order_id
       FROM fct_orders
+      WHERE ({{params.region}} = 'all' OR region = {{params.region}})
     filter_by: [region_pick]
     execution:
       initial: warehouse

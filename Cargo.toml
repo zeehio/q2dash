@@ -9,6 +9,7 @@ members = [
     "crates/dash-render",
     "crates/dash-plan",
     "crates/dash-exec",
+    "crates/dash-serve",
 ]
 resolver = "2"
 
