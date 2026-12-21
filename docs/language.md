@@ -63,6 +63,18 @@ params:
     label: Period
 ```
 
+Controls rendered by `dash-render`: `select` (single select), `multi_select`
+(multiple select), `slider` (range input with `<output>`), `toggle` (checkbox),
+`search`, `text` and `date_range` (two date inputs).
+
+In SQL templates, scalar parameters render as escaped literals
+(`{{params.region}}` → `'North'`); array parameters (`multi_select`,
+`date_range`) render as a parenthesised SQL tuple:
+
+```sql
+WHERE region IN {{params.regions}}   -- ('North', 'South'); [] -> (NULL)
+```
+
 ### `models`
 
 Named SQL queries. `filter_by` lists selections applied as filters (AND-ed).

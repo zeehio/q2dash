@@ -77,9 +77,10 @@
   (no server) keeps parameter controls disabled.
 - [ ] Shiny (R/Python) target with native `dash-runtime` via extendr/PyO3 for
   live warehouse parameter changes/viewer credentials.
-- [ ] Full input control coverage for `date_range`, `slider`, `multi_select`,
-  `search`, `toggle`, `text` (interactive script currently handles select
-  parameters and tuple selections).
+- [x] Full input control rendering and event value shapes: `select`,
+  `multi_select` (array, SQL tuple rendering), `date_range` (two date inputs →
+  `[start, end]`), `slider` (number/range + output), `toggle` (boolean),
+  `search` and `text`; covered by Rust HTML tests and jsdom DOM tests.
 
 ## Phase 5 — Selection and cross-filter
 

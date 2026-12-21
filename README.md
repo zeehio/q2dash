@@ -26,9 +26,11 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   model/component/metric SQL rendering with filters applied, cache-table
   overrides). **State layer done.**
 - `crates/dash-render`: static HTML target: `VISUALISE` → SVG via ggsql,
-  `TABULATE` → HTML, KPI cards with formatting, inputs rendered with choices
-  from the database, layout CSS, embedded extracts/plan JSON and optional
-  debug plan panel. **Done for the vertical slice.**
+  `TABULATE` → HTML, KPI cards with formatting, all parameter control types
+  (`select`, `multi_select`, `date_range`, `slider`, `search`, `toggle`,
+  `text`) with choices from the database, layout CSS, embedded
+  extracts/plan JSON and optional debug plan panel. **Done for the vertical
+  slice.**
 - `examples/retail.qmd`: end-to-end sample using an in-memory SQLite dataset;
   `cargo run -p dash-render --example render_retail` writes
   `examples/retail.html`.
