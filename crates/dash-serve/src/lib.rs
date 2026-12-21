@@ -8,6 +8,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 
 use dash_exec::{ChangeKind, ExecError, Executor};
 use dash_ir::Dashboard;
@@ -67,6 +68,7 @@ impl<R: Reader> DashboardApp<R> {
             RenderOptions {
                 debug_plan: false,
                 interactive: true,
+                client_assets: None,
             },
         )
     }
@@ -152,19 +154,38 @@ impl<R: Reader> DashboardApp<R> {
 /// Bind `addr` and serve the app forever (one shared session per process for
 /// now).
 pub fn serve<R: Reader>(app: DashboardApp<R>, addr: &str) -> Result<(), ServeError> {
+    serve_with_assets(app, addr, None)
+}
+
+/// Like [`serve`], optionally serving static client assets under `/assets/`.
+pub fn serve_with_assets<R: Reader>(
+    app: DashboardApp<R>,
+    addr: &str,
+    assets_dir: Option<PathBuf>,
+) -> Result<(), ServeError> {
     let listener = TcpListener::bind(addr)?;
-    serve_on_listener(app, listener)
+    serve_on_listener_with_assets(app, listener, assets_dir)
 }
 
 /// Serve on an existing listener (useful for tests and embedding).
 pub fn serve_on_listener<R: Reader>(
+    app: DashboardApp<R>,
+    listener: TcpListener,
+) -> Result<(), ServeError> {
+    serve_on_listener_with_assets(app, listener, None)
+}
+
+/// Serve on an existing listener with an optional static assets directory
+/// exposed at `/assets/...`.
+pub fn serve_on_listener_with_assets<R: Reader>(
     mut app: DashboardApp<R>,
     listener: TcpListener,
+    assets_dir: Option<PathBuf>,
 ) -> Result<(), ServeError> {
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                if let Err(err) = handle_connection(&mut app, stream) {
+                if let Err(err) = handle_connection(&mut app, stream, assets_dir.as_deref()) {
                     eprintln!("q2-dash server connection error: {err}");
                 }
             }
@@ -177,6 +198,7 @@ pub fn serve_on_listener<R: Reader>(
 fn handle_connection<R: Reader>(
     app: &mut DashboardApp<R>,
     mut stream: TcpStream,
+    assets_dir: Option<&Path>,
 ) -> Result<(), ServeError> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -229,6 +251,13 @@ fn handle_connection<R: Reader>(
     let body_end = (body_start + content_length).min(buffer.len());
     let body = &buffer[body_start..body_end];
 
+    if method == "GET" {
+        if let Some(relative) = path.strip_prefix("/assets/") {
+            serve_asset(&mut stream, assets_dir, relative)?;
+            return Ok(());
+        }
+    }
+
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => match app.render_page() {
             Ok(html) => write_response(&mut stream, 200, "OK", "text/html; charset=utf-8", &html)?,
@@ -270,6 +299,54 @@ fn handle_connection<R: Reader>(
     Ok(())
 }
 
+fn serve_asset(
+    stream: &mut TcpStream,
+    assets_dir: Option<&Path>,
+    relative: &str,
+) -> Result<(), ServeError> {
+    let Some(base) = assets_dir else {
+        write_response(
+            stream,
+            404,
+            "Not Found",
+            "text/plain",
+            "assets not configured",
+        )?;
+        return Ok(());
+    };
+    let safe = !relative.is_empty()
+        && !relative.starts_with('/')
+        && !relative.contains('\\')
+        && relative
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..");
+    if !safe {
+        write_response(stream, 404, "Not Found", "text/plain", "not found")?;
+        return Ok(());
+    }
+    let path = base.join(relative);
+    if !path.is_file() {
+        write_response(stream, 404, "Not Found", "text/plain", "not found")?;
+        return Ok(());
+    }
+    let content_type = match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+    {
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "wasm" => "application/wasm",
+        "ttf" => "font/ttf",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "html" => "text/html; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    let bytes = std::fs::read(&path)?;
+    write_bytes_response(stream, 200, "OK", content_type, &bytes)?;
+    Ok(())
+}
+
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
@@ -283,11 +360,22 @@ fn write_response(
     content_type: &str,
     body: &str,
 ) -> std::io::Result<()> {
-    let response = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+    write_bytes_response(stream, status, reason, content_type, body.as_bytes())
+}
+
+fn write_bytes_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let headers = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    stream.write_all(response.as_bytes())?;
+    stream.write_all(headers.as_bytes())?;
+    stream.write_all(body)?;
     stream.flush()
 }
 
@@ -508,6 +596,64 @@ TABULATE region, category, revenue
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
+    }
+
+    #[test]
+    fn http_server_serves_static_client_assets_safely() {
+        let assets = std::env::temp_dir().join(format!(
+            "q2-dash-assets-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&assets);
+        std::fs::create_dir_all(assets.join("ggsql-wasm")).unwrap();
+        std::fs::write(assets.join("dash-client.mjs"), "export const ok = 1;\n").unwrap();
+        std::fs::write(assets.join("ggsql-wasm/ggsql.js"), "export default 1;\n").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = app();
+        let assets_for_thread = assets.clone();
+        thread::spawn(move || {
+            let _ = serve_on_listener_with_assets(app, listener, Some(assets_for_thread));
+        });
+
+        let js = http_request(
+            addr,
+            "GET /assets/dash-client.mjs HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(js.starts_with("HTTP/1.1 200 OK"), "js response: {js}");
+        assert!(js.contains("text/javascript"), "js content type: {js}");
+        assert!(js.contains("export const ok = 1"), "js body: {js}");
+
+        let nested = http_request(
+            addr,
+            "GET /assets/ggsql-wasm/ggsql.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            nested.starts_with("HTTP/1.1 200 OK"),
+            "nested response: {nested}"
+        );
+
+        let traversal = http_request(
+            addr,
+            "GET /assets/../secret.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            traversal.starts_with("HTTP/1.1 404 Not Found"),
+            "traversal: {traversal}"
+        );
+
+        let missing = http_request(
+            addr,
+            "GET /assets/missing.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            missing.starts_with("HTTP/1.1 404 Not Found"),
+            "missing: {missing}"
+        );
+
+        let _ = std::fs::remove_dir_all(&assets);
     }
 
     #[test]

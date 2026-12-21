@@ -1,16 +1,22 @@
 //! Serve the retail example as an interactive dashboard.
 //!
-//! Run with:
+//! Server-backed mode (default):
 //!   cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080
 //!
-//! Inputs and table-cell selection clicks talk to `POST /api/state`; the
-//! Rust server keeps the session runtime, cache and extracts.
+//! Client-side WASM mode (assets must be built first):
+//!   (cd crates/dash-wasm && npm install && npm run build:wasm && npm run build:assets)
+//!   cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080 --wasm
+//!
+//! In server mode inputs and table-cell selection clicks post to `/api/state`.
+//! In `--wasm` mode the page loads dash-wasm + ggsql-wasm and selection clicks
+//! re-render plots/tables/KPIs entirely in the browser.
 
 use std::path::PathBuf;
 
 use dash_q2_adapter::parse_dashboard;
+use dash_render::RenderOptions;
 use dash_semantics::validate;
-use dash_serve::{DashboardApp, serve};
+use dash_serve::{DashboardApp, serve, serve_with_assets};
 use ggsql::reader::{Reader, SqliteReader};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -42,11 +48,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
          ('2026-01-19','South','B','o5',125)",
     )?;
 
-    let addr = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "127.0.0.1:8080".to_string());
-    let app = DashboardApp::new(dashboard, reader)?;
-    println!("Serving on http://{addr}");
-    serve(app, &addr)?;
+    let mut addr = "127.0.0.1:8080".to_string();
+    let mut wasm = false;
+    for arg in std::env::args().skip(1) {
+        if arg == "--wasm" {
+            wasm = true;
+        } else {
+            addr = arg;
+        }
+    }
+
+    if wasm {
+        let assets = root.join("target/dash-assets");
+        if !assets.is_dir() {
+            return Err(format!(
+                "missing browser assets at {}; run `npm install && npm run build:wasm && npm run build:assets` in crates/dash-wasm",
+                assets.display()
+            )
+            .into());
+        }
+        let options = RenderOptions {
+            client_assets: Some("/assets".into()),
+            ..Default::default()
+        };
+        let app = DashboardApp::with_options(dashboard, reader, options)?;
+        println!("Serving WASM-client dashboard on http://{addr}");
+        serve_with_assets(app, &addr, Some(assets))?;
+    } else {
+        let app = DashboardApp::new(dashboard, reader)?;
+        println!("Serving server-interactive dashboard on http://{addr}");
+        serve(app, &addr)?;
+    }
     Ok(())
 }
