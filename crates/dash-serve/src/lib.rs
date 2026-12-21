@@ -30,6 +30,8 @@ pub enum ServeError {
     InvalidEvent(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("schema validation failed: {0}")]
+    Validation(String),
 }
 
 /// State-change event accepted by `POST /api/state`.
@@ -78,6 +80,15 @@ impl<R: Reader> DashboardApp<R> {
         reader: R,
         options: RenderOptions,
     ) -> Result<Self, ServeError> {
+        let report = dash_schema::validate_all(&dashboard, &reader);
+        if !report.is_valid() {
+            let messages = report
+                .errors()
+                .map(|diagnostic| format!("{}: {}", diagnostic.path, diagnostic.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(ServeError::Validation(messages));
+        }
         let runtime = Runtime::new(dashboard.clone());
         let mut executor = Executor::from_owned(dashboard, reader)?;
         executor.evaluate(&runtime, ChangeKind::Initial)?;
@@ -572,6 +583,22 @@ TABULATE region, category, revenue
             html.contains(">300</td>"),
             "cleared selection should show North rows: {html}"
         );
+    }
+
+    #[test]
+    fn invalid_dashboard_schema_is_rejected_at_app_start() {
+        let mut dashboard = parse_dashboard(QMD).expect("qmd parses");
+        dashboard.frontmatter.models.get_mut("sales").unwrap().sql =
+            "SELECT no_such_column FROM fct_orders".into();
+        let err = match DashboardApp::new(dashboard, memory_reader()) {
+            Ok(_) => panic!("invalid schema should fail"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, ServeError::Validation(_)),
+            "unexpected: {err}"
+        );
+        assert!(err.to_string().contains("no_such_column"), "error: {err}");
     }
 
     #[test]
