@@ -46,7 +46,7 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   table cells trigger selection/cross-filter clicks. **Server-backed
   interactivity done.**
 - `crates/dash-wasm`: client-side WASM runtime: raw JSON ABI over
-  `dash-alloc`/`dash-call` exposing state, selections and SQL generation
+  `dash_alloc`/`dash_call` exposing state, selections and SQL generation
   (cache-table overrides), plus a JS `ClientDashboard` that pairs it with
   `ggsql-wasm` to execute SQL against embedded extracts and render SVG/table
   outputs locally. **Selection/cross-filter client runtime done; tested in
