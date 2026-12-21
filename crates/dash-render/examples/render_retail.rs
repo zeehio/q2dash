@@ -1,11 +1,12 @@
-//! Render `examples/retail.qmd` with an in-memory SQLite sample dataset.
+//! Render a dashboard QMD with an in-memory SQLite sample dataset.
 //!
 //! Run with:
 //!   cargo run -p dash-render --example render_retail
+//!   cargo run -p dash-render --example render_retail -- examples/retail_multi/dashboard.qmd examples/retail_multi/dashboard.html
 
 use std::path::PathBuf;
 
-use dash_q2_adapter::parse_dashboard;
+use dash_q2_adapter::parse_dashboard_file;
 use dash_render::{RenderOptions, render_dashboard_with_options};
 use dash_runtime::Runtime;
 use dash_semantics::validate;
@@ -13,10 +14,16 @@ use ggsql::reader::{Reader, SqliteReader};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let qmd_path = root.join("examples/retail.qmd");
-    let html_path = root.join("examples/retail.html");
-    let source = std::fs::read_to_string(&qmd_path)?;
-    let dashboard = parse_dashboard(&source)?;
+    let mut args = std::env::args().skip(1);
+    let qmd_path = args
+        .next()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("examples/retail.qmd"));
+    let html_path = args
+        .next()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| qmd_path.with_extension("html"));
+    let dashboard = parse_dashboard_file(&qmd_path)?;
     let report = validate(&dashboard);
     if !report.is_valid() {
         for diagnostic in &report.diagnostics {

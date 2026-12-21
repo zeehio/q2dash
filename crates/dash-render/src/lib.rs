@@ -1367,6 +1367,32 @@ FORMAT revenue LABEL * => '{:num %.0f}'
     }
 
     #[test]
+    fn renders_multi_file_retail_example() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let qmd = root.join("examples/retail_multi/dashboard.qmd");
+        let dashboard = dash_q2_adapter::parse_dashboard_file(&qmd).expect("multi-file parses");
+        let report = validate(&dashboard);
+        assert!(
+            report.is_valid(),
+            "invalid multi-file dashboard: {:#?}",
+            report.diagnostics
+        );
+        let reader = memory_reader();
+        let runtime = Runtime::new(dashboard.clone());
+        let html = render_dashboard(&dashboard, &runtime, &reader).expect("render works");
+        assert!(html.contains("Retail (multi-file)"), "html: {html}");
+        assert!(html.contains("$550"), "KPI: {html}");
+        assert!(
+            html.contains("data-kind=\"plot\" data-component=\"trend\""),
+            "plot: {html}"
+        );
+        assert!(
+            html.contains("data-kind=\"table\" data-component=\"detail\""),
+            "table: {html}"
+        );
+    }
+
+    #[test]
     fn format_metric_handles_formats() {
         assert_eq!(format_metric("1234.0", Some("usd")), "$1,234");
         assert_eq!(format_metric("1234.5", Some("usd")), "$1,234.50");
