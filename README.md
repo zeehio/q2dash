@@ -57,7 +57,16 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
 - **Hybrid mode** (`interactive: true` + `client_assets`): selection clicks
   re-render locally in WASM while parameter changes post to `/api/state` so
   the server refreshes warehouse scope/extracts and reloads.
-- Remaining stages (Shiny target, Databricks ADBC reader, full input widgets):
+- `crates/dash-shiny`: **Shiny for R target**: generator writes a real Shiny
+  app (`app.R`, `dashboard.json`, `init.sql`, `www/dash.css`,
+  `www/dash-selection.js`, copied `dash-shiny-worker`); Shiny owns sessions,
+  native inputs (`selectInput`, `sliderInput`, `dateRangeInput`,
+  `checkboxInput`, `textInput`) and `uiOutput` content; a persistent Rust
+  worker per session speaks JSON lines (`metadata`, `event`, `render`) and
+  owns runtime/planner/cache/fragments. Selection clicks in tables become
+  Shiny inputs and clear-selections is a Shiny action button. Verified with
+  `shiny::testServer` and a Rust worker-protocol integration test.
+- Remaining stages (Shiny for Python/direct bindings, Databricks ADBC reader):
   **designed, not implemented yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
@@ -91,6 +100,7 @@ crates/
   dash-exec/          plan executor, session cache and browser extracts
   dash-serve/         interactive HTTP runtime and state events
   dash-wasm/          WASM state/SQL runtime + JS client (ggsql-wasm)
+  dash-shiny/         Shiny for R app generator + session worker
 ```
 
 ## Toolchain
@@ -129,6 +139,15 @@ cd crates/dash-wasm
 npm install
 npm test   # builds dash_wasm.wasm, runs ggsql-wasm + DOM binding tests
 npm run build:assets   # writes target/dash-assets for the browser
+```
+
+Generate and test the Shiny for R app:
+
+```sh
+cargo build -p dash-shiny --bin dash-shiny-worker
+cargo run -p dash-shiny --example generate_retail
+Rscript -e 'shiny::runApp("target/shiny-retail", port = 8080, launch.browser = FALSE)'
+Rscript crates/dash-shiny/tests/shiny_server_test.R target/shiny-retail
 ```
 
 Serve the browser WASM-client demo (hybrid: selection clicks stay local in

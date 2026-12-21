@@ -75,8 +75,15 @@
   an async `onParam` handler which posts `set_param` to `/api/state`; the
   server refreshes warehouse scope/extracts and reloads. Snapshot client mode
   (no server) keeps parameter controls disabled.
-- [ ] Shiny (R/Python) target with native `dash-runtime` via extendr/PyO3 for
-  live warehouse parameter changes/viewer credentials.
+- [x] Shiny for R target (`dash-shiny`): real Shiny app generator with
+  per-session Rust worker over JSON lines, native Shiny inputs, `uiOutput`
+  content fragments, selection clicks bridged to `selection_event`, clear
+  selections action button; verified with `shiny::testServer` and a worker
+  protocol integration test.
+- [ ] Direct Rust↔R/Python bindings (extendr/PyO3) and Shiny for Python
+  target; currently the Shiny target uses a worker subprocess per session.
+- [ ] Non-SQLite readers in the Shiny worker (Databricks ADBC/ODBC,
+  credentials per viewer).
 - [x] Full input control rendering and event value shapes: `select`,
   `multi_select` (array, SQL tuple rendering), `date_range` (two date inputs →
   `[start, end]`), `slider` (number/range + output), `toggle` (boolean),

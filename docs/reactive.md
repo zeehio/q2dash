@@ -6,10 +6,11 @@
 > (client-side state/SQL + `ggsql-wasm` rendering over embedded extracts;
 > browser DOM binding for selection clicks/cross-filter verified in Node and
 > jsdom; hybrid parameter changes bridged to `/api/state`; all parameter
-> control types rendered and parsed into typed event values) implement the
-> core of this spec. A Shiny target, richer selection gestures, TTL expiry
-> enforcement, debounce/cancellation and Databricks ADBC wiring are still
-> pending.
+> control types rendered and parsed into typed event values; Shiny for R
+> target with per-session Rust worker and native Shiny inputs/outputs) implement the
+> core of this spec. Direct R/Python bindings, Shiny for Python, richer
+> selection gestures, TTL expiry enforcement, debounce/cancellation and
+> Databricks ADBC wiring are still pending.
 
 ## Reactive graph
 

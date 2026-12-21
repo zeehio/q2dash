@@ -102,11 +102,21 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
   server mode as a hybrid: selections re-render locally while parameter
   changes post to `/api/state` for a warehouse refresh.
 
+- **`dash-shiny` (Rust, Shiny for R target implemented).**
+  `generate_shiny_app` writes a real Shiny app (app.R, dashboard JSON,
+  optional init SQL, CSS/selection JS assets, copied `dash-shiny-worker`).
+  Each Shiny session starts a Rust worker process; JSON-lines requests
+  (`metadata`, `event`, `render`) drive runtime/planner/cache and return
+  content fragments. Shiny owns sessions, native widgets and outputs.
+  Verified via `shiny::testServer`; direct extendr/PyO3 bindings and Shiny
+  for Python remain future options.
+
 ### Planned
 
-- **Shiny target.** Run the same event loop and cache/extract logic
-  server-side via Shiny (live warehouse, viewer credentials) and add the
-  remaining input widgets/selection gestures.
+- **Direct Shiny bindings / Shiny for Python / Databricks readers.** Replace
+  the worker subprocess with extendr/PyO3 bindings for tighter integration,
+  add a Python Shiny target and wire Databricks ADBC/ODBC credentials per
+  viewer.
 
 - **`dash-static` (Rust).** Static HTML target using q2's renderer and the
   embedded Wasm runtime.
