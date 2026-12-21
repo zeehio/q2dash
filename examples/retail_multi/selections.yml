@@ -1,0 +1,6 @@
+region_pick:
+  from: trend
+  on: click
+  dimensions: [region]
+  mode: toggle
+  self: keep

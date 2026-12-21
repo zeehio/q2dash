@@ -1,0 +1,19 @@
+dimensions:
+  week:
+    from: "week"
+  region:
+    from: "region"
+  category:
+    from: "category"
+
+metrics:
+  revenue:
+    model: sales
+    expr: "sum(revenue)"
+    format: usd
+    label: Revenue
+  orders:
+    model: sales
+    expr: "count(distinct order_id)"
+    format: int
+    label: Orders

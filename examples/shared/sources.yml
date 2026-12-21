@@ -1,0 +1,8 @@
+# Named connections. `reader` uses ggsql connection-string syntax.
+#
+# For Databricks Unity Catalog (when the Databricks reader is wired into the
+# Rust executor; see docs/getting-started.md):
+#   uc:
+#     reader: "databricks://token:${DATABRICKS_TOKEN}@${DATABRICKS_HOST}/sql/1.0/warehouses/<warehouse-id>?catalog=main&schema=retail"
+local:
+  reader: "sqlite://:memory:"
