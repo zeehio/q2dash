@@ -8,8 +8,9 @@
 //!   cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080 --wasm
 //!
 //! In server mode inputs and table-cell selection clicks post to `/api/state`.
-//! In `--wasm` mode the page loads dash-wasm + ggsql-wasm and selection clicks
-//! re-render plots/tables/KPIs entirely in the browser.
+//! In `--wasm` mode the page loads dash-wasm + ggsql-wasm: selection clicks
+//! re-render plots/tables/KPIs entirely in the browser, while parameter
+//! changes post to `/api/state` so the server can refresh warehouse scope.
 
 use std::path::PathBuf;
 
@@ -68,11 +69,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
         let options = RenderOptions {
+            interactive: true,
             client_assets: Some("/assets".into()),
             ..Default::default()
         };
         let app = DashboardApp::with_options(dashboard, reader, options)?;
-        println!("Serving WASM-client dashboard on http://{addr}");
+        println!(
+            "Serving hybrid WASM-client dashboard (selections local, parameters via server) on http://{addr}"
+        );
         serve_with_assets(app, &addr, Some(assets))?;
     } else {
         let app = DashboardApp::new(dashboard, reader)?;
