@@ -36,10 +36,17 @@
   `Range`) and per-dialect SQL rendering with literal escaping.
 - [x] `{{params.x}}`, `{{models.x}}`, `{{dimensions.x}}`, `{{metrics.x}}`
   interpolation with SQL rendering (`SqlContext`) and cycle protection.
-- [ ] Non-scalar parameters (arrays for `multi_select`/`date_range`) and real
-  bindings instead of inline literals.
+- [x] Non-scalar parameters (arrays for `multi_select`/`date_range`) rendered
+  as SQL tuples.
+- [x] Dialect-aware safe literal rendering: per-backend string escaping
+  (backslash vs doubled quotes), identifier quoting, NUL rejection; runtime
+  dialect derived from the ggsql reader via behavioural probe
+  (`dialect_for_reader`) so SQLite/ANSI, Databricks, MySQL/BigQuery/
+  ClickHouse, Snowflake, MSSQL-style backends are handled correctly.
+- [ ] True driver-side bind parameters once ggsql's `Reader` API exposes them
+  (currently escaped literals inline is the safe available mechanism).
 - [ ] Local predicate evaluation with `arrow` and SQL generation delegated to
-  ggsql dialects.
+  ggsql dialects for every generated fragment.
 
 ## Phase 3 — Minimal runtime and static HTML target (vertical slice done)
 

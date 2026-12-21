@@ -155,9 +155,20 @@ params:
 - Use `choices` for static options or `from` for a SQL query that returns
   option values in its first column.
 - Reference a parameter in SQL with `{{params.region}}`. Scalars render as
-  escaped literals; arrays (`multi_select`, `date_range`) render as SQL tuples,
-  e.g. `WHERE region IN {{params.regions}}` → `('North', 'South')` (empty →
-  `(NULL)`).
+  typed, safely escaped literals for the active backend dialect (numbers,
+  booleans, `NULL`, strings; quotes and backslashes escaped according to the
+  backend's rules; strings containing NUL bytes are rejected); arrays
+  (`multi_select`, `date_range`) render as SQL tuples, e.g.
+  `WHERE region IN {{params.regions}}` → `('North', 'South')` (empty →
+  `(NULL)`). The literal/identifier dialect is derived from the reader's
+  ggsql dialect (`dialect_for_reader`), so Databricks/MySQL-style backslash
+  escaping and backtick identifiers are handled correctly, as are ANSI
+  doubled-quote backends (SQLite, PostgreSQL, DuckDB, SQL Server) and
+  Snowflake-style backslash escaping.
+- Parameter values are rendered as escaped literals inline because ggsql's
+  reader API currently takes a single SQL string; if/when ggsql exposes
+  bound query parameters, the template renderer can switch to driver-side
+  binding without changing dashboard syntax.
 - A parameter change can change the **data scope**. The planner sends parameter
   changes to the warehouse and refreshes cache/extracts. In snapshot WASM mode
   parameters are disabled; in hybrid/server mode they round-trip to the server.

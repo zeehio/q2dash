@@ -43,9 +43,11 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
 
 - **`dash-pred` (Rust, MVP done).**
   Typed predicate IR (`=`, `IN`, tuple `IN`, `BETWEEN`, AND/OR, nulls),
-  `Literal` with SQL escaping, `Relation`/`SelectionValue` (tuples or range)
-  and SQL rendering for ANSI/Databricks/DuckDB/SQLite. Local evaluation with
-  `arrow` and final delegation to ggsql dialects are still pending.
+  `Literal` with dialect-aware SQL escaping (ANSI doubled quotes vs
+  backslash-escaping backends, dialect identifier quoting, NUL rejection),
+  `Relation`/`SelectionValue` (tuples or range) and SQL rendering for
+  ANSI/Databricks/DuckDB/SQLite/MySQL/BigQuery/ClickHouse/Snowflake/Redshift/
+  MSSQL styles. Local evaluation with `arrow` remains pending.
 
 - **`dash-semantics` (Rust, MVP done).**
   Static validation (unknown references, cycles between models, duplicate

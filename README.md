@@ -19,8 +19,12 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
 - `examples/retail_multi/` + `examples/shared/`: runnable multi-file example
   (thin QMD manifest/layout, shared sources/semantic layer/models, page params
   and selections).
-- `crates/dash-pred`: typed predicate IR, selection relations and SQL
-  rendering (ANSI/Databricks/DuckDB/SQLite dialects). **Done.**
+- `crates/dash-pred`: typed predicate IR, selection relations and
+  dialect-aware SQL rendering: safe string escaping per backend style
+  (doubled quotes for ANSI/SQLite/DuckDB/MSSQL vs backslash escaping for
+  Databricks/MySQL/BigQuery/ClickHouse/Snowflake/Redshift), dialect identifier
+  quoting (double quotes/backticks/brackets), booleans/numbers/nulls/arrays
+  and NUL-byte rejection. **Done.**
 - `crates/dash-semantics`: static validation of references, cycles,
   components, parameters and selections; template engine for
   `{{params.x}}`/`{{dimensions.x}}`/`{{models.x}}`/`{{metrics.x}}` with SQL
@@ -43,6 +47,12 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
 - `crates/dash-plan`: deterministic warehouse/cache/browser planner: policy
   parsing (TTL, byte sizes), `ChangeKind`, size/availability signals, extract
   budgets, escalation rules, inspectable plans and `explain()`. **Done.**
+- `Runtime` carries a SQL dialect derived from the reader
+  (`dash_exec::dialect_for_reader`, probing ggsql's `SqlDialect` behaviour) so
+  parameter literals, predicates and identifiers are rendered for the active
+  backend (SQLite/ANSI, Databricks, MySQL/BigQuery/ClickHouse, Snowflake,
+  MSSQL, ...). Parameter substitution is escaped-literal rendering; true
+  driver-side bind parameters depend on ggsql exposing them.
 - `crates/dash-exec`: executes the plan, materializes base models into an
   in-memory SQLite session cache, publishes browser extracts (projected and
   budget-checked), invalidates stale entries on parameter changes and routes
