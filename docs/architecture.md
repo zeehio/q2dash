@@ -86,8 +86,11 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
   an in-memory SQLite session cache, publishes browser extracts (projected
   columns, budget-checked), invalidates stale entries on parameter changes and
   routes component/metric queries through cache-table overrides
-  (`Engine::Cache`) or the warehouse. The static renderer embeds extracts and
-  plan JSON in the HTML.
+  (`Engine::Cache`) or the warehouse. `UriReader` / `open_dashboard_reader`
+  wrap ggsql's `reader_from_uri` (SQLite + ADBC + ODBC enabled, optional
+  `duckdb`/`parquet` features, `${ENV_VAR}` expansion), so any ggsql-supported
+  database source works through the same path. The static renderer embeds
+  extracts and plan JSON in the HTML.
 
 - **`dash-serve` (Rust, minimal interactive server done).**
   Serves the rendered page with `RenderOptions { interactive: true }` and
@@ -116,10 +119,10 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
 
 ### Planned
 
-- **Direct Shiny bindings / Shiny for Python / Databricks readers.** Replace
-  the worker subprocess with extendr/PyO3 bindings for tighter integration,
-  add a Python Shiny target and wire Databricks ADBC/ODBC credentials per
-  viewer.
+- **Live database hardening / direct Shiny bindings / Shiny for Python.**
+  Live integration tests and per-viewer credential/RLS handling for external
+  readers (Databricks, PostgreSQL, ...), replace the worker subprocess with
+  extendr/PyO3 bindings for tighter integration, add a Python Shiny target.
 
 - **`dash-static` (Rust).** Static HTML target using q2's renderer and the
   embedded Wasm runtime.

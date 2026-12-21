@@ -9,13 +9,16 @@ For the complete clause/syntax reference see [language.md](language.md); for
 the internal design see [architecture.md](architecture.md) and
 [reactive.md](reactive.md).
 
-> **Current database status.** The language, templates and planner are
-> database-agnostic and use ggsql connection URIs. The bundled Rust executor,
-> Shiny worker and examples currently build with the **SQLite** reader, so the
-> runnable example uses an in-memory SQLite table. The same models can be
-> written against Unity Catalog three-part names (`main.retail.fct_orders`);
-> wiring the Databricks ADBC/ODBC reader into the executor is tracked in the
-> [roadmap](roadmap.md).
+> **Database status.** The Rust executor/shiny worker open readers through
+> ggsql's `reader_from_uri`, with ggsql's `sqlite`, `adbc` and `odbc` reader
+> features compiled in: SQLite, DuckDB (opt-in feature), Databricks,
+> PostgreSQL, MySQL, Snowflake, BigQuery, SQL Server, ClickHouse and the rest
+> of ggsql's supported schemes all go through the same source URI. External
+> ADBC/ODBC driver libraries still need to be installed (`dbc install
+> databricks`, an ODBC driver, ...). The checked-in runnable example uses
+> SQLite because CI has no external database; live warehouse integration is
+> not covered by tests here yet. DuckDB and Parquet readers are optional cargo
+> features (`--features duckdb` / `--features parquet`).
 
 ## Mental model
 
@@ -44,13 +47,20 @@ A named connection. `reader` is a ggsql connection string:
 ```yaml
 local:
   reader: "sqlite://:memory:"
-# Databricks Unity Catalog shape (once the reader is wired):
-# uc:
-#   reader: "databricks://token:${DATABRICKS_TOKEN}@${DATABRICKS_HOST}/sql/1.0/warehouses/<id>?catalog=main&schema=retail"
+uc:
+  reader: "databricks://token:${DATABRICKS_TOKEN}@${DATABRICKS_HOST}/sql/1.0/warehouses/<id>?catalog=main&schema=retail"
+# or postgres://user:${PGPASSWORD}@host:5432/db, snowflake://..., odbc://DSN=..., ...
 ```
 
-Never put secrets directly in a file; use environment variables or your
-platform's credential manager.
+`UriReader` expands `${VAR}` placeholders from the environment before handing
+the URI to ggsql (`open_dashboard_reader`). Never put secrets directly in a
+file; use environment variables or your platform's credential manager. You can
+also use ggsql's composite cache form (`duckdb+databricks://...` or
+`sqlite+odbc://...`) and option `reader=odbc` / `cache=off` in the URI.
+
+Install the driver for your backend (ADBC drivers via `dbc install <name>`, or
+the vendor's ODBC driver); ADBC is tried first and ggsql falls back to ODBC
+when available.
 
 ### Model
 
@@ -333,8 +343,10 @@ region:
 ```
 
 The checked-in example uses `fct_orders` in SQLite so it runs without a
-database; with a Databricks reader wired, use the three-part names and the
-`databricks://` source URI shown above.
+database; point `sources.yml` at your `databricks://` source (or PostgreSQL,
+Snowflake, ...), install the ADBC/ODBC driver and use three-part Unity Catalog
+names in the SQL models. Any reader scheme supported by ggsql works through
+the same `UriReader`.
 
 ## Running the example
 
@@ -342,9 +354,15 @@ database; with a Databricks reader wired, use the three-part names and the
 # all Rust tests
 cargo test --workspace
 
-# render the multi-file example to HTML (uses the SQLite sample seeded by the example)
+# render the multi-file example to HTML (SQLite sample seeded by the example)
 cargo run -p dash-render --example render_retail -- \
   examples/retail_multi/dashboard.qmd examples/retail_multi/dashboard.html
+
+# render any QMD using the source URI in its frontmatter
+cargo run -p dash-render --example render_qmd -- my_dashboard.qmd my_dashboard.html
+
+# optional readers (DuckDB / Parquet) when needed
+cargo run -p dash-render --features duckdb --example render_qmd -- my_dashboard.qmd out.html
 
 # server-backed interactive version (parameter + table-cell selection)
 cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080
@@ -373,14 +391,18 @@ Rscript -e 'shiny::runApp("target/shiny-retail", port = 8080, launch.browser = F
   aggregate over the model result, not directly over the database table.
 - **Extract is not used** — ensure `extract.allow_browser: true`, both or one
   budget limit is set, and the measured result fits `max_rows`/`max_bytes`.
-- **Shiny/worker cannot connect** — the worker currently supports only
-  `sqlite://`; use a file-backed SQLite database for a persistent demo until
-  the Databricks reader lands.
+- **Database connection fails** — install the backend's ADBC driver
+  (`dbc install databricks`) or ODBC driver, check `${VAR}` environment
+  placeholders are set, and try `reader=odbc` or `cache=off` in the URI. The
+  worker/renderer use the same ggsql `reader_from_uri` path; DuckDB/Parquet
+  need the optional `--features duckdb` / `--features parquet` build.
 
 ## Current limitations
 
-- Databricks ADBC/ODBC reader is not yet wired into the Rust executor/worker;
-  SQLite is the runnable backend.
+- External databases are supported through ggsql's generic URI reader, but
+  live warehouse paths (Databricks/Postgres/Snowflake/...) are not yet covered
+  by integration tests in this repo, and per-viewer credentials/RLS in Shiny
+  still need hardening.
 - Selection gestures currently implemented: table-cell click tuple selections;
   plot mark clicks and brush ranges are planned.
 - Parameter controls are disabled in snapshot WASM mode; use server/hybrid

@@ -46,7 +46,10 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
 - `crates/dash-exec`: executes the plan, materializes base models into an
   in-memory SQLite session cache, publishes browser extracts (projected and
   budget-checked), invalidates stale entries on parameter changes and routes
-  component/metric queries to cache or warehouse. **Done.**
+  component/metric queries to cache or warehouse. Includes `UriReader` /
+  `open_dashboard_reader` built on ggsql's `reader_from_uri` (SQLite + ADBC +
+  ODBC readers enabled; `${ENV_VAR}` placeholders expanded; optional
+  `duckdb`/`parquet` crate features). **Done.**
 - `crates/dash-serve`: minimal interactive HTTP runtime: serves the page with
   `RenderOptions { interactive: true }`, accepts `POST /api/state` events
   (`set_param`, `set_selection`, `clear_selection`, `clear_selections`),
@@ -69,11 +72,13 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   native inputs (`selectInput`, `sliderInput`, `dateRangeInput`,
   `checkboxInput`, `textInput`) and `uiOutput` content; a persistent Rust
   worker per session speaks JSON lines (`metadata`, `event`, `render`) and
-  owns runtime/planner/cache/fragments. Selection clicks in tables become
+  owns runtime/planner/cache/fragments; the worker opens any ggsql reader URI
+  through `open_dashboard_reader`. Selection clicks in tables become
   Shiny inputs and clear-selections is a Shiny action button. Verified with
   `shiny::testServer` and a Rust worker-protocol integration test.
-- Remaining stages (Shiny for Python/direct bindings, Databricks ADBC reader):
-  **designed, not implemented yet.**
+- Remaining stages (live database integration tests/credentials per viewer,
+  direct R/Python bindings, Shiny for Python): **designed, not implemented
+  yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
 
@@ -133,6 +138,10 @@ cargo run -p dash-render --example render_retail
 # or render the multi-file example (thin QMD + shared project files)
 cargo run -p dash-render --example render_retail -- \
   examples/retail_multi/dashboard.qmd examples/retail_multi/dashboard.html
+
+# generic renderer: uses the source URI declared in the QMD frontmatter
+# (any ggsql reader; --init-sql only needed for an empty SQLite demo)
+cargo run -p dash-render --example render_qmd -- path/to/dashboard.qmd out.html
 ```
 
 Serve it interactively (inputs + table-cell selection clicks):

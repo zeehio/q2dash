@@ -116,7 +116,13 @@
   component/metric queries to cache-table overrides or warehouse.
 - [x] `dash-render` integration: embeds extracts/plan JSON in the HTML and an
   optional debug plan panel (`RenderOptions { debug_plan: true }`).
-- [ ] Real `databricks://` reader (ADBC with ODBC fallback) and Unity Catalog.
+- [x] Generic ggsql reader path in the Rust executor and Shiny worker:
+  ggsql features `sqlite` + `adbc` + `odbc` enabled; `UriReader` /
+  `open_dashboard_reader` use `ggsql::reader::connection::reader_from_uri`
+  with `${ENV_VAR}` placeholder expansion; optional `duckdb`/`parquet`
+  features; `render_qmd` example and worker open any declared source URI.
+- [ ] Live integration tests and per-viewer credentials/RLS against
+  Databricks/other external databases (drivers are external, not bundled).
 - [ ] TTL expiry enforcement in the executor loop, cancellation/debounce and
   stats probes (EXPLAIN) before first load.
 - [ ] Execute client-side interactions (WASM) against the embedded extracts.
