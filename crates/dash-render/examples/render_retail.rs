@@ -46,7 +46,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &dashboard,
         &runtime,
         &reader,
-        &RenderOptions { debug_plan: true },
+        &RenderOptions {
+            debug_plan: true,
+            ..Default::default()
+        },
     )?;
     std::fs::write(&html_path, html)?;
     println!("Wrote {}", html_path.display());

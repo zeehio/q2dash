@@ -28,6 +28,9 @@ pub enum RenderError {
 pub struct RenderOptions {
     /// Render a visible "Execution plan" panel in the HTML output.
     pub debug_plan: bool,
+    /// Enable the client event script (inputs + selection clicks) that talks
+    /// to a `dash-serve` backend at `/api/state`.
+    pub interactive: bool,
 }
 
 /// Render the whole dashboard to a standalone HTML document. Evaluates the
@@ -82,7 +85,7 @@ pub fn render_dashboard_with_executor<R: Reader>(
     } else {
         let inner = sidebars
             .iter()
-            .map(|node| render_node(dashboard, runtime, executor, node, false))
+            .map(|node| render_node(dashboard, runtime, executor, node, false, options))
             .collect::<Result<Vec<_>, _>>()?
             .join("\n");
         format!("<aside class=\"sidebar\">{inner}</aside>")
@@ -90,11 +93,11 @@ pub fn render_dashboard_with_executor<R: Reader>(
 
     let content_html = content
         .iter()
-        .map(|node| render_node(dashboard, runtime, executor, node, false))
+        .map(|node| render_node(dashboard, runtime, executor, node, false, options))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
 
-    let extras = render_embeds(executor, options)?;
+    let extras = render_embeds(dashboard, executor, options)?;
 
     Ok(format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
@@ -114,6 +117,7 @@ pub fn render_dashboard_with_executor<R: Reader>(
 }
 
 fn render_embeds<R: Reader>(
+    dashboard: &Dashboard,
     executor: &Executor<R>,
     options: &RenderOptions,
 ) -> Result<String, RenderError> {
@@ -123,6 +127,15 @@ fn render_embeds<R: Reader>(
         out.push_str(&format!(
             "<script type=\"application/json\" id=\"dash-extracts\">{json}</script>\n"
         ));
+    }
+    let selections =
+        serde_json::to_string(&dashboard.frontmatter.selections)?.replace('<', "\\u003c");
+    out.push_str(&format!(
+        "<script type=\"application/json\" id=\"dash-selections\">{selections}</script>\n"
+    ));
+    if options.interactive {
+        out.push_str("<div class=\"dash-toolbar\"><button type=\"button\" data-clear-selections>Clear selections</button></div>\n");
+        out.push_str(&format!("<script>{INTERACTIVE_JS}</script>\n"));
     }
     if let Some(plan) = executor.last_plan() {
         let payload = serde_json::json!({ "explain": plan.explain() });
@@ -163,9 +176,56 @@ body { margin: 0; padding: 24px; font-family: system-ui, -apple-system, "Segoe U
 .text-card p { margin: 0; white-space: pre-wrap; }
 .error { color: #b42318; background: #fef3f2; border: 1px solid #fecdca; border-radius: 6px; padding: 10px; }
 table { border-collapse: collapse; }
+.dash-toolbar { margin-top: 12px; }
+.dash-toolbar button { padding: 6px 10px; border-radius: 6px; border: 1px solid #cfd6dc; background: #fff; cursor: pointer; }
 .plan-debug { margin-top: 20px; background: #fff; border: 1px solid #dde2e7; border-radius: 10px; padding: 12px 16px; }
 .plan-debug pre { margin: 8px 0 0; white-space: pre-wrap; font-size: 0.85rem; }
 @media (max-width: 900px) { .layout { flex-direction: column; } .sidebar { flex: 1 1 auto; width: 100%; } .row { flex-direction: column; } }
+"#;
+
+const INTERACTIVE_JS: &str = r#"
+(function () {
+  const selections = JSON.parse(document.getElementById('dash-selections').textContent || '{}');
+  async function post(payload) {
+    const response = await fetch('/api/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!response.ok) {
+      console.error(await response.text());
+      return;
+    }
+    window.location.reload();
+  }
+  document.addEventListener('change', (event) => {
+    const target = event.target;
+    if (target && target.matches && target.matches('select[data-param]')) {
+      post({ type: 'set_param', name: target.dataset.param, value: target.value });
+    }
+  });
+  document.addEventListener('click', (event) => {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    if (target.closest('[data-clear-selections]')) {
+      post({ type: 'clear_selections' });
+      return;
+    }
+    const cell = target.closest('td');
+    const table = cell && cell.closest('table');
+    if (!cell || !table) return;
+    const headers = Array.from(table.querySelectorAll('thead th')).map((th) => th.textContent.trim());
+    const column = headers[cell.cellIndex];
+    if (!column) return;
+    const value = cell.textContent.trim();
+    for (const [name, selection] of Object.entries(selections)) {
+      if (Array.isArray(selection.dimensions) && selection.dimensions.includes(column)) {
+        post({ type: 'set_selection', name, columns: [column], rows: [[value]] });
+        return;
+      }
+    }
+  });
+})();
 "#;
 
 fn is_sidebar(node: &LayoutNode) -> bool {
@@ -216,13 +276,16 @@ fn render_node<R: Reader>(
     executor: &Executor<R>,
     node: &LayoutNode,
     in_card: bool,
+    options: &RenderOptions,
 ) -> Result<String, RenderError> {
     match node {
-        LayoutNode::Section(section) => render_section(dashboard, runtime, executor, section),
-        LayoutNode::Card(card) => render_card(dashboard, runtime, executor, card),
-        LayoutNode::Group(group) => render_group(dashboard, runtime, executor, group),
+        LayoutNode::Section(section) => {
+            render_section(dashboard, runtime, executor, section, options)
+        }
+        LayoutNode::Card(card) => render_card(dashboard, runtime, executor, card, options),
+        LayoutNode::Group(group) => render_group(dashboard, runtime, executor, group, options),
         LayoutNode::Component(component) => {
-            render_component(dashboard, runtime, executor, component, in_card)
+            render_component(dashboard, runtime, executor, component, in_card, options)
         }
     }
 }
@@ -232,11 +295,12 @@ fn render_section<R: Reader>(
     runtime: &Runtime,
     executor: &Executor<R>,
     section: &SectionNode,
+    options: &RenderOptions,
 ) -> Result<String, RenderError> {
     let children = section
         .children
         .iter()
-        .map(|child| render_node(dashboard, runtime, executor, child, false))
+        .map(|child| render_node(dashboard, runtime, executor, child, false, options))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
 
@@ -283,11 +347,12 @@ fn render_group<R: Reader>(
     runtime: &Runtime,
     executor: &Executor<R>,
     group: &GroupNode,
+    options: &RenderOptions,
 ) -> Result<String, RenderError> {
     let children = group
         .children
         .iter()
-        .map(|child| render_node(dashboard, runtime, executor, child, false))
+        .map(|child| render_node(dashboard, runtime, executor, child, false, options))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
     let classes = group.classes.join(" ");
@@ -302,11 +367,12 @@ fn render_card<R: Reader>(
     runtime: &Runtime,
     executor: &Executor<R>,
     card: &CardNode,
+    options: &RenderOptions,
 ) -> Result<String, RenderError> {
     let children = card
         .children
         .iter()
-        .map(|child| render_node(dashboard, runtime, executor, child, true))
+        .map(|child| render_node(dashboard, runtime, executor, child, true, options))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
     let title = card
@@ -323,6 +389,7 @@ fn render_component<R: Reader>(
     executor: &Executor<R>,
     component: &Component,
     in_card: bool,
+    options: &RenderOptions,
 ) -> Result<String, RenderError> {
     match component {
         Component::Plot(block) => render_ggsql_plot(dashboard, runtime, executor, block, in_card),
@@ -351,7 +418,7 @@ fn render_component<R: Reader>(
                 Ok(format!("<div class=\"card kpi-card\">{inner}</div>"))
             }
         }
-        Component::Input(input) => render_input(dashboard, executor, input),
+        Component::Input(input) => render_input(dashboard, executor, input, options),
         Component::Text(text) => {
             let inner = format!("<p>{}</p>", escape_html(&text.text));
             if in_card {
@@ -442,6 +509,7 @@ fn render_input<R: Reader>(
     dashboard: &Dashboard,
     executor: &Executor<R>,
     input: &dash_ir::InputControl,
+    options: &RenderOptions,
 ) -> Result<String, RenderError> {
     let Some(param) = dashboard.frontmatter.params.get(&input.param) else {
         return Ok(format!(
@@ -477,7 +545,7 @@ fn render_input<R: Reader>(
             other => other.to_string(),
         })
         .unwrap_or_default();
-    let options = choices
+    let option_tags = choices
         .iter()
         .map(|choice| {
             let selected_attr = if choice == &selected { " selected" } else { "" };
@@ -490,10 +558,14 @@ fn render_input<R: Reader>(
         })
         .collect::<Vec<_>>()
         .join("");
+    let disabled = if options.interactive { "" } else { " disabled" };
+    let param_name = escape_attr(&input.param);
     Ok(format!(
-        "<div class=\"input-placeholder\"><label>{}</label><select disabled>{}</select></div>",
+        "<div class=\"input-placeholder\"><label>{}</label><select data-param=\"{}\"{}>{}</select></div>",
         escape_html(&label),
-        options
+        param_name,
+        disabled,
+        option_tags
     ))
 }
 
@@ -820,7 +892,10 @@ FORMAT revenue LABEL * => '{:num %.0f}'
             &dashboard,
             &runtime,
             &executor,
-            &RenderOptions { debug_plan: true },
+            &RenderOptions {
+                debug_plan: true,
+                ..Default::default()
+            },
         )
         .unwrap();
         assert!(html.contains("id=\"dash-extracts\""), "html: {html}");
