@@ -1,0 +1,12 @@
+{
+  "name": "dash-wasm-client",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:wasm": "cargo build -p dash-wasm --target wasm32-unknown-unknown --release --manifest-path ../../Cargo.toml",
+    "test": "npm run build:wasm && node tests/node_client_smoke.mjs"
+  },
+  "dependencies": {
+    "ggsql-wasm": "^0.6.0"
+  }
+}
