@@ -188,11 +188,36 @@ export function bindDashboardDom(client, doc = document, options = {}) {
     }
   }
 
+  function paramValue(target) {
+    if (target.matches("select[multiple]")) {
+      return Array.from(target.selectedOptions).map((option) => option.value);
+    }
+    if (target.matches('input[type="checkbox"]')) {
+      return target.checked;
+    }
+    if (target.matches('input[type="number"], input[type="range"]')) {
+      return Number(target.value);
+    }
+    if (target.matches('input[type="date"][data-param-part]')) {
+      const container = target.closest(".input-placeholder");
+      if (container) {
+        return Array.from(container.querySelectorAll('input[type="date"][data-param]')).map(
+          (element) => element.value,
+        );
+      }
+    }
+    return target.value;
+  }
+
   async function onChange(event) {
     const target = event.target;
-    if (target && target.matches && target.matches("select[data-param]")) {
+    if (target && target.matches && target.matches("select[data-param], input[data-param]")) {
+      if (target.matches('input[type="range"]')) {
+        const output = target.parentElement?.querySelector("output");
+        if (output) output.textContent = target.value;
+      }
       const name = target.dataset.param;
-      const value = target.value;
+      const value = paramValue(target);
       if (typeof options.onParam === "function") {
         const handled = await options.onParam(name, value);
         if (handled) return;

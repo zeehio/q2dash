@@ -168,4 +168,77 @@ binding.dispose();
   localBinding.dispose();
 }
 
+// Input control value parsing (multi-select, checkbox, range, text/search,
+// date range) is passed to the client in the right JSON shape.
+{
+  const controlsDom = new JSDOM(`<!DOCTYPE html><html><body>
+    <div class="input-placeholder"><select data-param="regions" multiple>
+      <option value="North" selected>North</option>
+      <option value="South" selected>South</option>
+      <option value="East">East</option>
+    </select></div>
+    <div class="input-placeholder"><input type="checkbox" data-param="active" checked></div>
+    <div class="input-placeholder"><div class="range-row"><input type="range" data-param="threshold" min="0" max="100" step="5" value="30"><output>30</output></div></div>
+    <div class="input-placeholder"><input type="search" data-param="query" value="abc"></div>
+    <div class="input-placeholder"><input type="text" data-param="note" value="hello"></div>
+    <div class="input-placeholder">
+      <input type="date" data-param="period" data-param-part="start" value="2026-01-01">
+      <input type="date" data-param="period" data-param-part="end" value="2026-03-31">
+    </div>
+  </body></html>`);
+  const controlsDocument = controlsDom.window.document;
+  const values = [];
+  const controlsClient = {
+    setParam(name, value) {
+      values.push([name, value]);
+    },
+    renderPlot() {},
+    renderTable() {},
+    renderMetric() {},
+    clearSelections() {},
+    setSelection() {},
+  };
+  const controlsBinding = bindDashboardDom(controlsClient, controlsDocument);
+  const fire = async (element) => {
+    element.dispatchEvent(new controlsDom.window.Event("change", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+
+  await fire(controlsDocument.querySelector("select[multiple]"));
+  const slider = controlsDocument.querySelector('input[type="range"]');
+  slider.value = "45";
+  await fire(slider);
+  const checkbox = controlsDocument.querySelector('input[type="checkbox"]');
+  checkbox.checked = false;
+  await fire(checkbox);
+  await fire(controlsDocument.querySelector('input[type="search"]'));
+  await fire(controlsDocument.querySelector('input[type="text"]'));
+  const endDate = controlsDocument.querySelector('input[data-param-part="end"]');
+  endDate.value = "2026-04-30";
+  await fire(endDate);
+
+  assert(
+    values[0][0] === "regions" && JSON.stringify(values[0][1]) === '["North","South"]',
+    "multi-select becomes array",
+  );
+  assert(
+    values[1][0] === "threshold" &&
+      values[1][1] === 45 &&
+      controlsDocument.querySelector("output").textContent === "45",
+    "range becomes number and output updates",
+  );
+  assert(
+    values[2][0] === "active" && values[2][1] === false,
+    "checkbox becomes boolean",
+  );
+  assert(values[3][0] === "query" && values[3][1] === "abc", "search becomes string");
+  assert(values[4][0] === "note" && values[4][1] === "hello", "text becomes string");
+  assert(
+    values[5][0] === "period" &&
+      JSON.stringify(values[5][1]) === '["2026-01-01","2026-04-30"]',
+    "date range becomes [start, end]",
+  );
+  controlsBinding.dispose();
+}
+
 console.log("dash-wasm DOM binding test passed");
