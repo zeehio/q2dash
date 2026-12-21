@@ -43,18 +43,20 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
 
 - **`dash-pred` (Rust, MVP done).**
   Typed predicate IR (`=`, `IN`, tuple `IN`, `BETWEEN`, AND/OR, nulls),
-  `Literal` with dialect-aware SQL escaping (ANSI doubled quotes vs
-  backslash-escaping backends, dialect identifier quoting, NUL rejection),
-  `Relation`/`SelectionValue` (tuples or range) and SQL rendering for
-  ANSI/Databricks/DuckDB/SQLite/MySQL/BigQuery/ClickHouse/Snowflake/Redshift/
-  MSSQL styles. Local evaluation with `arrow` remains pending.
+  `Literal` rendered through a minimal `SqlDialect` trait (`quote_ident`,
+  `sql_string_literal`, `sql_boolean_literal`; NUL rejection), and
+  `Relation`/`SelectionValue` (tuples or range). The crate stays independent
+  of ggsql so it compiles to WASM; `dash-exec::GgsqlDialect` implements the
+  trait by delegating directly to ggsql's `SqlDialect`. Local evaluation with
+  `arrow` remains pending.
 
 - **`dash-semantics` (Rust, MVP done).**
   Static validation (unknown references, cycles between models, duplicate
   ids, selections without a source component, parameters without choices,
   etc.) and `{{params.x}}`/`{{dimensions.x}}`/`{{models.x}}`/`{{metrics.x}}`
-  templates via `SqlContext::render`. Later it will validate against a real
-  schema through a `SchemaProvider` trait.
+  templates via `SqlContext::render` / `with_dialect` (so parameter literals
+  and model aliases use the active ggsql dialect). Later it will validate
+  against a real schema through a `SchemaProvider` trait.
 
 - **`dash-graph` (Rust, done for the MVP).**
   Reactive dependency graph over params, dimensions, models, metrics,

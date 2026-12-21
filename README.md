@@ -20,11 +20,11 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   (thin QMD manifest/layout, shared sources/semantic layer/models, page params
   and selections).
 - `crates/dash-pred`: typed predicate IR, selection relations and
-  dialect-aware SQL rendering: safe string escaping per backend style
-  (doubled quotes for ANSI/SQLite/DuckDB/MSSQL vs backslash escaping for
-  Databricks/MySQL/BigQuery/ClickHouse/Snowflake/Redshift), dialect identifier
-  quoting (double quotes/backticks/brackets), booleans/numbers/nulls/arrays
-  and NUL-byte rejection. **Done.**
+  dialect-parameterized SQL rendering. It defines a small `SqlDialect` trait
+  (`quote_ident`, `sql_string_literal`, `sql_boolean_literal`) with an ANSI
+  fallback; all backend-specific SQL is produced by ggsql's `SqlDialect`
+  through the `GgsqlDialect` adapter in `dash-exec`. Booleans/numbers/nulls/
+  arrays and NUL-byte rejection live here. **Done.**
 - `crates/dash-semantics`: static validation of references, cycles,
   components, parameters and selections; template engine for
   `{{params.x}}`/`{{dimensions.x}}`/`{{models.x}}`/`{{metrics.x}}` with SQL
@@ -47,11 +47,10 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
 - `crates/dash-plan`: deterministic warehouse/cache/browser planner: policy
   parsing (TTL, byte sizes), `ChangeKind`, size/availability signals, extract
   budgets, escalation rules, inspectable plans and `explain()`. **Done.**
-- `Runtime` carries a SQL dialect derived from the reader
-  (`dash_exec::dialect_for_reader`, probing ggsql's `SqlDialect` behaviour) so
-  parameter literals, predicates and identifiers are rendered for the active
-  backend (SQLite/ANSI, Databricks, MySQL/BigQuery/ClickHouse, Snowflake,
-  MSSQL, ...). Parameter substitution is escaped-literal rendering; true
+- `Runtime` carries a SQL dialect handle (`dash_exec::dialect_for_reader`)
+  that wraps the ggsql reader's own `SqlDialect`; every quote/escape is
+  delegated to ggsql, so `q2-dash` does not maintain backend-specific SQL
+  rules. Parameter substitution is escaped-literal rendering; true
   driver-side bind parameters depend on ggsql exposing them.
 - `crates/dash-exec`: executes the plan, materializes base models into an
   in-memory SQLite session cache, publishes browser extracts (projected and

@@ -33,16 +33,15 @@
   without choices, slider ranges, duplicate ids, selections without a source
   and cycles between models.
 - [x] `dash-pred`: typed predicate IR, selection relations (`Tuples`,
-  `Range`) and per-dialect SQL rendering with literal escaping.
+  `Range`) and dialect-parameterized SQL rendering via a `SqlDialect` trait.
 - [x] `{{params.x}}`, `{{models.x}}`, `{{dimensions.x}}`, `{{metrics.x}}`
   interpolation with SQL rendering (`SqlContext`) and cycle protection.
 - [x] Non-scalar parameters (arrays for `multi_select`/`date_range`) rendered
   as SQL tuples.
-- [x] Dialect-aware safe literal rendering: per-backend string escaping
-  (backslash vs doubled quotes), identifier quoting, NUL rejection; runtime
-  dialect derived from the ggsql reader via behavioural probe
-  (`dialect_for_reader`) so SQLite/ANSI, Databricks, MySQL/BigQuery/
-  ClickHouse, Snowflake, MSSQL-style backends are handled correctly.
+- [x] Dialect-aware safe literal rendering: `GgsqlDialect` delegates string,
+  boolean and identifier rendering directly to the active ggsql reader's
+  `SqlDialect`; `Runtime` and `SqlContext` carry the dialect, NUL bytes are
+  rejected, and no backend-specific SQL rules live in `q2-dash`.
 - [ ] True driver-side bind parameters once ggsql's `Reader` API exposes them
   (currently escaped literals inline is the safe available mechanism).
 - [ ] Local predicate evaluation with `arrow` and SQL generation delegated to

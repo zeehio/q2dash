@@ -160,11 +160,10 @@ params:
   backend's rules; strings containing NUL bytes are rejected); arrays
   (`multi_select`, `date_range`) render as SQL tuples, e.g.
   `WHERE region IN {{params.regions}}` → `('North', 'South')` (empty →
-  `(NULL)`). The literal/identifier dialect is derived from the reader's
-  ggsql dialect (`dialect_for_reader`), so Databricks/MySQL-style backslash
-  escaping and backtick identifiers are handled correctly, as are ANSI
-  doubled-quote backends (SQLite, PostgreSQL, DuckDB, SQL Server) and
-  Snowflake-style backslash escaping.
+  `(NULL)`). Literal escaping and identifier quoting are delegated to the
+  active ggsql reader's `SqlDialect` (`dash_exec::dialect_for_reader`), so
+  `q2-dash` follows ggsql's dialect support (including `dialect=` overrides)
+  without keeping its own backend rules.
 - Parameter values are rendered as escaped literals inline because ggsql's
   reader API currently takes a single SQL string; if/when ggsql exposes
   bound query parameters, the template renderer can switch to driver-side
