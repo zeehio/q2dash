@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use dash_ir::Dashboard;
-use dash_pred::{Dialect, Literal};
+use dash_pred::{Dialect, render_json_param};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RefKind {
@@ -171,12 +171,13 @@ impl<'a> SqlContext<'a> {
                         name: reference.name.clone(),
                     });
                 };
-                let literal =
-                    Literal::from_json(value).map_err(|err| TemplateError::InvalidParam {
+                let literal = render_json_param(value, Dialect::Ansi).map_err(|err| {
+                    TemplateError::InvalidParam {
                         name: reference.name.clone(),
                         message: err.to_string(),
-                    })?;
-                Ok(literal.to_sql(Dialect::Ansi))
+                    }
+                })?;
+                Ok(literal)
             }
             RefKind::Dimension => {
                 let Some(dimension) = self.dashboard.frontmatter.dimensions.get(&reference.name)
@@ -338,6 +339,19 @@ mod tests {
             sql,
             "SELECT date_trunc('WEEK', order_date) AS w FROM t WHERE region = 'O''Hare' AND x > 3"
         );
+    }
+
+    #[test]
+    fn renders_array_params_as_sql_tuple() {
+        let dashboard = Dashboard::default();
+        let params = BTreeMap::from([(
+            "regions".to_string(),
+            serde_json::json!(["North", "O'Hare"]),
+        )]);
+        let rendered = SqlContext::new(&dashboard, &params)
+            .render("WHERE region IN {{params.regions}}")
+            .unwrap();
+        assert_eq!(rendered, "WHERE region IN ('North', 'O''Hare')");
     }
 
     #[test]

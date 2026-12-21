@@ -67,6 +67,30 @@ impl Literal {
     }
 }
 
+/// Render a JSON parameter value as SQL. Scalars become a single literal;
+/// arrays become a parenthesised tuple (e.g. `('North', 'South')`) so a
+/// template can write `WHERE region IN {{params.regions}}`. An empty array
+/// becomes `(NULL)` (matches no rows under `IN`).
+pub fn render_json_param(value: &serde_json::Value, dialect: Dialect) -> Result<String, PredError> {
+    match value {
+        serde_json::Value::Array(items) => {
+            if items.is_empty() {
+                return Ok("(NULL)".to_string());
+            }
+            let mut literals = Vec::with_capacity(items.len());
+            for item in items {
+                if item.is_array() || item.is_object() {
+                    return Err(PredError::UnsupportedJson(item.clone()));
+                }
+                literals.push(Literal::from_json(item)?.to_sql(dialect));
+            }
+            Ok(format!("({})", literals.join(", ")))
+        }
+        serde_json::Value::Object(_) => Err(PredError::UnsupportedJson(value.clone())),
+        other => Ok(Literal::from_json(other)?.to_sql(dialect)),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PredError {
     #[error("unsupported JSON value in SQL predicate: {0}")]
@@ -551,5 +575,27 @@ mod tests {
             Literal::Integer(3)
         );
         assert!(Literal::from_json(&serde_json::json!([1, 2])).is_err());
+    }
+
+    #[test]
+    fn json_params_render_scalars_and_arrays() {
+        assert_eq!(
+            render_json_param(&serde_json::json!("North"), Dialect::Databricks).unwrap(),
+            "'North'"
+        );
+        assert_eq!(
+            render_json_param(&serde_json::json!(3), Dialect::Databricks).unwrap(),
+            "3"
+        );
+        assert_eq!(
+            render_json_param(&serde_json::json!(["North", "O'Hare"]), Dialect::Databricks)
+                .unwrap(),
+            "('North', 'O''Hare')"
+        );
+        assert_eq!(
+            render_json_param(&serde_json::json!([]), Dialect::Databricks).unwrap(),
+            "(NULL)"
+        );
+        assert!(render_json_param(&serde_json::json!({"a": 1}), Dialect::Databricks).is_err());
     }
 }

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dash_ir::{Component, Dashboard, LayoutNode, SelfMode};
-use dash_pred::{Dialect, Literal, SelectionValue};
+use dash_pred::{Dialect, SelectionValue, render_json_param};
 use dash_semantics::SqlContext;
 use dash_semantics::template::{RefKind, TemplateError, render_template};
 
@@ -379,12 +379,13 @@ impl Runtime {
                         name: reference.name.clone(),
                     });
                 };
-                let literal =
-                    Literal::from_json(value).map_err(|err| TemplateError::InvalidParam {
+                let literal = render_json_param(value, Dialect::Databricks).map_err(|err| {
+                    TemplateError::InvalidParam {
                         name: reference.name.clone(),
                         message: err.to_string(),
-                    })?;
-                Ok(literal.to_sql(Dialect::Databricks))
+                    }
+                })?;
+                Ok(literal)
             }
             RefKind::Dimension => self
                 .render_dimension_inner(
@@ -560,7 +561,7 @@ mod tests {
         Component, Dashboard, Dimension, Frontmatter, GgsqlBlock, LayoutNode, Metric, Model, Param,
         ParamKind, Selection, SelectionGesture, SelectionMode, SelfMode, StringMap,
     };
-    use dash_pred::Relation;
+    use dash_pred::{Literal, Relation};
 
     use super::*;
 
