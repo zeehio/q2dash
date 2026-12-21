@@ -15,6 +15,11 @@
 - [x] `dash-q2-adapter`: parsing with `pampa`, literal metadata conversion,
   section tree, `.card`, `.kpi`, `.input`, `{ggsql}` blocks (`Plot`/`Table`),
   `#|` options.
+- [x] Multi-file resolution: path-valued `sources`, `params`, `selections`,
+  `dimensions`, `metrics`; `semantic` YAML (`dimensions`/`metrics`/...);
+  `models` directory (`<name>.sql` + optional `<name>.model.yml`) or YAML
+  file mapping; relative to the QMD. Runnable `examples/retail_multi` +
+  `examples/shared` structure and docs/getting-started guide.
 - [x] IR and adapter tests.
 - [x] Component ids from `#| id:` or the block attr, referenceable by
   `selections.from`.

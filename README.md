@@ -12,7 +12,13 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
 ## Status
 
 - `crates/dash-ir`: typed IR (frontmatter + layout + components). **Done.**
-- `crates/dash-q2-adapter`: QMD → q2 AST (`pampa`) → `dash-ir`. **MVP done.**
+- `crates/dash-q2-adapter`: QMD → q2 AST (`pampa`) → `dash-ir`, including
+  multi-file resolution (`sources`/`semantic`/`models`/`params`/`selections`
+  as YAML files or a models directory with `.sql` + `.model.yml` sidecars).
+  **MVP done.**
+- `examples/retail_multi/` + `examples/shared/`: runnable multi-file example
+  (thin QMD manifest/layout, shared sources/semantic layer/models, page params
+  and selections).
 - `crates/dash-pred`: typed predicate IR, selection relations and SQL
   rendering (ANSI/Databricks/DuckDB/SQLite dialects). **Done.**
 - `crates/dash-semantics`: static validation of references, cycles,
@@ -73,6 +79,7 @@ See [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 
+- [Getting started: designing a dashboard from a database](docs/getting-started.md)
 - [Language: syntax and semantics](docs/language.md)
 - [Architecture: components, dependencies and languages](docs/architecture.md)
 - [Reactivity, selection/cross-filter and planner](docs/reactive.md)
@@ -122,6 +129,10 @@ Render the sample dashboard:
 ```sh
 cargo run -p dash-render --example render_retail
 # writes examples/retail.html
+
+# or render the multi-file example (thin QMD + shared project files)
+cargo run -p dash-render --example render_retail -- \
+  examples/retail_multi/dashboard.qmd examples/retail_multi/dashboard.html
 ```
 
 Serve it interactively (inputs + table-cell selection clicks):

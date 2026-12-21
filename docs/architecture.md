@@ -36,7 +36,10 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
   Uses `pampa::wasm_entry_points::qmd_to_pandoc` and `quarto-pandoc-types`
   to parse QMD; converts metadata to literal JSON (without the Markdown
   escaping of `pampa::config_json`) and walks blocks, divs, headings and code
-  blocks into `dash-ir`. It is the only layer that absorbs q2 AST changes.
+  blocks into `dash-ir`. It resolves multi-file declarations relative to the
+  QMD (`sources`/`params`/`selections`/`dimensions`/`metrics` YAML files,
+  `semantic` YAML, `models` directory with `.sql` + `.model.yml` sidecars or
+  a models YAML file). It is the only layer that absorbs q2 AST changes.
 
 - **`dash-pred` (Rust, MVP done).**
   Typed predicate IR (`=`, `IN`, tuple `IN`, `BETWEEN`, AND/OR, nulls),

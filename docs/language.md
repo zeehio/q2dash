@@ -1,6 +1,9 @@
 # Language: syntax and semantics (draft)
 
-A document is a regular `.qmd`:
+A document is a regular `.qmd`. For larger dashboards, declarations can live
+in shared files referenced from the frontmatter (`sources: sources.yml`,
+`semantic: semantic.yml`, `models: models/`, ...); see
+[getting-started.md](getting-started.md) for the multi-file layout.
 
 1. **YAML frontmatter**: declarations for data, parameters, metrics,
    selections and dimensions.
