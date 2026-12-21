@@ -4,6 +4,7 @@
 //! engine.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::time::{Duration, Instant};
 
 use dash_ir::{Dashboard, Engine};
@@ -17,7 +18,7 @@ use dash_semantics::{RefKind, scan_refs};
 use ggsql::DataFrame;
 use ggsql::array_util::value_to_string;
 use ggsql::reader::connection::reader_from_uri;
-use ggsql::reader::{Reader, ResolvedSpec, SqlDialect, SqliteReader};
+use ggsql::reader::{DialectRef, Reader, ResolvedSpec, SqlDialect, SqliteReader};
 use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -219,36 +220,84 @@ impl<'a, R: Reader> Executor<RefReader<'a, R>> {
 /// scheme compiled into ggsql is available (SQLite, ADBC/ODBC backends such as
 /// Databricks, PostgreSQL, Snowflake, BigQuery, ...; DuckDB/Parquet when the
 /// optional crate features are enabled).
-/// Choose the SQL literal/identifier dialect for `dash-runtime` from a ggsql
-/// reader dialect. Detection is behavioural (probing how the dialect escapes
-/// a quote/backslash and quotes identifiers), so it follows ggsql's dialect
-/// table without duplicating backend names.
-pub fn dialect_from_sql_dialect(dialect: &dyn SqlDialect) -> dash_pred::Dialect {
-    let string_probe = dialect.sql_string_literal("a'b\\c");
-    let backslash_strings = string_probe.contains("\\'");
-    let ident_probe = dialect.quote_ident("x");
-    let ident_style = if ident_probe.starts_with('`') {
-        1
-    } else if ident_probe.starts_with('[') {
-        2
-    } else {
-        0
-    };
-    match (ident_style, backslash_strings) {
-        (1, true) => dash_pred::Dialect::Databricks,
-        (2, _) => dash_pred::Dialect::MsSql,
-        (_, true) => dash_pred::Dialect::Snowflake,
-        _ => dash_pred::Dialect::Ansi,
+/// Adapter implementing `dash-pred`'s rendering trait by delegating every
+/// method to a ggsql [`SqlDialect`]. All backend-specific escaping and
+/// identifier quoting lives in ggsql; `q2-dash` only forwards calls.
+#[derive(Clone, Copy)]
+pub struct GgsqlDialect(DialectRef);
+
+impl fmt::Debug for GgsqlDialect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("GgsqlDialect")
+            .field(&self.0.quote_ident("name"))
+            .finish()
     }
 }
 
-/// Choose the literal/identifier dialect for a reader.
-pub fn dialect_for_reader<R: Reader + ?Sized>(reader: &R) -> dash_pred::Dialect {
+impl GgsqlDialect {
+    /// The underlying ggsql dialect reference.
+    pub fn as_ggsql(self) -> DialectRef {
+        self.0
+    }
+}
+
+impl dash_pred::SqlDialect for GgsqlDialect {
+    fn quote_ident(&self, ident: &str) -> String {
+        self.0.quote_ident(ident)
+    }
+
+    fn sql_string_literal(&self, value: &str) -> String {
+        self.0.sql_string_literal(value)
+    }
+
+    fn sql_boolean_literal(&self, value: bool) -> String {
+        self.0.sql_boolean_literal(value)
+    }
+}
+
+fn ansi_dialect() -> DialectRef {
+    &ggsql::reader::dialects::AnsiDialect
+}
+
+/// True when two ggsql dialects render every construct `dash-pred` uses
+/// identically.
+fn same_rendering(a: &dyn SqlDialect, b: &dyn SqlDialect) -> bool {
+    const IDENTS: [&str; 4] = ["plain", "a`b\"c]d e", "_", ""];
+    const STRINGS: [&str; 5] = ["", "plain", "O'Hare", "a\\b'c", "line\nbreak"];
+    IDENTS.iter().all(|s| a.quote_ident(s) == b.quote_ident(s))
+        && STRINGS
+            .iter()
+            .all(|s| a.sql_string_literal(s) == b.sql_string_literal(s))
+        && a.sql_boolean_literal(true) == b.sql_boolean_literal(true)
+        && a.sql_boolean_literal(false) == b.sql_boolean_literal(false)
+}
+
+/// Pick the ggsql-owned dialect matching `dialect`.
+///
+/// ggsql readers expose `&dyn SqlDialect` borrowed from the reader, while
+/// `Runtime` stores an owned dialect handle. Matching against ggsql's own
+/// registry gives us the equivalent `'static` ggsql dialect without
+/// reimplementing any escaping or quoting rules.
+pub fn dialect_from_sql_dialect(dialect: &dyn SqlDialect) -> GgsqlDialect {
+    let registry = ggsql::reader::registry::REGISTRY
+        .iter()
+        .map(|entry| entry.dialect());
+    for candidate in std::iter::once(ansi_dialect()).chain(registry) {
+        if same_rendering(candidate, dialect) {
+            return GgsqlDialect(candidate);
+        }
+    }
+    GgsqlDialect(ansi_dialect())
+}
+
+/// Choose the ggsql dialect for a reader.
+pub fn dialect_for_reader<R: Reader + ?Sized>(reader: &R) -> GgsqlDialect {
     dialect_from_sql_dialect(reader.dialect())
 }
 
 pub struct UriReader {
     inner: Box<dyn Reader + Send>,
+    dialect: GgsqlDialect,
 }
 
 impl UriReader {
@@ -257,7 +306,13 @@ impl UriReader {
     pub fn open(uri: &str) -> Result<Self, ExecError> {
         let expanded = expand_env_placeholders(uri)?;
         let inner = reader_from_uri(&expanded).map_err(|err| ExecError::Reader(err.to_string()))?;
-        Ok(Self { inner })
+        let dialect = dialect_from_sql_dialect(inner.dialect());
+        Ok(Self { inner, dialect })
+    }
+
+    /// The ggsql dialect reported by the underlying reader.
+    pub fn sql_dialect(&self) -> GgsqlDialect {
+        self.dialect
     }
 }
 
@@ -875,26 +930,67 @@ TABULATE region, category, revenue
     }
 
     #[test]
-    fn dialect_detection_matches_ggsql_dialects() {
-        use dash_pred::Dialect;
+    fn dialect_delegates_to_ggsql_dialects() {
+        use dash_pred::{Literal, Predicate, SqlDialect as _};
         use ggsql::reader::dialects::{
-            AnsiDialect, DatabricksDialect, MssqlDialect, SnowflakeDialect,
+            AnsiDialect as GgsqlAnsiDialect, DatabricksDialect, MssqlDialect, MySqlDialect,
+            SnowflakeDialect, SqliteDialect as GgsqlSqliteDialect,
         };
-        assert_eq!(dialect_from_sql_dialect(&AnsiDialect), Dialect::Ansi);
+
+        let dialects: [&dyn SqlDialect; 6] = [
+            &GgsqlAnsiDialect,
+            &DatabricksDialect,
+            &MssqlDialect,
+            &MySqlDialect,
+            &SnowflakeDialect,
+            &GgsqlSqliteDialect,
+        ];
+        let ident_probe = "a`b\"c]d e";
+        let literal_probe = "a\\b'c\"d\ne";
+        for dialect in dialects {
+            let adapted = dialect_from_sql_dialect(dialect);
+            assert_eq!(
+                adapted.quote_ident(ident_probe),
+                dialect.quote_ident(ident_probe)
+            );
+            assert_eq!(
+                adapted.sql_string_literal(literal_probe),
+                dialect.sql_string_literal(literal_probe)
+            );
+            assert_eq!(
+                adapted.sql_boolean_literal(true),
+                dialect.sql_boolean_literal(true)
+            );
+            assert_eq!(
+                adapted.sql_boolean_literal(false),
+                dialect.sql_boolean_literal(false)
+            );
+        }
+
+        let databricks = dialect_from_sql_dialect(&DatabricksDialect);
+        let predicate = Predicate::eq("region", Literal::String("O'Hare".into()));
         assert_eq!(
-            dialect_from_sql_dialect(&DatabricksDialect),
-            Dialect::Databricks
+            predicate.render_sql(&databricks),
+            format!(
+                "(region = {})",
+                DatabricksDialect.sql_string_literal("O'Hare")
+            )
         );
         assert_eq!(
-            dialect_from_sql_dialect(&SnowflakeDialect),
-            Dialect::Snowflake
+            databricks.quote_ident("_dash_base"),
+            DatabricksDialect.quote_ident("_dash_base")
         );
-        // ggsql's Mssql dialect uses the default double-quote identifier and
-        // doubled-quote string escaping, which matches the ANSI style here.
-        assert_eq!(dialect_from_sql_dialect(&MssqlDialect), Dialect::Ansi);
+
+        let sqlite = SqliteReader::from_connection_string("sqlite://:memory:").unwrap();
         assert_eq!(
-            dialect_for_reader(&SqliteReader::from_connection_string("sqlite://:memory:").unwrap()),
-            Dialect::Ansi
+            dialect_for_reader(&sqlite).as_ggsql().quote_ident("a"),
+            GgsqlSqliteDialect.quote_ident("a")
+        );
+
+        let reader = open_uri_reader("sqlite://:memory:").unwrap();
+        assert_eq!(
+            reader.sql_dialect().quote_ident("a"),
+            GgsqlSqliteDialect.quote_ident("a")
         );
     }
 

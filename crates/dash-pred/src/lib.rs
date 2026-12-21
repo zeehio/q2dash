@@ -6,6 +6,8 @@
 //! locally (cache/browser) later, so server and client cannot drift in
 //! semantics.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 /// A typed literal value. Parameters and selection values arrive as JSON from
@@ -45,11 +47,10 @@ impl Literal {
         }
     }
 
-    pub fn to_sql(&self, dialect: Dialect) -> String {
+    pub fn to_sql(&self, dialect: &dyn SqlDialect) -> String {
         match self {
             Literal::Null => "NULL".to_string(),
-            Literal::Bool(true) => "TRUE".to_string(),
-            Literal::Bool(false) => "FALSE".to_string(),
+            Literal::Bool(value) => dialect.sql_boolean_literal(*value),
             Literal::Integer(i) => i.to_string(),
             Literal::Float(f) => {
                 if f.is_finite() {
@@ -60,7 +61,7 @@ impl Literal {
                     "NULL".to_string()
                 }
             }
-            Literal::String(s) => dialect.string_literal(s),
+            Literal::String(s) => dialect.sql_string_literal(s),
         }
     }
 }
@@ -69,7 +70,10 @@ impl Literal {
 /// arrays become a parenthesised tuple (e.g. `('North', 'South')`) so a
 /// template can write `WHERE region IN {{params.regions}}`. An empty array
 /// becomes `(NULL)` (matches no rows under `IN`).
-pub fn render_json_param(value: &serde_json::Value, dialect: Dialect) -> Result<String, PredError> {
+pub fn render_json_param(
+    value: &serde_json::Value,
+    dialect: &dyn SqlDialect,
+) -> Result<String, PredError> {
     match value {
         serde_json::Value::Array(items) => {
             if items.is_empty() {
@@ -101,65 +105,34 @@ pub enum PredError {
     RelationArity { columns: usize, row_len: usize },
 }
 
-/// SQL dialects we currently render for. Later this can be replaced by
-/// ggsql's dialect layer; keeping the enum here makes `dash-pred` usable
-/// without pulling in the whole ggsql stack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Dialect {
-    Ansi,
-    Sqlite,
-    DuckDb,
-    /// Databricks / Spark SQL: backtick identifiers, backslash string escapes.
-    Databricks,
-    MySql,
-    BigQuery,
-    ClickHouse,
-    /// Double-quoted identifiers but backslash string escapes.
-    Snowflake,
-    Redshift,
-    /// Bracketed identifiers, doubled single-quote escapes.
-    MsSql,
+/// Minimal SQL rendering abstraction used by the predicate IR.
+///
+/// `dash-pred` stays independent of ggsql (so it can compile to wasm and be
+/// unit-tested in isolation). The real backend implementations live in
+/// `dash-exec::GgsqlDialect`, which delegates every method directly to
+/// ggsql's `SqlDialect`. `AnsiDialect` is only the generic ANSI fallback for
+/// tests, wasm and unresolved reader schemes.
+pub trait SqlDialect: fmt::Debug + Send + Sync {
+    fn quote_ident(&self, ident: &str) -> String;
+    fn sql_string_literal(&self, value: &str) -> String;
+    fn sql_boolean_literal(&self, value: bool) -> String;
 }
 
-impl Dialect {
-    /// Whether the backend treats a backslash inside a string literal as an
-    /// escape character (following ggsql's dialect definitions).
-    pub fn uses_backslash_escapes(self) -> bool {
-        matches!(
-            self,
-            Dialect::Databricks
-                | Dialect::MySql
-                | Dialect::BigQuery
-                | Dialect::ClickHouse
-                | Dialect::Snowflake
-                | Dialect::Redshift
-        )
+/// Generic ANSI fallback dialect (double-quoted identifiers, doubled single
+/// quotes). Backend-specific rules are provided by ggsql via `dash-exec`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AnsiDialect;
+
+impl SqlDialect for AnsiDialect {
+    fn quote_ident(&self, ident: &str) -> String {
+        format!("\"{}\"", ident.replace('"', "\"\""))
     }
 
-    pub fn quote_ident(self, ident: &str) -> String {
-        match self {
-            Dialect::Databricks | Dialect::MySql | Dialect::BigQuery | Dialect::ClickHouse => {
-                format!("`{}`", ident.replace('`', "``"))
-            }
-            Dialect::MsSql => format!("[{}]", ident.replace(']', "]]")),
-            Dialect::Ansi
-            | Dialect::Sqlite
-            | Dialect::DuckDb
-            | Dialect::Snowflake
-            | Dialect::Redshift => format!("\"{}\"", ident.replace('"', "\"\"")),
-        }
+    fn sql_string_literal(&self, value: &str) -> String {
+        format!("'{}'", value.replace('\'', "''"))
     }
 
-    /// Render a string literal using the backend's escaping rules.
-    pub fn string_literal(self, value: &str) -> String {
-        if self.uses_backslash_escapes() {
-            format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
-        } else {
-            format!("'{}'", value.replace('\'', "''"))
-        }
-    }
-
-    pub fn boolean_literal(self, value: bool) -> String {
+    fn sql_boolean_literal(&self, value: bool) -> String {
         if value {
             "TRUE".to_string()
         } else {
@@ -276,7 +249,7 @@ impl Predicate {
         }
     }
 
-    pub fn render_sql(&self, dialect: Dialect) -> String {
+    pub fn render_sql(&self, dialect: &dyn SqlDialect) -> String {
         match self {
             Predicate::True => "TRUE".to_string(),
             Predicate::False => "FALSE".to_string(),
@@ -471,38 +444,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strings_are_escaped_per_dialect() {
+    fn ansi_strings_and_identifiers_are_escaped() {
         let literal = Literal::String("O'Hare".into());
-        assert_eq!(literal.to_sql(Dialect::Ansi), "'O''Hare'");
-        assert_eq!(literal.to_sql(Dialect::Sqlite), "'O''Hare'");
-        assert_eq!(literal.to_sql(Dialect::Databricks), "'O\\'Hare'");
-        assert_eq!(literal.to_sql(Dialect::BigQuery), "'O\\'Hare'");
-        assert_eq!(literal.to_sql(Dialect::Snowflake), "'O\\'Hare'");
+        assert_eq!(literal.to_sql(&AnsiDialect), "'O''Hare'");
 
-        // Backslashes must be doubled on backslash-escaping backends so they
-        // cannot consume the closing quote, and are literal on ANSI backends.
+        // Backslashes are literal characters in the ANSI fallback dialect.
         let tricky = Literal::String("a\\b'c".into());
-        assert_eq!(tricky.to_sql(Dialect::Ansi), "'a\\b''c'");
-        assert_eq!(tricky.to_sql(Dialect::Databricks), "'a\\\\b\\'c'");
-        assert_eq!(tricky.to_sql(Dialect::MsSql), "'a\\b''c'");
+        assert_eq!(tricky.to_sql(&AnsiDialect), "'a\\b''c'");
 
         let p = Predicate::eq("region", Literal::String("O'Hare".into()));
         // Direct expressions are used verbatim; escaping is the literal's job.
-        assert_eq!(p.render_sql(Dialect::Ansi), "(region = 'O''Hare')");
-    }
-
-    #[test]
-    fn identifiers_are_quoted_per_dialect() {
-        assert_eq!(Dialect::Ansi.quote_ident("a\"b"), "\"a\"\"b\"");
-        assert_eq!(Dialect::Databricks.quote_ident("a`b"), "`a``b`");
-        assert_eq!(Dialect::MsSql.quote_ident("a]b"), "[a]]b]");
+        assert_eq!(p.render_sql(&AnsiDialect), "(region = 'O''Hare')");
+        assert_eq!(AnsiDialect.quote_ident("a\"b"), "\"a\"\"b\"");
     }
 
     #[test]
     fn integer_and_bool_and_null_render() {
-        assert_eq!(Literal::Integer(42).to_sql(Dialect::Ansi), "42");
-        assert_eq!(Literal::Bool(true).to_sql(Dialect::Ansi), "TRUE");
-        assert_eq!(Literal::Null.to_sql(Dialect::Ansi), "NULL");
+        assert_eq!(Literal::Integer(42).to_sql(&AnsiDialect), "42");
+        assert_eq!(Literal::Bool(true).to_sql(&AnsiDialect), "TRUE");
+        assert_eq!(Literal::Null.to_sql(&AnsiDialect), "NULL");
     }
 
     #[test]
@@ -512,7 +472,7 @@ mod tests {
             Predicate::compare("region", CompareOp::Ne, Literal::String("South".into())),
         ]);
         assert_eq!(
-            p.render_sql(Dialect::Databricks),
+            p.render_sql(&AnsiDialect),
             "((revenue >= 100) AND (region <> 'South'))"
         );
     }
@@ -524,13 +484,13 @@ mod tests {
             values: vec![],
             negated: false,
         };
-        assert_eq!(p.render_sql(Dialect::Ansi), "FALSE");
+        assert_eq!(p.render_sql(&AnsiDialect), "FALSE");
         let p = Predicate::In {
             expr: "region".into(),
             values: vec![],
             negated: true,
         };
-        assert_eq!(p.render_sql(Dialect::Ansi), "TRUE");
+        assert_eq!(p.render_sql(&AnsiDialect), "TRUE");
     }
 
     #[test]
@@ -549,7 +509,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            p.render_sql(Dialect::Ansi),
+            p.render_sql(&AnsiDialect),
             "((region, category) IN (('North', 'A'), ('South', 'B')))"
         );
     }
@@ -568,10 +528,7 @@ mod tests {
             .to_predicate(&|name| name.to_string())
             .unwrap()
             .unwrap();
-        assert_eq!(
-            p.render_sql(Dialect::Ansi),
-            "(region IN ('North', 'South'))"
-        );
+        assert_eq!(p.render_sql(&AnsiDialect), "(region IN ('North', 'South'))");
     }
 
     #[test]
@@ -603,7 +560,7 @@ mod tests {
                 .to_predicate(&|name| name.to_string())
                 .unwrap()
                 .unwrap()
-                .render_sql(Dialect::Ansi),
+                .render_sql(&AnsiDialect),
             "(week BETWEEN '2026-01-01' AND '2026-03-31')"
         );
         let from_only = SelectionValue::Range {
@@ -616,7 +573,7 @@ mod tests {
                 .to_predicate(&|name| name.to_string())
                 .unwrap()
                 .unwrap()
-                .render_sql(Dialect::Ansi),
+                .render_sql(&AnsiDialect),
             "(week >= '2026-01-01')"
         );
     }
@@ -651,22 +608,21 @@ mod tests {
     #[test]
     fn json_params_render_scalars_and_arrays() {
         assert_eq!(
-            render_json_param(&serde_json::json!("North"), Dialect::Databricks).unwrap(),
+            render_json_param(&serde_json::json!("North"), &AnsiDialect).unwrap(),
             "'North'"
         );
         assert_eq!(
-            render_json_param(&serde_json::json!(3), Dialect::Databricks).unwrap(),
+            render_json_param(&serde_json::json!(3), &AnsiDialect).unwrap(),
             "3"
         );
         assert_eq!(
-            render_json_param(&serde_json::json!(["North", "O'Hare"]), Dialect::Databricks)
-                .unwrap(),
-            "('North', 'O\\'Hare')"
+            render_json_param(&serde_json::json!(["North", "O'Hare"]), &AnsiDialect).unwrap(),
+            "('North', 'O''Hare')"
         );
         assert_eq!(
-            render_json_param(&serde_json::json!([]), Dialect::Databricks).unwrap(),
+            render_json_param(&serde_json::json!([]), &AnsiDialect).unwrap(),
             "(NULL)"
         );
-        assert!(render_json_param(&serde_json::json!({"a": 1}), Dialect::Databricks).is_err());
+        assert!(render_json_param(&serde_json::json!({"a": 1}), &AnsiDialect).is_err());
     }
 }

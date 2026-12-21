@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use dash_ir::Dashboard;
-use dash_pred::{Dialect, render_json_param};
+use dash_pred::{AnsiDialect, SqlDialect, render_json_param};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RefKind {
@@ -146,11 +146,23 @@ where
 pub struct SqlContext<'a> {
     pub dashboard: &'a Dashboard,
     pub params: &'a BTreeMap<String, serde_json::Value>,
+    dialect: &'a dyn SqlDialect,
 }
 
 impl<'a> SqlContext<'a> {
     pub fn new(dashboard: &'a Dashboard, params: &'a BTreeMap<String, serde_json::Value>) -> Self {
-        Self { dashboard, params }
+        Self {
+            dashboard,
+            params,
+            dialect: &AnsiDialect,
+        }
+    }
+
+    /// Render parameter literals and model aliases with `dialect` (normally
+    /// the dialect exposed by the active ggsql reader).
+    pub fn with_dialect(mut self, dialect: &'a dyn SqlDialect) -> Self {
+        self.dialect = dialect;
+        self
     }
 
     pub fn render(&self, template: &str) -> Result<String, TemplateError> {
@@ -171,7 +183,7 @@ impl<'a> SqlContext<'a> {
                         name: reference.name.clone(),
                     });
                 };
-                let literal = render_json_param(value, Dialect::Ansi).map_err(|err| {
+                let literal = render_json_param(value, self.dialect).map_err(|err| {
                     TemplateError::InvalidParam {
                         name: reference.name.clone(),
                         message: err.to_string(),
@@ -214,7 +226,7 @@ impl<'a> SqlContext<'a> {
                 Ok(format!(
                     "({}) AS {}",
                     sql,
-                    Dialect::Ansi.quote_ident(&reference.name)
+                    self.dialect.quote_ident(&reference.name)
                 ))
             }
             RefKind::Selection => Err(TemplateError::NonRenderable {
@@ -407,6 +419,49 @@ mod tests {
             ctx.render("{{models.a}}"),
             Err(TemplateError::Cycle(_))
         ));
+    }
+
+    #[test]
+    fn renders_params_and_model_aliases_with_configured_dialect() {
+        #[derive(Debug)]
+        struct BacktickDialect;
+
+        impl SqlDialect for BacktickDialect {
+            fn quote_ident(&self, ident: &str) -> String {
+                format!("`{}`", ident.replace('`', "``"))
+            }
+
+            fn sql_string_literal(&self, value: &str) -> String {
+                format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+            }
+
+            fn sql_boolean_literal(&self, value: bool) -> String {
+                value.to_string()
+            }
+        }
+
+        let mut fm = dash_ir::Frontmatter::default();
+        fm.models.insert(
+            "base".into(),
+            dash_ir::Model {
+                sql: "SELECT 1".into(),
+                filter_by: vec![],
+                execution: None,
+            },
+        );
+        let dashboard = Dashboard {
+            frontmatter: fm,
+            layout: vec![],
+        };
+        let params = BTreeMap::from([("region".to_string(), serde_json::json!("a\\b'c"))]);
+        let rendered = SqlContext::new(&dashboard, &params)
+            .with_dialect(&BacktickDialect)
+            .render("SELECT * FROM {{models.base}} WHERE region = {{params.region}}")
+            .unwrap();
+        assert_eq!(
+            rendered,
+            "SELECT * FROM (SELECT 1) AS `base` WHERE region = 'a\\\\b\\'c'"
+        );
     }
 
     #[test]

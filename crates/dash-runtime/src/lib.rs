@@ -5,9 +5,10 @@
 //! stage (`dash-runtime` + ggsql readers / cache / browser) will execute.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use dash_ir::{Component, Dashboard, LayoutNode, SelfMode};
-use dash_pred::{Dialect, SelectionValue, render_json_param};
+use dash_pred::{AnsiDialect, SelectionValue, SqlDialect, render_json_param};
 use dash_semantics::SqlContext;
 use dash_semantics::template::{RefKind, TemplateError, render_template};
 
@@ -42,8 +43,8 @@ pub struct Runtime {
     selections: BTreeMap<String, SelectionValue>,
     /// SQL literal/identifier dialect used when rendering templates and
     /// predicates. Defaults to ANSI; callers with a ggsql reader should set
-    /// this from the reader's dialect.
-    dialect: Dialect,
+    /// this from the reader's dialect (`dash_exec::GgsqlDialect`).
+    dialect: Arc<dyn SqlDialect>,
 }
 
 impl Runtime {
@@ -71,21 +72,27 @@ impl Runtime {
             dashboard,
             params,
             selections,
-            dialect: Dialect::Ansi,
+            dialect: Arc::new(AnsiDialect),
         }
     }
 
-    pub fn with_dialect(mut self, dialect: Dialect) -> Self {
-        self.dialect = dialect;
+    pub fn with_dialect<D>(mut self, dialect: D) -> Self
+    where
+        D: SqlDialect + 'static,
+    {
+        self.dialect = Arc::new(dialect);
         self
     }
 
-    pub fn set_dialect(&mut self, dialect: Dialect) {
-        self.dialect = dialect;
+    pub fn set_dialect<D>(&mut self, dialect: D)
+    where
+        D: SqlDialect + 'static,
+    {
+        self.dialect = Arc::new(dialect);
     }
 
-    pub fn dialect(&self) -> Dialect {
-        self.dialect
+    pub fn dialect(&self) -> &dyn SqlDialect {
+        self.dialect.as_ref()
     }
 
     pub fn dashboard(&self) -> &Dashboard {
@@ -351,7 +358,7 @@ impl Runtime {
             Ok(base)
         } else {
             let predicate = dash_pred::Predicate::all(predicates);
-            let rendered = predicate.render_sql(self.dialect);
+            let rendered = predicate.render_sql(self.dialect.as_ref());
             Ok(format!(
                 "SELECT * FROM ({base}) AS {} WHERE {rendered}",
                 self.dialect.quote_ident("_dash_base")
@@ -400,7 +407,9 @@ impl Runtime {
     ) -> Result<String, RuntimeError> {
         // Validate the template against the dashboard too, so unknown refs
         // produce the same errors as SqlContext::render.
-        let _ = SqlContext::new(&self.dashboard, &self.params).render(template)?;
+        let _ = SqlContext::new(&self.dashboard, &self.params)
+            .with_dialect(self.dialect.as_ref())
+            .render(template)?;
         render_template(template, |reference| match reference.kind {
             RefKind::Param => {
                 let Some(value) = self.params.get(&reference.name) else {
@@ -409,7 +418,7 @@ impl Runtime {
                         name: reference.name.clone(),
                     });
                 };
-                let literal = render_json_param(value, self.dialect).map_err(|err| {
+                let literal = render_json_param(value, self.dialect.as_ref()).map_err(|err| {
                     TemplateError::InvalidParam {
                         name: reference.name.clone(),
                         message: err.to_string(),
@@ -892,7 +901,24 @@ mod tests {
 
     #[test]
     fn runtime_uses_configured_dialect_for_literals_and_identifiers() {
-        let mut rt = Runtime::new(dashboard()).with_dialect(Dialect::Databricks);
+        #[derive(Debug)]
+        struct BacktickDialect;
+
+        impl SqlDialect for BacktickDialect {
+            fn quote_ident(&self, ident: &str) -> String {
+                format!("`{}`", ident.replace('`', "``"))
+            }
+
+            fn sql_string_literal(&self, value: &str) -> String {
+                format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+            }
+
+            fn sql_boolean_literal(&self, value: bool) -> String {
+                value.to_string()
+            }
+        }
+
+        let mut rt = Runtime::new(dashboard()).with_dialect(BacktickDialect);
         rt.set_param("region", serde_json::json!("a\\b'c")).unwrap();
         let base = rt.render_model_base_sql("sales").unwrap();
         assert!(
@@ -912,7 +938,15 @@ mod tests {
             filtered.contains("AS `_dash_base`"),
             "filtered sql was {filtered}"
         );
-        assert_eq!(rt.dialect(), Dialect::Databricks);
+        assert!(format!("{:?}", rt.dialect()).contains("BacktickDialect"));
+
+        // Switching back to the default ANSI rendering.
+        rt.set_dialect(dash_pred::AnsiDialect);
+        let filtered = rt.render_model_sql("sales").unwrap();
+        assert!(
+            filtered.contains("AS \"_dash_base\""),
+            "filtered sql was {filtered}"
+        );
     }
 
     #[test]
