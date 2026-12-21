@@ -10,7 +10,9 @@ use dash_ir::{
 };
 use pampa::wasm_entry_points::qmd_to_pandoc;
 use quarto_pandoc_types::config_value::blocks_to_plain_text;
-use quarto_pandoc_types::{Block, ConfigValue, ConfigValueKind, Inlines, inlines_to_plain_text};
+use quarto_pandoc_types::{
+    Block, ConfigValue, ConfigValueKind, Inline, Inlines, QuoteType, inlines_to_plain_text,
+};
 use yaml_rust2::Yaml;
 
 /// Convert q2 metadata to plain JSON without markdown escaping.
@@ -25,7 +27,7 @@ fn config_value_to_plain_json(value: &ConfigValue) -> serde_json::Value {
             serde_json::Value::String(s.clone())
         }
         ConfigValueKind::PandocInlines(inlines) => {
-            serde_json::Value::String(inlines_to_plain_text(inlines))
+            serde_json::Value::String(inlines_literal_text(inlines))
         }
         ConfigValueKind::PandocBlocks(blocks) => {
             serde_json::Value::String(blocks_to_plain_text(blocks))
@@ -40,6 +42,41 @@ fn config_value_to_plain_json(value: &ConfigValue) -> serde_json::Value {
                 .collect(),
         ),
     }
+}
+
+fn inlines_literal_text(inlines: &[Inline]) -> String {
+    use quarto_pandoc_types::Inline as I;
+    let mut out = String::new();
+    for inline in inlines {
+        match inline {
+            I::Str(s) => out.push_str(&s.text),
+            I::Space(_) => out.push(' '),
+            I::SoftBreak(_) | I::LineBreak(_) => out.push(' '),
+            I::Code(c) => out.push_str(&c.text),
+            I::Quoted(q) => {
+                let quote = match q.quote_type {
+                    QuoteType::SingleQuote => '\'',
+                    QuoteType::DoubleQuote => '"',
+                };
+                out.push(quote);
+                out.push_str(&inlines_literal_text(&q.content));
+                out.push(quote);
+            }
+            I::Emph(e) => out.push_str(&inlines_literal_text(&e.content)),
+            I::Underline(u) => out.push_str(&inlines_literal_text(&u.content)),
+            I::Strong(s) => out.push_str(&inlines_literal_text(&s.content)),
+            I::Strikeout(s) => out.push_str(&inlines_literal_text(&s.content)),
+            I::Superscript(s) => out.push_str(&inlines_literal_text(&s.content)),
+            I::Subscript(s) => out.push_str(&inlines_literal_text(&s.content)),
+            I::SmallCaps(s) => out.push_str(&inlines_literal_text(&s.content)),
+            I::Link(l) => out.push_str(&inlines_literal_text(&l.content)),
+            I::Image(i) => out.push_str(&inlines_literal_text(&i.content)),
+            I::Span(s) => out.push_str(&inlines_literal_text(&s.content)),
+            I::Math(m) => out.push_str(&m.text),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn yaml_to_json(yaml: &Yaml) -> serde_json::Value {
@@ -457,6 +494,23 @@ TABULATE region, category, revenue
             }
             other => panic!("expected table, got {other:#?}"),
         }
+    }
+
+    #[test]
+    fn preserves_quotes_in_metadata_strings() {
+        let qmd = r#"---
+title: "Quotes"
+params:
+  region:
+    type: select
+    from: "SELECT 'all' AS region UNION SELECT DISTINCT region FROM fct_orders ORDER BY 1"
+---
+"#;
+        let dashboard = parse_dashboard(qmd).expect("parse should succeed");
+        assert_eq!(
+            dashboard.frontmatter.params["region"].from.as_deref(),
+            Some("SELECT 'all' AS region UNION SELECT DISTINCT region FROM fct_orders ORDER BY 1")
+        );
     }
 
     #[test]
