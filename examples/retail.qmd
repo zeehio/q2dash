@@ -24,6 +24,16 @@ models:
       SELECT week, region, category, revenue, order_id
       FROM fct_orders
     filter_by: [region_pick]
+    execution:
+      initial: warehouse
+      interactions: auto
+      materialize: session_cache
+      ttl: 15m
+      extract:
+        max_rows: 100
+        max_bytes: 1MB
+        allow_browser: true
+        columns: [week, region, category, revenue, order_id]
 metrics:
   revenue:
     model: sales

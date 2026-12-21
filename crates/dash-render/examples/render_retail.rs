@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use dash_q2_adapter::parse_dashboard;
-use dash_render::render_dashboard;
+use dash_render::{RenderOptions, render_dashboard_with_options};
 use dash_runtime::Runtime;
 use dash_semantics::validate;
 use ggsql::reader::{Reader, SqliteReader};
@@ -42,7 +42,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     let runtime = Runtime::new(dashboard.clone());
-    let html = render_dashboard(&dashboard, &runtime, &reader)?;
+    let html = render_dashboard_with_options(
+        &dashboard,
+        &runtime,
+        &reader,
+        &RenderOptions { debug_plan: true },
+    )?;
     std::fs::write(&html_path, html)?;
     println!("Wrote {}", html_path.display());
     Ok(())

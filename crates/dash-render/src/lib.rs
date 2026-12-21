@@ -1,12 +1,6 @@
-//! Static HTML renderer for a dashboard.
-//!
-//! Executes ggsql plot/table queries and metric queries through a
-//! [`ggsql::reader::Reader`], then composes a self-contained HTML document
-//! using the layout tree. This is the first vertical slice; interactivity and
-//! the q2 HTML writer integration come later.
-
 use std::collections::BTreeMap;
 
+use dash_exec::{ChangeKind, ExecError, Executor};
 use dash_ir::{
     CardNode, Component, Dashboard, GgsqlBlock, GroupNode, LayoutNode, Metric, SectionNode,
 };
@@ -17,19 +11,54 @@ use ggsql::writer::{HtmlWriter, SvgWriter, Writer};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
+    #[error("execution error: {0}")]
+    Exec(#[from] ExecError),
     #[error("runtime error: {0}")]
     Runtime(#[from] RuntimeError),
     #[error("ggsql error: {0}")]
     Ggsql(String),
     #[error("could not read metric value for {0:?}")]
     MetricValue(String),
+    #[error("serialization error: {0}")]
+    Json(#[from] serde_json::Error),
 }
 
-/// Render the whole dashboard to a standalone HTML document.
+/// Rendering options.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenderOptions {
+    /// Render a visible "Execution plan" panel in the HTML output.
+    pub debug_plan: bool,
+}
+
+/// Render the whole dashboard to a standalone HTML document. Evaluates the
+/// planner for the initial load (no interaction yet) and renders the result.
 pub fn render_dashboard<R: Reader>(
     dashboard: &Dashboard,
     runtime: &Runtime,
     reader: &R,
+) -> Result<String, RenderError> {
+    render_dashboard_with_options(dashboard, runtime, reader, &RenderOptions::default())
+}
+
+/// Like [`render_dashboard`] with options.
+pub fn render_dashboard_with_options<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    reader: &R,
+    options: &RenderOptions,
+) -> Result<String, RenderError> {
+    let mut executor = Executor::new(dashboard, reader)?;
+    executor.evaluate(runtime, ChangeKind::Initial)?;
+    render_dashboard_with_executor(dashboard, runtime, &executor, options)
+}
+
+/// Render using an already-evaluated [`Executor`] (e.g. after a selection or
+/// parameter change).
+pub fn render_dashboard_with_executor<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    executor: &Executor<R>,
+    options: &RenderOptions,
 ) -> Result<String, RenderError> {
     let title = dashboard
         .frontmatter
@@ -53,7 +82,7 @@ pub fn render_dashboard<R: Reader>(
     } else {
         let inner = sidebars
             .iter()
-            .map(|node| render_node(dashboard, runtime, reader, node, false))
+            .map(|node| render_node(dashboard, runtime, executor, node, false))
             .collect::<Result<Vec<_>, _>>()?
             .join("\n");
         format!("<aside class=\"sidebar\">{inner}</aside>")
@@ -61,9 +90,11 @@ pub fn render_dashboard<R: Reader>(
 
     let content_html = content
         .iter()
-        .map(|node| render_node(dashboard, runtime, reader, node, false))
+        .map(|node| render_node(dashboard, runtime, executor, node, false))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
+
+    let extras = render_embeds(executor, options)?;
 
     Ok(format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
@@ -71,14 +102,42 @@ pub fn render_dashboard<R: Reader>(
          <title>{}</title>\n<style>{CSS}</style>\n</head>\n<body>\n\
          <header class=\"dash-header\"><h1>{}</h1>{}</header>\n\
          <div class=\"layout\">{}{}<main class=\"content\">{}</main></div>\n\
-         </body>\n</html>\n",
+         {}\n</body>\n</html>\n",
         escape_html(&title),
         escape_html(&title),
         subtitle,
         sidebar_html,
         if sidebar_html.is_empty() { "" } else { "\n" },
-        content_html
+        content_html,
+        extras
     ))
+}
+
+fn render_embeds<R: Reader>(
+    executor: &Executor<R>,
+    options: &RenderOptions,
+) -> Result<String, RenderError> {
+    let mut out = String::new();
+    if !executor.extracts().is_empty() {
+        let json = serde_json::to_string(executor.extracts())?.replace('<', "\\u003c");
+        out.push_str(&format!(
+            "<script type=\"application/json\" id=\"dash-extracts\">{json}</script>\n"
+        ));
+    }
+    if let Some(plan) = executor.last_plan() {
+        let payload = serde_json::json!({ "explain": plan.explain() });
+        let json = serde_json::to_string(&payload)?.replace('<', "\\u003c");
+        out.push_str(&format!(
+            "<script type=\"application/json\" id=\"dash-plan\">{json}</script>\n"
+        ));
+        if options.debug_plan {
+            out.push_str(&format!(
+                "<details class=\"plan-debug\"><summary>Execution plan</summary><pre>{}</pre></details>\n",
+                escape_html(&plan.explain())
+            ));
+        }
+    }
+    Ok(out)
 }
 
 const CSS: &str = r#"
@@ -104,6 +163,8 @@ body { margin: 0; padding: 24px; font-family: system-ui, -apple-system, "Segoe U
 .text-card p { margin: 0; white-space: pre-wrap; }
 .error { color: #b42318; background: #fef3f2; border: 1px solid #fecdca; border-radius: 6px; padding: 10px; }
 table { border-collapse: collapse; }
+.plan-debug { margin-top: 20px; background: #fff; border: 1px solid #dde2e7; border-radius: 10px; padding: 12px 16px; }
+.plan-debug pre { margin: 8px 0 0; white-space: pre-wrap; font-size: 0.85rem; }
 @media (max-width: 900px) { .layout { flex-direction: column; } .sidebar { flex: 1 1 auto; width: 100%; } .row { flex-direction: column; } }
 "#;
 
@@ -152,16 +213,16 @@ fn component_key_for_block(dashboard: &Dashboard, target: &GgsqlBlock) -> Option
 fn render_node<R: Reader>(
     dashboard: &Dashboard,
     runtime: &Runtime,
-    reader: &R,
+    executor: &Executor<R>,
     node: &LayoutNode,
     in_card: bool,
 ) -> Result<String, RenderError> {
     match node {
-        LayoutNode::Section(section) => render_section(dashboard, runtime, reader, section),
-        LayoutNode::Card(card) => render_card(dashboard, runtime, reader, card),
-        LayoutNode::Group(group) => render_group(dashboard, runtime, reader, group),
+        LayoutNode::Section(section) => render_section(dashboard, runtime, executor, section),
+        LayoutNode::Card(card) => render_card(dashboard, runtime, executor, card),
+        LayoutNode::Group(group) => render_group(dashboard, runtime, executor, group),
         LayoutNode::Component(component) => {
-            render_component(dashboard, runtime, reader, component, in_card)
+            render_component(dashboard, runtime, executor, component, in_card)
         }
     }
 }
@@ -169,13 +230,13 @@ fn render_node<R: Reader>(
 fn render_section<R: Reader>(
     dashboard: &Dashboard,
     runtime: &Runtime,
-    reader: &R,
+    executor: &Executor<R>,
     section: &SectionNode,
 ) -> Result<String, RenderError> {
     let children = section
         .children
         .iter()
-        .map(|child| render_node(dashboard, runtime, reader, child, false))
+        .map(|child| render_node(dashboard, runtime, executor, child, false))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
 
@@ -220,13 +281,13 @@ fn render_section<R: Reader>(
 fn render_group<R: Reader>(
     dashboard: &Dashboard,
     runtime: &Runtime,
-    reader: &R,
+    executor: &Executor<R>,
     group: &GroupNode,
 ) -> Result<String, RenderError> {
     let children = group
         .children
         .iter()
-        .map(|child| render_node(dashboard, runtime, reader, child, false))
+        .map(|child| render_node(dashboard, runtime, executor, child, false))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
     let classes = group.classes.join(" ");
@@ -239,13 +300,13 @@ fn render_group<R: Reader>(
 fn render_card<R: Reader>(
     dashboard: &Dashboard,
     runtime: &Runtime,
-    reader: &R,
+    executor: &Executor<R>,
     card: &CardNode,
 ) -> Result<String, RenderError> {
     let children = card
         .children
         .iter()
-        .map(|child| render_node(dashboard, runtime, reader, child, true))
+        .map(|child| render_node(dashboard, runtime, executor, child, true))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
     let title = card
@@ -259,15 +320,15 @@ fn render_card<R: Reader>(
 fn render_component<R: Reader>(
     dashboard: &Dashboard,
     runtime: &Runtime,
-    reader: &R,
+    executor: &Executor<R>,
     component: &Component,
     in_card: bool,
 ) -> Result<String, RenderError> {
     match component {
-        Component::Plot(block) => render_ggsql_plot(dashboard, runtime, reader, block, in_card),
-        Component::Table(block) => render_ggsql_table(dashboard, runtime, reader, block, in_card),
+        Component::Plot(block) => render_ggsql_plot(dashboard, runtime, executor, block, in_card),
+        Component::Table(block) => render_ggsql_table(dashboard, runtime, executor, block, in_card),
         Component::Metric(card) => {
-            let value = metric_value(dashboard, runtime, reader, &card.metric)?;
+            let value = metric_value(dashboard, runtime, executor, &card.metric)?;
             let title = card
                 .title
                 .clone()
@@ -290,7 +351,7 @@ fn render_component<R: Reader>(
                 Ok(format!("<div class=\"card kpi-card\">{inner}</div>"))
             }
         }
-        Component::Input(input) => render_input(dashboard, reader, input),
+        Component::Input(input) => render_input(dashboard, executor, input),
         Component::Text(text) => {
             let inner = format!("<p>{}</p>", escape_html(&text.text));
             if in_card {
@@ -317,7 +378,7 @@ fn render_component<R: Reader>(
 fn render_ggsql_plot<R: Reader>(
     dashboard: &Dashboard,
     runtime: &Runtime,
-    reader: &R,
+    executor: &Executor<R>,
     block: &GgsqlBlock,
     in_card: bool,
 ) -> Result<String, RenderError> {
@@ -326,10 +387,8 @@ fn render_ggsql_plot<R: Reader>(
         .clone()
         .or_else(|| component_key_for_block(dashboard, block))
         .unwrap_or_else(|| "plot".to_string());
-    let query = runtime.render_component_query(&id)?;
-    let spec = reader
-        .execute(&query)
-        .map_err(|err| RenderError::Ggsql(err.to_string()))?;
+    let query = executor.component_query(runtime, &id)?;
+    let spec = executor.execute_resolved(&query)?;
     let width = attr_dimension(&block.attrs, "width", 900);
     let height = attr_dimension(&block.attrs, "height", 420);
     let svg = SvgWriter::new(width, height, 96.0)
@@ -351,7 +410,7 @@ fn render_ggsql_plot<R: Reader>(
 fn render_ggsql_table<R: Reader>(
     dashboard: &Dashboard,
     runtime: &Runtime,
-    reader: &R,
+    executor: &Executor<R>,
     block: &GgsqlBlock,
     in_card: bool,
 ) -> Result<String, RenderError> {
@@ -360,10 +419,8 @@ fn render_ggsql_table<R: Reader>(
         .clone()
         .or_else(|| component_key_for_block(dashboard, block))
         .unwrap_or_else(|| "table".to_string());
-    let query = runtime.render_component_query(&id)?;
-    let spec = reader
-        .execute(&query)
-        .map_err(|err| RenderError::Ggsql(err.to_string()))?;
+    let query = executor.component_query(runtime, &id)?;
+    let spec = executor.execute_resolved(&query)?;
     let html = HtmlWriter::new()
         .render(&spec)
         .map_err(|err| RenderError::Ggsql(err.to_string()))?;
@@ -383,7 +440,7 @@ fn render_ggsql_table<R: Reader>(
 
 fn render_input<R: Reader>(
     dashboard: &Dashboard,
-    reader: &R,
+    executor: &Executor<R>,
     input: &dash_ir::InputControl,
 ) -> Result<String, RenderError> {
     let Some(param) = dashboard.frontmatter.params.get(&input.param) else {
@@ -403,7 +460,7 @@ fn render_input<R: Reader>(
         .collect();
     if choices.is_empty() {
         if let Some(sql) = &param.from {
-            if let Ok(df) = reader.execute_sql(sql) {
+            if let Ok(df) = executor.execute_warehouse_sql(sql) {
                 if let Ok(column) = df.column(&df.get_column_names()[0]) {
                     for row in 0..df.height() {
                         choices.push(value_to_string(column, row));
@@ -443,13 +500,11 @@ fn render_input<R: Reader>(
 fn metric_value<R: Reader>(
     dashboard: &Dashboard,
     runtime: &Runtime,
-    reader: &R,
+    executor: &Executor<R>,
     name: &str,
 ) -> Result<String, RenderError> {
-    let query = runtime.render_metric_sql(name)?;
-    let df = reader
-        .execute_sql(&query)
-        .map_err(|err| RenderError::Ggsql(err.to_string()))?;
+    let query = executor.metric_query(runtime, name)?;
+    let df = executor.execute_sql_query(&query)?;
     if df.height() == 0 || df.width() == 0 {
         return Err(RenderError::MetricValue(name.to_string()));
     }
@@ -541,6 +596,7 @@ fn escape_attr(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use dash_exec::{ChangeKind, Executor, Placement};
     use dash_q2_adapter::parse_dashboard;
     use dash_semantics::validate;
     use ggsql::reader::SqliteReader;
@@ -573,6 +629,16 @@ models:
       FROM fct_orders
       WHERE 1 = 1
     filter_by: [region_pick]
+    execution:
+      initial: warehouse
+      interactions: auto
+      materialize: session_cache
+      ttl: 15m
+      extract:
+        max_rows: 100
+        max_bytes: 1MB
+        allow_browser: true
+        columns: [week, region, category, revenue, order_id]
 metrics:
   revenue:
     model: sales
@@ -725,6 +791,54 @@ FORMAT revenue LABEL * => '{:num %.0f}'
             !html.contains("$550"),
             "filtered KPI should not include unfiltered total: {html}"
         );
+    }
+
+    #[test]
+    fn executor_uses_cache_and_embeds_plan_and_extracts() {
+        let dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let reader = memory_reader();
+        let mut runtime = Runtime::new(dashboard.clone());
+        let mut executor = Executor::new(&dashboard, &reader).unwrap();
+
+        executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+        assert!(executor.cache().has("sales"));
+        assert!(executor.extracts().contains_key("sales"));
+
+        let relation = dash_pred::Relation::new(
+            vec!["region".into()],
+            vec![vec![dash_pred::Literal::String("South".into())]],
+        )
+        .unwrap();
+        runtime
+            .set_selection("region_pick", dash_pred::SelectionValue::Tuples(relation))
+            .unwrap();
+        let plan = executor.evaluate(&runtime, ChangeKind::Selection).unwrap();
+        assert_eq!(plan.model("sales").unwrap().placement, Placement::Browser);
+        assert_eq!(executor.placements()["sales"], Placement::Browser);
+
+        let html = render_dashboard_with_executor(
+            &dashboard,
+            &runtime,
+            &executor,
+            &RenderOptions { debug_plan: true },
+        )
+        .unwrap();
+        assert!(html.contains("id=\"dash-extracts\""), "html: {html}");
+        assert!(html.contains("id=\"dash-plan\""), "html: {html}");
+        assert!(html.contains("Execution plan"), "html: {html}");
+        assert!(html.contains("sales: browser"), "html: {html}");
+        assert!(
+            html.contains(">75</td>") && html.contains(">125</td>"),
+            "filtered table should show South rows: {html}"
+        );
+        assert!(html.contains("$200"), "filtered KPI should be 200: {html}");
+
+        let marker = "id=\"dash-extracts\">";
+        let start = html.find(marker).unwrap() + marker.len();
+        let end = html[start..].find("</script>").unwrap() + start;
+        let json = &html[start..end];
+        assert!(json.contains("South"), "extract json: {json}");
+        assert!(json.contains("\"row_count\":5"), "extract json: {json}");
     }
 
     #[test]
