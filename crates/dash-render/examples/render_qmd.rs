@@ -16,7 +16,7 @@ use dash_exec::open_dashboard_reader;
 use dash_q2_adapter::parse_dashboard_file;
 use dash_render::{RenderOptions, render_dashboard_with_options};
 use dash_runtime::Runtime;
-use dash_semantics::validate;
+use dash_schema::validate_all;
 use ggsql::reader::Reader;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -32,21 +32,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             other => return Err(format!("unexpected argument: {other}").into()),
         }
     }
-    let qmd_path = qmd_path
-        .ok_or("usage: render_qmd <dashboard.qmd> [output.html] [--init-sql setup.sql]")?;
+    let qmd_path =
+        qmd_path.ok_or("usage: render_qmd <dashboard.qmd> [output.html] [--init-sql setup.sql]")?;
 
     let dashboard = parse_dashboard_file(&qmd_path)?;
-    let report = validate(&dashboard);
-    if !report.is_valid() {
-        for diagnostic in &report.diagnostics {
-            eprintln!(
-                "{:?} {}: {}",
-                diagnostic.severity, diagnostic.path, diagnostic.message
-            );
-        }
-        return Err("dashboard validation failed".into());
-    }
-
     let reader = open_dashboard_reader(&dashboard)?;
     if let Some(init_sql) = init_sql {
         let sql = fs::read_to_string(&init_sql)?;
@@ -56,6 +45,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reader.execute_sql(statement)?;
             }
         }
+    }
+
+    let report = validate_all(&dashboard, &reader);
+    if !report.is_valid() {
+        for diagnostic in &report.diagnostics {
+            eprintln!(
+                "{:?} {}: {}",
+                diagnostic.severity, diagnostic.path, diagnostic.message
+            );
+        }
+        return Err("dashboard validation failed".into());
     }
 
     let runtime = Runtime::new(dashboard.clone());

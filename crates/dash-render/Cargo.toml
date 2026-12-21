@@ -21,4 +21,5 @@ parquet = ["ggsql/parquet"]
 dash-graph = { path = "../dash-graph" }
 dash-pred = { path = "../dash-pred" }
 dash-q2-adapter = { path = "../dash-q2-adapter" }
+dash-schema = { path = "../dash-schema" }
 dash-semantics = { path = "../dash-semantics" }

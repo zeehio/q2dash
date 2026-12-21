@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use dash_q2_adapter::parse_dashboard_file;
 use dash_render::{RenderOptions, render_dashboard_with_options};
 use dash_runtime::Runtime;
-use dash_semantics::validate;
+use dash_schema::validate_all;
 use ggsql::reader::{Reader, SqliteReader};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -24,16 +24,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| qmd_path.with_extension("html"));
     let dashboard = parse_dashboard_file(&qmd_path)?;
-    let report = validate(&dashboard);
-    if !report.is_valid() {
-        for diagnostic in &report.diagnostics {
-            eprintln!(
-                "{:?} {}: {}",
-                diagnostic.severity, diagnostic.path, diagnostic.message
-            );
-        }
-        return Err("dashboard validation failed".into());
-    }
 
     let reader = SqliteReader::from_connection_string("sqlite://:memory:")?;
     reader.execute_sql(
@@ -47,6 +37,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
          ('2026-01-12','South','A','o4',75),
          ('2026-01-19','South','B','o5',125)",
     )?;
+
+    let report = validate_all(&dashboard, &reader);
+    if !report.is_valid() {
+        for diagnostic in &report.diagnostics {
+            eprintln!(
+                "{:?} {}: {}",
+                diagnostic.severity, diagnostic.path, diagnostic.message
+            );
+        }
+        return Err("dashboard validation failed".into());
+    }
 
     let runtime = Runtime::new(dashboard.clone());
     let html = render_dashboard_with_options(
