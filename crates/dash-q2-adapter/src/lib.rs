@@ -4,6 +4,9 @@
 //! here means changes in q2's parser or config types cannot leak into the IR
 //! or into later compiler stages.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use dash_ir::{
     CardNode, Component, Dashboard, Frontmatter, GgsqlBlock, GroupNode, InputControl, LayoutNode,
     MetricCard, SectionNode, StringMap, TextBlock,
@@ -13,6 +16,7 @@ use quarto_pandoc_types::config_value::blocks_to_plain_text;
 use quarto_pandoc_types::{
     Block, ConfigValue, ConfigValueKind, Inline, Inlines, QuoteType, inlines_to_plain_text,
 };
+use serde_json::{Map, Value};
 use yaml_rust2::Yaml;
 
 /// Convert q2 metadata to plain JSON without markdown escaping.
@@ -111,18 +115,245 @@ pub enum AdapterError {
     QmdParse(Vec<String>),
     #[error("invalid dashboard frontmatter: {0}")]
     Frontmatter(#[from] serde_json::Error),
+    #[error("failed to read {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("invalid YAML in {path}: {message}")]
+    Yaml { path: PathBuf, message: String },
+    #[error("invalid declaration {field:?} in {path}: {message}")]
+    InvalidDeclaration {
+        field: String,
+        path: PathBuf,
+        message: String,
+    },
 }
 
-/// Parse a QMD string into a [`Dashboard`].
+/// Parse a QMD string into a [`Dashboard`]. Paths in frontmatter are resolved
+/// relative to the current working directory.
 pub fn parse_dashboard(source: &str) -> Result<Dashboard, AdapterError> {
+    parse_dashboard_with_base(source, Path::new("."))
+}
+
+/// Parse a QMD file, resolving path-valued frontmatter declarations
+/// (`sources`, `semantic`, `models`, `params`, `selections`, ...) relative to
+/// the file's directory.
+pub fn parse_dashboard_file(path: &Path) -> Result<Dashboard, AdapterError> {
+    let source = fs::read_to_string(path).map_err(|source| AdapterError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    parse_dashboard_with_base(&source, base_dir)
+}
+
+/// Parse a QMD string, resolving multi-file declarations relative to
+/// `base_dir`.
+pub fn parse_dashboard_with_base(source: &str, base_dir: &Path) -> Result<Dashboard, AdapterError> {
     let (pandoc, _ctx) = qmd_to_pandoc(source.as_bytes()).map_err(AdapterError::QmdParse)?;
-    let meta_json = config_value_to_plain_json(&pandoc.meta);
+    let meta_json = resolve_frontmatter_meta(config_value_to_plain_json(&pandoc.meta), base_dir)?;
     let frontmatter: Frontmatter = serde_json::from_value(meta_json)?;
     let layout = parse_layout(&pandoc.blocks);
     Ok(Dashboard {
         frontmatter,
         layout,
     })
+}
+
+fn resolve_path(base_dir: &Path, raw: &str) -> PathBuf {
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        path
+    } else {
+        base_dir.join(path)
+    }
+}
+
+fn read_yaml(path: &Path) -> Result<Value, AdapterError> {
+    let text = fs::read_to_string(path).map_err(|source| AdapterError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_yaml::from_str::<Value>(&text).map_err(|err| AdapterError::Yaml {
+        path: path.to_path_buf(),
+        message: err.to_string(),
+    })
+}
+
+fn require_mapping(
+    value: Value,
+    field: &str,
+    path: &Path,
+) -> Result<Map<String, Value>, AdapterError> {
+    match value {
+        Value::Object(map) => Ok(map),
+        Value::Null => Ok(Map::new()),
+        _ => Err(AdapterError::InvalidDeclaration {
+            field: field.to_string(),
+            path: path.to_path_buf(),
+            message: "expected a YAML mapping".to_string(),
+        }),
+    }
+}
+
+fn resolve_frontmatter_meta(mut meta: Value, base_dir: &Path) -> Result<Value, AdapterError> {
+    if meta.is_null() {
+        meta = Value::Object(Map::new());
+    }
+    let Value::Object(obj) = &mut meta else {
+        return Ok(meta);
+    };
+
+    for field in ["sources", "params", "selections", "dimensions", "metrics"] {
+        let Some(Value::String(raw)) = obj.get(field).cloned() else {
+            continue;
+        };
+        let path = resolve_path(base_dir, &raw);
+        let loaded = read_yaml(&path)?;
+        let map = require_mapping(loaded, field, &path)?;
+        obj.insert(field.to_string(), Value::Object(map));
+    }
+
+    if let Some(Value::String(raw)) = obj.remove("semantic") {
+        let path = resolve_path(base_dir, &raw);
+        let loaded = read_yaml(&path)?;
+        let mut semantic = require_mapping(loaded, "semantic", &path)?;
+        for field in [
+            "sources",
+            "dimensions",
+            "params",
+            "selections",
+            "models",
+            "metrics",
+        ] {
+            let Some(section) = semantic.remove(field) else {
+                continue;
+            };
+            let section_map = require_mapping(section, field, &path)?;
+            match obj.get_mut(field) {
+                Some(Value::Object(existing)) => {
+                    for (key, value) in section_map {
+                        existing.entry(key).or_insert(value);
+                    }
+                }
+                Some(_) => {
+                    return Err(AdapterError::InvalidDeclaration {
+                        field: field.to_string(),
+                        path: path.clone(),
+                        message: "inline declaration conflicts with semantic file mapping"
+                            .to_string(),
+                    });
+                }
+                None => {
+                    obj.insert(field.to_string(), Value::Object(section_map));
+                }
+            }
+        }
+        if let Some(key) = semantic.keys().next() {
+            return Err(AdapterError::InvalidDeclaration {
+                field: key.clone(),
+                path,
+                message: "unsupported key in semantic file".to_string(),
+            });
+        }
+    }
+
+    if let Some(Value::String(raw)) = obj.get("models").cloned() {
+        let path = resolve_path(base_dir, &raw);
+        let models = if path.is_dir() {
+            load_models_dir(&path)?
+        } else {
+            load_models_file(&path)?
+        };
+        obj.insert("models".to_string(), Value::Object(models));
+    }
+
+    Ok(meta)
+}
+
+fn load_models_file(path: &Path) -> Result<Map<String, Value>, AdapterError> {
+    let loaded = read_yaml(path)?;
+    let map = require_mapping(loaded, "models", path)?;
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut out = Map::new();
+    for (name, value) in map {
+        match value {
+            Value::String(sql_ref) => {
+                let sql_path = resolve_path(base_dir, &sql_ref);
+                let sql = fs::read_to_string(&sql_path).map_err(|source| AdapterError::Io {
+                    path: sql_path,
+                    source,
+                })?;
+                let mut model = Map::new();
+                model.insert("sql".to_string(), Value::String(sql));
+                out.insert(name, Value::Object(model));
+            }
+            Value::Object(model) => {
+                out.insert(name, Value::Object(model));
+            }
+            other => {
+                return Err(AdapterError::InvalidDeclaration {
+                    field: format!("models.{name}"),
+                    path: path.to_path_buf(),
+                    message: format!("expected a SQL file path or a model mapping, got {other}"),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn load_models_dir(dir: &Path) -> Result<Map<String, Value>, AdapterError> {
+    let entries = fs::read_dir(dir).map_err(|source| AdapterError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let mut sql_files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| AdapterError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("sql") {
+            sql_files.push(path);
+        }
+    }
+    sql_files.sort();
+
+    let mut out = Map::new();
+    for sql_path in sql_files {
+        let name = sql_path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or_else(|| AdapterError::InvalidDeclaration {
+                field: "models".to_string(),
+                path: sql_path.clone(),
+                message: "model filename is not valid UTF-8".to_string(),
+            })?
+            .to_string();
+        let sql = fs::read_to_string(&sql_path).map_err(|source| AdapterError::Io {
+            path: sql_path.clone(),
+            source,
+        })?;
+        let mut model = Map::new();
+        model.insert("sql".to_string(), Value::String(sql));
+
+        let sidecar = dir.join(format!("{name}.model.yml"));
+        if sidecar.is_file() {
+            let meta = read_yaml(&sidecar)?;
+            let meta_map = require_mapping(meta, "models", &sidecar)?;
+            for (key, value) in meta_map {
+                if key != "sql" {
+                    model.insert(key, value);
+                }
+            }
+        }
+        out.insert(name, Value::Object(model));
+    }
+    Ok(out)
 }
 
 /// Parse a block list into a section tree.
@@ -511,6 +742,43 @@ params:
             dashboard.frontmatter.params["region"].from.as_deref(),
             Some("SELECT 'all' AS region UNION SELECT DISTINCT region FROM fct_orders ORDER BY 1")
         );
+    }
+
+    #[test]
+    fn parses_multi_file_retail_example() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/retail_multi/dashboard.qmd");
+        let dashboard = parse_dashboard_file(&path).expect("multi-file example parses");
+        assert_eq!(
+            dashboard.frontmatter.title.as_deref(),
+            Some("Retail (multi-file)")
+        );
+        assert_eq!(
+            dashboard.frontmatter.sources["local"].reader,
+            "sqlite://:memory:"
+        );
+        assert!(dashboard.frontmatter.dimensions.contains_key("week"));
+        assert!(dashboard.frontmatter.dimensions.contains_key("region"));
+        assert!(dashboard.frontmatter.dimensions.contains_key("category"));
+        assert_eq!(
+            dashboard.frontmatter.metrics["revenue"].model.as_deref(),
+            Some("sales")
+        );
+        let sales = &dashboard.frontmatter.models["sales"];
+        assert!(sales.sql.contains("FROM fct_orders"));
+        assert_eq!(sales.filter_by, vec!["region_pick"]);
+        let execution = sales.execution.as_ref().expect("sidecar execution");
+        assert_eq!(execution.ttl.as_deref(), Some("15m"));
+        assert_eq!(execution.extract.as_ref().unwrap().max_rows, Some(100));
+        assert_eq!(
+            dashboard.frontmatter.params["region"].kind,
+            ParamKind::Select
+        );
+        assert_eq!(
+            dashboard.frontmatter.selections["region_pick"].dimensions,
+            vec!["region"]
+        );
+        assert_eq!(dashboard.layout.len(), 4);
     }
 
     #[test]
