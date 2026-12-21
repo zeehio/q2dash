@@ -1,0 +1,9 @@
+[package]
+name = "dash-plan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dash-ir = { path = "../dash-ir" }
+thiserror.workspace = true

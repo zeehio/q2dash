@@ -1,0 +1,739 @@
+//! Static HTML renderer for a dashboard.
+//!
+//! Executes ggsql plot/table queries and metric queries through a
+//! [`ggsql::reader::Reader`], then composes a self-contained HTML document
+//! using the layout tree. This is the first vertical slice; interactivity and
+//! the q2 HTML writer integration come later.
+
+use std::collections::BTreeMap;
+
+use dash_ir::{
+    CardNode, Component, Dashboard, GgsqlBlock, GroupNode, LayoutNode, Metric, SectionNode,
+};
+use dash_runtime::{Runtime, RuntimeError};
+use ggsql::array_util::value_to_string;
+use ggsql::reader::Reader;
+use ggsql::writer::{HtmlWriter, SvgWriter, Writer};
+
+#[derive(Debug, thiserror::Error)]
+pub enum RenderError {
+    #[error("runtime error: {0}")]
+    Runtime(#[from] RuntimeError),
+    #[error("ggsql error: {0}")]
+    Ggsql(String),
+    #[error("could not read metric value for {0:?}")]
+    MetricValue(String),
+}
+
+/// Render the whole dashboard to a standalone HTML document.
+pub fn render_dashboard<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    reader: &R,
+) -> Result<String, RenderError> {
+    let title = dashboard
+        .frontmatter
+        .title
+        .clone()
+        .unwrap_or_else(|| "Dashboard".to_string());
+    let subtitle = dashboard
+        .frontmatter
+        .subtitle
+        .as_ref()
+        .map(|sub| format!("<p class=\"subtitle\">{}</p>", escape_html(sub)))
+        .unwrap_or_default();
+
+    // Top-level nodes: sections with class `sidebar` become an aside, the
+    // rest goes into the content column.
+    let (sidebars, content): (Vec<&LayoutNode>, Vec<&LayoutNode>) =
+        dashboard.layout.iter().partition(|node| is_sidebar(node));
+
+    let sidebar_html = if sidebars.is_empty() {
+        String::new()
+    } else {
+        let inner = sidebars
+            .iter()
+            .map(|node| render_node(dashboard, runtime, reader, node, false))
+            .collect::<Result<Vec<_>, _>>()?
+            .join("\n");
+        format!("<aside class=\"sidebar\">{inner}</aside>")
+    };
+
+    let content_html = content
+        .iter()
+        .map(|node| render_node(dashboard, runtime, reader, node, false))
+        .collect::<Result<Vec<_>, _>>()?
+        .join("\n");
+
+    Ok(format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>{}</title>\n<style>{CSS}</style>\n</head>\n<body>\n\
+         <header class=\"dash-header\"><h1>{}</h1>{}</header>\n\
+         <div class=\"layout\">{}{}<main class=\"content\">{}</main></div>\n\
+         </body>\n</html>\n",
+        escape_html(&title),
+        escape_html(&title),
+        subtitle,
+        sidebar_html,
+        if sidebar_html.is_empty() { "" } else { "\n" },
+        content_html
+    ))
+}
+
+const CSS: &str = r#"
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+.dash-header { margin-bottom: 20px; }
+.dash-header h1 { margin: 0; font-size: 1.6rem; }
+.dash-header .subtitle { margin: 4px 0 0; color: #5b6773; }
+.layout { display: flex; gap: 20px; align-items: flex-start; }
+.sidebar { flex: 0 0 240px; background: #fff; border: 1px solid #dde2e7; border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+.row { display: flex; gap: 18px; align-items: stretch; flex-wrap: wrap; }
+.col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.card { background: #fff; border: 1px solid #dde2e7; border-radius: 10px; padding: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); overflow: auto; flex: 1; min-width: 0; }
+.card h3 { margin: 0 0 12px; font-size: 1rem; }
+.kpi-card { display: flex; flex-direction: column; justify-content: center; min-height: 96px; }
+.kpi-label { font-size: 0.85rem; color: #5b6773; text-transform: uppercase; letter-spacing: 0.04em; }
+.kpi-value { font-size: 2rem; font-weight: 700; margin-top: 6px; }
+.plot-card svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+.input-placeholder label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 4px; }
+.input-placeholder select { width: 100%; padding: 6px 8px; border: 1px solid #cfd6dc; border-radius: 6px; background: #fff; }
+.text-card p { margin: 0; white-space: pre-wrap; }
+.error { color: #b42318; background: #fef3f2; border: 1px solid #fecdca; border-radius: 6px; padding: 10px; }
+table { border-collapse: collapse; }
+@media (max-width: 900px) { .layout { flex-direction: column; } .sidebar { flex: 1 1 auto; width: 100%; } .row { flex-direction: column; } }
+"#;
+
+fn is_sidebar(node: &LayoutNode) -> bool {
+    matches!(node, LayoutNode::Section(section) if section.classes.iter().any(|c| c == "sidebar"))
+}
+
+/// Runtime keys components by their explicit `id` or, when absent, by their
+/// layout path (e.g. `layout[1].children[0]`). Find the key for `block`.
+fn component_key_for_block(dashboard: &Dashboard, target: &GgsqlBlock) -> Option<String> {
+    fn walk(nodes: &[LayoutNode], prefix: &str, target: &GgsqlBlock) -> Option<String> {
+        for (index, node) in nodes.iter().enumerate() {
+            let path = format!("{prefix}[{index}]");
+            match node {
+                LayoutNode::Section(section) => {
+                    if let Some(found) =
+                        walk(&section.children, &format!("{path}.children"), target)
+                    {
+                        return Some(found);
+                    }
+                }
+                LayoutNode::Card(card) => {
+                    if let Some(found) = walk(&card.children, &format!("{path}.children"), target) {
+                        return Some(found);
+                    }
+                }
+                LayoutNode::Group(group) => {
+                    if let Some(found) = walk(&group.children, &format!("{path}.children"), target)
+                    {
+                        return Some(found);
+                    }
+                }
+                LayoutNode::Component(Component::Plot(block) | Component::Table(block)) => {
+                    if block == target {
+                        return Some(block.id.clone().unwrap_or(path));
+                    }
+                }
+                LayoutNode::Component(_) => {}
+            }
+        }
+        None
+    }
+    walk(&dashboard.layout, "layout", target)
+}
+
+fn render_node<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    reader: &R,
+    node: &LayoutNode,
+    in_card: bool,
+) -> Result<String, RenderError> {
+    match node {
+        LayoutNode::Section(section) => render_section(dashboard, runtime, reader, section),
+        LayoutNode::Card(card) => render_card(dashboard, runtime, reader, card),
+        LayoutNode::Group(group) => render_group(dashboard, runtime, reader, group),
+        LayoutNode::Component(component) => {
+            render_component(dashboard, runtime, reader, component, in_card)
+        }
+    }
+}
+
+fn render_section<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    reader: &R,
+    section: &SectionNode,
+) -> Result<String, RenderError> {
+    let children = section
+        .children
+        .iter()
+        .map(|child| render_node(dashboard, runtime, reader, child, false))
+        .collect::<Result<Vec<_>, _>>()?
+        .join("\n");
+
+    if section.classes.iter().any(|c| c == "sidebar") {
+        return Ok(format!("<div class=\"sidebar-inner\">{children}</div>"));
+    }
+
+    let style = section
+        .attrs
+        .get("width")
+        .map(|width| format!(" style=\"flex: 0 0 {}\"", escape_attr(width)))
+        .unwrap_or_default();
+
+    match section.level {
+        1 => {
+            let title = if section.title.trim().is_empty() {
+                String::new()
+            } else {
+                format!("<h2>{}</h2>", escape_html(&section.title))
+            };
+            Ok(format!(
+                "<section class=\"page\">{title}{children}</section>"
+            ))
+        }
+        2 => Ok(format!(
+            "<div class=\"row\" data-height=\"{}\">{children}</div>",
+            escape_attr(
+                section
+                    .attrs
+                    .get("height")
+                    .map(String::as_str)
+                    .unwrap_or("")
+            )
+        )),
+        3 => Ok(format!("<div class=\"col\"{style}>{children}</div>")),
+        level => Ok(format!(
+            "<section class=\"level-{level}\">{children}</section>"
+        )),
+    }
+}
+
+fn render_group<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    reader: &R,
+    group: &GroupNode,
+) -> Result<String, RenderError> {
+    let children = group
+        .children
+        .iter()
+        .map(|child| render_node(dashboard, runtime, reader, child, false))
+        .collect::<Result<Vec<_>, _>>()?
+        .join("\n");
+    let classes = group.classes.join(" ");
+    Ok(format!(
+        "<div class=\"group {}\">{children}</div>",
+        escape_attr(&classes)
+    ))
+}
+
+fn render_card<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    reader: &R,
+    card: &CardNode,
+) -> Result<String, RenderError> {
+    let children = card
+        .children
+        .iter()
+        .map(|child| render_node(dashboard, runtime, reader, child, true))
+        .collect::<Result<Vec<_>, _>>()?
+        .join("\n");
+    let title = card
+        .title
+        .as_ref()
+        .map(|title| format!("<h3>{}</h3>", escape_html(title)))
+        .unwrap_or_default();
+    Ok(format!("<div class=\"card\">{title}{children}</div>"))
+}
+
+fn render_component<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    reader: &R,
+    component: &Component,
+    in_card: bool,
+) -> Result<String, RenderError> {
+    match component {
+        Component::Plot(block) => render_ggsql_plot(dashboard, runtime, reader, block, in_card),
+        Component::Table(block) => render_ggsql_table(dashboard, runtime, reader, block, in_card),
+        Component::Metric(card) => {
+            let value = metric_value(dashboard, runtime, reader, &card.metric)?;
+            let title = card
+                .title
+                .clone()
+                .or_else(|| {
+                    dashboard
+                        .frontmatter
+                        .metrics
+                        .get(&card.metric)
+                        .and_then(|metric| metric.label.clone())
+                })
+                .unwrap_or_else(|| card.metric.clone());
+            let inner = format!(
+                "<div class=\"kpi-label\">{}</div><div class=\"kpi-value\">{}</div>",
+                escape_html(&title),
+                escape_html(&value)
+            );
+            if in_card {
+                Ok(inner)
+            } else {
+                Ok(format!("<div class=\"card kpi-card\">{inner}</div>"))
+            }
+        }
+        Component::Input(input) => render_input(dashboard, reader, input),
+        Component::Text(text) => {
+            let inner = format!("<p>{}</p>", escape_html(&text.text));
+            if in_card {
+                Ok(inner)
+            } else {
+                Ok(format!("<div class=\"card text-card\">{inner}</div>"))
+            }
+        }
+        Component::Code(code) => {
+            let inner = format!(
+                "<pre><code class=\"language-{}\">{}</code></pre>",
+                escape_attr(&code.language),
+                escape_html(&code.code)
+            );
+            if in_card {
+                Ok(inner)
+            } else {
+                Ok(format!("<div class=\"card\">{inner}</div>"))
+            }
+        }
+    }
+}
+
+fn render_ggsql_plot<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    reader: &R,
+    block: &GgsqlBlock,
+    in_card: bool,
+) -> Result<String, RenderError> {
+    let id = block
+        .id
+        .clone()
+        .or_else(|| component_key_for_block(dashboard, block))
+        .unwrap_or_else(|| "plot".to_string());
+    let query = runtime.render_component_query(&id)?;
+    let spec = reader
+        .execute(&query)
+        .map_err(|err| RenderError::Ggsql(err.to_string()))?;
+    let width = attr_dimension(&block.attrs, "width", 900);
+    let height = attr_dimension(&block.attrs, "height", 420);
+    let svg = SvgWriter::new(width, height, 96.0)
+        .id_prefix(format!("{id}-"))
+        .render(&spec)
+        .map_err(|err| RenderError::Ggsql(err.to_string()))?;
+    let title = block
+        .title
+        .as_ref()
+        .map(|title| format!("<h3>{}</h3>", escape_html(title)))
+        .unwrap_or_default();
+    if in_card {
+        Ok(format!("{title}{svg}"))
+    } else {
+        Ok(format!("<div class=\"card plot-card\">{title}{svg}</div>"))
+    }
+}
+
+fn render_ggsql_table<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    reader: &R,
+    block: &GgsqlBlock,
+    in_card: bool,
+) -> Result<String, RenderError> {
+    let id = block
+        .id
+        .clone()
+        .or_else(|| component_key_for_block(dashboard, block))
+        .unwrap_or_else(|| "table".to_string());
+    let query = runtime.render_component_query(&id)?;
+    let spec = reader
+        .execute(&query)
+        .map_err(|err| RenderError::Ggsql(err.to_string()))?;
+    let html = HtmlWriter::new()
+        .render(&spec)
+        .map_err(|err| RenderError::Ggsql(err.to_string()))?;
+    let title = block
+        .title
+        .as_ref()
+        .map(|title| format!("<h3>{}</h3>", escape_html(title)))
+        .unwrap_or_default();
+    if in_card {
+        Ok(format!("{title}{html}"))
+    } else {
+        Ok(format!(
+            "<div class=\"card table-card\">{title}{html}</div>"
+        ))
+    }
+}
+
+fn render_input<R: Reader>(
+    dashboard: &Dashboard,
+    reader: &R,
+    input: &dash_ir::InputControl,
+) -> Result<String, RenderError> {
+    let Some(param) = dashboard.frontmatter.params.get(&input.param) else {
+        return Ok(format!(
+            "<div class=\"error\">Unknown parameter {}</div>",
+            escape_html(&input.param)
+        ));
+    };
+    let label = param.label.clone().unwrap_or_else(|| input.param.clone());
+    let mut choices: Vec<String> = param
+        .choices
+        .iter()
+        .map(|choice| match choice {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+        .collect();
+    if choices.is_empty() {
+        if let Some(sql) = &param.from {
+            if let Ok(df) = reader.execute_sql(sql) {
+                if let Ok(column) = df.column(&df.get_column_names()[0]) {
+                    for row in 0..df.height() {
+                        choices.push(value_to_string(column, row));
+                    }
+                }
+            }
+        }
+    }
+    let selected = param
+        .default
+        .as_ref()
+        .map(|value| match value {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+        .unwrap_or_default();
+    let options = choices
+        .iter()
+        .map(|choice| {
+            let selected_attr = if choice == &selected { " selected" } else { "" };
+            format!(
+                "<option value=\"{}\"{}>{}</option>",
+                escape_attr(choice),
+                selected_attr,
+                escape_html(choice)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    Ok(format!(
+        "<div class=\"input-placeholder\"><label>{}</label><select disabled>{}</select></div>",
+        escape_html(&label),
+        options
+    ))
+}
+
+fn metric_value<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    reader: &R,
+    name: &str,
+) -> Result<String, RenderError> {
+    let query = runtime.render_metric_sql(name)?;
+    let df = reader
+        .execute_sql(&query)
+        .map_err(|err| RenderError::Ggsql(err.to_string()))?;
+    if df.height() == 0 || df.width() == 0 {
+        return Err(RenderError::MetricValue(name.to_string()));
+    }
+    let column = df
+        .column(&df.get_column_names()[0])
+        .map_err(|err| RenderError::Ggsql(err.to_string()))?;
+    let raw = value_to_string(column, 0);
+    let metric: Option<&Metric> = dashboard.frontmatter.metrics.get(name);
+    Ok(format_metric(
+        &raw,
+        metric.and_then(|m| m.format.as_deref()),
+    ))
+}
+
+fn format_metric(raw: &str, format: Option<&str>) -> String {
+    if raw.trim().is_empty() || raw == "NULL" || raw == "null" {
+        return "—".to_string();
+    }
+    let Ok(value) = raw.trim().parse::<f64>() else {
+        return raw.to_string();
+    };
+    match format {
+        Some("usd") | Some("currency") => {
+            let sign = if value < 0.0 { "-" } else { "" };
+            let abs = value.abs();
+            if (abs.fract()).abs() < 1e-9 {
+                format!("{sign}${}", with_commas(&format!("{abs:.0}")))
+            } else {
+                format!("{sign}${}", with_commas(&format!("{abs:.2}")))
+            }
+        }
+        Some("int") => format!(
+            "{}{}",
+            if value < 0.0 { "-" } else { "" },
+            with_commas(&format!("{:.0}", value.abs()))
+        ),
+        Some("percent") => format!("{:.1}%", value * 100.0),
+        _ => raw.to_string(),
+    }
+}
+
+fn with_commas(number: &str) -> String {
+    let (int_part, frac_part) = match number.split_once('.') {
+        Some((int_part, frac_part)) => (int_part, Some(frac_part)),
+        None => (number, None),
+    };
+    let mut out = String::new();
+    for (index, ch) in int_part.chars().rev().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    let mut grouped: String = out.chars().rev().collect();
+    if let Some(frac) = frac_part {
+        grouped.push('.');
+        grouped.push_str(frac);
+    }
+    grouped
+}
+
+fn attr_dimension(attrs: &BTreeMap<String, String>, key: &str, default: u32) -> u32 {
+    attrs
+        .get(key)
+        .and_then(|value| {
+            let digits = value
+                .trim()
+                .trim_end_matches("px")
+                .trim()
+                .parse::<u32>()
+                .ok()?;
+            Some(digits)
+        })
+        .unwrap_or(default)
+}
+
+fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn escape_attr(input: &str) -> String {
+    escape_html(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use dash_q2_adapter::parse_dashboard;
+    use dash_semantics::validate;
+    use ggsql::reader::SqliteReader;
+
+    use super::*;
+
+    const QMD: &str = r#"---
+title: "Retail"
+sources:
+  local:
+    reader: "sqlite://:memory:"
+dimensions:
+  week: { from: "week" }
+  region: { from: "region" }
+params:
+  region:
+    type: select
+    label: Region
+    from: "SELECT DISTINCT region FROM fct_orders ORDER BY region"
+    default: North
+selections:
+  region_pick:
+    from: trend
+    on: click
+    dimensions: [region]
+models:
+  sales:
+    sql: |
+      SELECT week, region, category, revenue, order_id
+      FROM fct_orders
+      WHERE 1 = 1
+    filter_by: [region_pick]
+metrics:
+  revenue:
+    model: sales
+    expr: "sum(revenue)"
+    format: usd
+    label: Revenue
+  orders:
+    model: sales
+    expr: "count(distinct order_id)"
+    format: int
+    label: Orders
+---
+
+## {.sidebar}
+
+::: {.input param="region"}
+:::
+
+## Row {height=16%}
+
+::: {.kpi metric="revenue" title="Revenue"}
+:::
+
+::: {.kpi metric="orders" title="Orders"}
+:::
+
+## Row {height=60%}
+
+### Column {width=60%}
+
+```{ggsql}
+#| id: trend
+#| title: "Weekly revenue"
+SELECT week, region, SUM(revenue) AS revenue FROM {{models.sales}}
+GROUP BY week, region
+VISUALISE week AS x, revenue AS y, region AS fill
+DRAW bar
+```
+
+### Column {width=40%}
+
+```{ggsql}
+#| id: detail
+#| title: "Detail by region"
+SELECT region, category, SUM(revenue) AS revenue, COUNT(DISTINCT order_id) AS orders
+FROM {{models.sales}}
+GROUP BY region, category
+TABULATE region, category, revenue, orders
+FORMAT revenue LABEL * => '{:num %.0f}'
+```
+"#;
+
+    fn memory_reader() -> SqliteReader {
+        let reader = SqliteReader::from_connection_string("sqlite://:memory:").unwrap();
+        reader
+            .execute_sql(
+                "CREATE TABLE fct_orders (week TEXT, region TEXT, category TEXT, order_id TEXT, revenue REAL)",
+            )
+            .unwrap();
+        reader
+            .execute_sql(
+                "INSERT INTO fct_orders VALUES
+                 ('2026-01-05','North','A','o1',100),
+                 ('2026-01-05','North','B','o2',50),
+                 ('2026-01-12','North','A','o3',200),
+                 ('2026-01-12','South','A','o4',75),
+                 ('2026-01-19','South','B','o5',125)",
+            )
+            .unwrap();
+        reader
+    }
+
+    #[test]
+    fn renders_static_dashboard_html() {
+        let dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let report = validate(&dashboard);
+        assert!(
+            report.is_valid(),
+            "invalid dashboard: {:#?}",
+            report.diagnostics
+        );
+        let runtime = Runtime::new(dashboard.clone());
+        let reader = memory_reader();
+
+        let html = render_dashboard(&dashboard, &runtime, &reader).expect("render works");
+        assert!(html.contains("<!DOCTYPE html>"), "html: {html}");
+        assert!(html.contains("Retail"), "html: {html}");
+        assert!(html.contains("<svg"), "plot should render as svg: {html}");
+        assert!(html.contains("<table"), "table should render: {html}");
+        assert!(html.contains("Weekly revenue"), "html: {html}");
+        assert!(html.contains("Detail by region"), "html: {html}");
+        // No selection active yet: revenue 550, orders 5.
+        assert!(html.contains("$550"), "KPI revenue: {html}");
+        assert!(html.contains(">5<"), "KPI orders: {html}");
+        // Region input rendered with choices from the database.
+        assert!(html.contains("North"), "input choices: {html}");
+        assert!(html.contains("South"), "input choices: {html}");
+    }
+
+    #[test]
+    fn selection_filters_targets_but_not_source_plot() {
+        let dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let mut runtime = Runtime::new(dashboard.clone());
+        let reader = memory_reader();
+
+        let relation = dash_pred::Relation::new(
+            vec!["region".into()],
+            vec![vec![dash_pred::Literal::String("South".into())]],
+        )
+        .unwrap();
+        runtime
+            .set_selection("region_pick", dash_pred::SelectionValue::Tuples(relation))
+            .unwrap();
+
+        let source_sql = runtime.render_component_query("trend").unwrap();
+        assert!(
+            !source_sql.contains("_dash_base"),
+            "source sql: {source_sql}"
+        );
+        let detail_sql = runtime.render_component_query("detail").unwrap();
+        assert!(
+            detail_sql.contains("_dash_base"),
+            "detail sql: {detail_sql}"
+        );
+        assert!(
+            detail_sql.contains("region IN ('South')"),
+            "detail sql: {detail_sql}"
+        );
+
+        let html = render_dashboard(&dashboard, &runtime, &reader).expect("render works");
+        // Tables and KPIs consuming the filtered model only see South:
+        // South rows are 75 (A) and 125 (B); revenue KPI is 200, orders 2.
+        assert!(
+            html.contains(">75</td>"),
+            "detail table should show South row A: {html}"
+        );
+        assert!(
+            html.contains(">125</td>"),
+            "detail table should show South row B: {html}"
+        );
+        assert!(
+            html.contains("$200"),
+            "filtered revenue KPI should be 200: {html}"
+        );
+        assert!(
+            !html.contains(">300</td>"),
+            "filtered table should not include North totals: {html}"
+        );
+        assert!(
+            !html.contains("$550"),
+            "filtered KPI should not include unfiltered total: {html}"
+        );
+    }
+
+    #[test]
+    fn format_metric_handles_formats() {
+        assert_eq!(format_metric("1234.0", Some("usd")), "$1,234");
+        assert_eq!(format_metric("1234.5", Some("usd")), "$1,234.50");
+        assert_eq!(format_metric("12345", Some("int")), "12,345");
+        assert_eq!(format_metric("0.123", Some("percent")), "12.3%");
+        assert_eq!(format_metric("abc", None), "abc");
+        assert_eq!(format_metric("NULL", Some("usd")), "—");
+    }
+}

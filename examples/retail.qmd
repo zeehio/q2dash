@@ -1,0 +1,83 @@
+---
+title: "Retail"
+subtitle: "Declarative dashboard rendered by q2-dash"
+sources:
+  local:
+    reader: "sqlite://:memory:"
+dimensions:
+  week: { from: "week" }
+  region: { from: "region" }
+params:
+  region:
+    type: select
+    label: Region
+    from: "SELECT DISTINCT region FROM fct_orders ORDER BY region"
+    default: North
+selections:
+  region_pick:
+    from: trend
+    on: click
+    dimensions: [region]
+models:
+  sales:
+    sql: |
+      SELECT week, region, category, revenue, order_id
+      FROM fct_orders
+    filter_by: [region_pick]
+metrics:
+  revenue:
+    model: sales
+    expr: "sum(revenue)"
+    format: usd
+    label: Revenue
+  orders:
+    model: sales
+    expr: "count(distinct order_id)"
+    format: int
+    label: Orders
+---
+
+## {.sidebar}
+
+::: {.input param="region"}
+:::
+
+## Row {height=16%}
+
+::: {.kpi metric="revenue" title="Revenue"}
+:::
+
+::: {.kpi metric="orders" title="Orders"}
+:::
+
+## Row {height=60%}
+
+### Column {width=60%}
+
+```{ggsql}
+#| id: trend
+#| title: "Weekly revenue"
+SELECT week, region, SUM(revenue) AS revenue FROM {{models.sales}}
+GROUP BY week, region
+VISUALISE week AS x, revenue AS y, region AS fill
+DRAW bar
+```
+
+### Column {width=40%}
+
+```{ggsql}
+#| title: "Detail by region"
+SELECT region, category, SUM(revenue) AS revenue, COUNT(DISTINCT order_id) AS orders
+FROM {{models.sales}}
+GROUP BY region, category
+TABULATE region, category, revenue, orders
+FORMAT revenue LABEL * => '{:num %.0f}'
+```
+
+## Row
+
+::: {.card title="Notes"}
+This static HTML was generated from the QMD above by `q2-dash`.
+The sidebar input is a rendered placeholder; interactivity comes in the
+next milestone.
+:::

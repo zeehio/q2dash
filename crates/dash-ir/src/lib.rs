@@ -1,0 +1,418 @@
+//! Core intermediate representation for declarative dashboards.
+//!
+//! `dash-ir` is deliberately free of any compiler-frontend, runtime, or
+//! frontend-framework dependency. The QMD/q2 adapter lowers into these types;
+//! later stages (semantic checks, reactive graph, planner, codegen) consume
+//! them.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub type StringMap = BTreeMap<String, String>;
+
+/// Declarations that can appear in YAML frontmatter.
+///
+/// The document body is parsed separately by the frontend adapter and attached
+/// later as [`Dashboard::layout`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Frontmatter {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub sources: BTreeMap<String, Source>,
+    #[serde(default)]
+    pub dimensions: BTreeMap<String, Dimension>,
+    #[serde(default)]
+    pub params: BTreeMap<String, Param>,
+    #[serde(default)]
+    pub selections: BTreeMap<String, Selection>,
+    #[serde(default)]
+    pub models: BTreeMap<String, Model>,
+    #[serde(default)]
+    pub metrics: BTreeMap<String, Metric>,
+}
+
+/// A complete dashboard document: frontmatter declarations + body layout.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Dashboard {
+    #[serde(flatten)]
+    pub frontmatter: Frontmatter,
+    #[serde(default)]
+    pub layout: Vec<LayoutNode>,
+}
+
+/// A named database connection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Source {
+    /// Connection URI understood by ggsql, e.g.
+    /// `databricks://token:...@host/sql/1.0/warehouses/id?catalog=main&schema=retail`.
+    pub reader: String,
+    #[serde(default)]
+    pub catalog: Option<String>,
+    #[serde(default)]
+    pub schema: Option<String>,
+}
+
+/// A semantic dimension: a name components/selections can refer to, and the SQL
+/// expression (or column) that implements it in a model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Dimension {
+    pub from: String,
+}
+
+/// A declared input control (slider, select, date range, ...).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Param {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: ParamKind,
+    #[serde(default)]
+    pub default: Option<serde_json::Value>,
+    /// SQL query that provides the choices of a select/multi-select.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Static choices (alternative to `from`).
+    #[serde(default)]
+    pub choices: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub step: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamKind {
+    Select,
+    MultiSelect,
+    DateRange,
+    Slider,
+    Search,
+    Toggle,
+    Text,
+}
+
+/// A selection source: a typed piece of interaction state produced by a
+/// component and consumed by models/components as a filter or highlight.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Selection {
+    /// Component id that emits the selection.
+    pub from: String,
+    pub on: SelectionGesture,
+    /// Dimensions selected (names from `dimensions` or plain columns).
+    pub dimensions: Vec<String>,
+    #[serde(default)]
+    pub mode: SelectionMode,
+    /// What happens to the source component itself when the selection is active.
+    #[serde(default, rename = "self")]
+    pub self_mode: SelfMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionGesture {
+    Click,
+    Brush,
+    RowClick,
+    Hover,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionMode {
+    #[default]
+    Replace,
+    Toggle,
+    Multi,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelfMode {
+    #[default]
+    Keep,
+    Highlight,
+    Filter,
+}
+
+/// A named SQL model (a table/view-like query).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Model {
+    pub sql: String,
+    /// Selections that filter this model (AND-ed together).
+    #[serde(default)]
+    pub filter_by: Vec<String>,
+    #[serde(default)]
+    pub execution: Option<ExecutionPolicy>,
+}
+
+/// Execution hints for the warehouse/cache/browser planner.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExecutionPolicy {
+    #[serde(default)]
+    pub initial: Option<Engine>,
+    #[serde(default)]
+    pub interactions: Option<Engine>,
+    #[serde(default)]
+    pub materialize: Option<String>,
+    #[serde(default)]
+    pub ttl: Option<String>,
+    #[serde(default)]
+    pub extract: Option<ExtractPolicy>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    Auto,
+    Warehouse,
+    Cache,
+    Browser,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtractPolicy {
+    #[serde(default)]
+    pub max_rows: Option<u64>,
+    #[serde(default)]
+    pub max_bytes: Option<String>,
+    #[serde(default)]
+    pub allow_browser: Option<bool>,
+    #[serde(default)]
+    pub columns: Vec<String>,
+}
+
+/// A named metric used by KPI cards.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Metric {
+    /// Model whose rows the metric aggregates over.
+    #[serde(default)]
+    pub model: Option<String>,
+    pub expr: String,
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Body / layout
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LayoutNode {
+    Section(SectionNode),
+    Card(CardNode),
+    Group(GroupNode),
+    Component(Component),
+}
+
+/// A generic container div (`.sidebar`, `.toolbar`, `.rows`, `.columns`, ...).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupNode {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub classes: Vec<String>,
+    #[serde(default)]
+    pub attrs: StringMap,
+    #[serde(default)]
+    pub children: Vec<LayoutNode>,
+}
+
+/// A layout section produced by a Markdown heading.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SectionNode {
+    pub level: u8,
+    pub title: String,
+    #[serde(default)]
+    pub classes: Vec<String>,
+    #[serde(default)]
+    pub attrs: StringMap,
+    #[serde(default)]
+    pub children: Vec<LayoutNode>,
+}
+
+/// A `.card` div.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardNode {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub attrs: StringMap,
+    #[serde(default)]
+    pub children: Vec<LayoutNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Component {
+    Plot(GgsqlBlock),
+    Table(GgsqlBlock),
+    Metric(MetricCard),
+    Input(InputControl),
+    Text(TextBlock),
+    Code(CodeBlock),
+}
+
+/// A `VISUALISE` ggsql block.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GgsqlBlock {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub query: String,
+    #[serde(default)]
+    pub attrs: StringMap,
+}
+
+/// A `::: {.kpi metric="revenue"}` card.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MetricCard {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub metric: String,
+    #[serde(default)]
+    pub attrs: StringMap,
+}
+
+/// A `::: {.input param="region"}` placeholder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InputControl {
+    pub param: String,
+    #[serde(default)]
+    pub attrs: StringMap,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextBlock {
+    pub text: String,
+}
+
+/// A non-ggsql code block preserved for later phases.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CodeBlock {
+    pub language: String,
+    pub code: String,
+    #[serde(default)]
+    pub attrs: StringMap,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_full_frontmatter() {
+        let json = serde_json::json!({
+            "title": "Retail",
+            "sources": {
+                "uc": { "reader": "databricks://token:x@host/sql/1.0/warehouses/abc?catalog=main&schema=retail" }
+            },
+            "dimensions": { "week": { "from": "date_trunc('WEEK', order_date)" } },
+            "params": {
+                "region": { "type": "select", "from": "SELECT DISTINCT region FROM orders", "default": "all" },
+                "period": { "type": "date_range", "default": "last 90d" }
+            },
+            "selections": {
+                "region_pick": {
+                    "from": "trend",
+                    "on": "click",
+                    "dimensions": ["region"],
+                    "mode": "toggle",
+                    "self": "keep"
+                }
+            },
+            "models": {
+                "sales": {
+                    "sql": "SELECT * FROM main.retail.fct_orders",
+                    "filter_by": ["region_pick"],
+                    "execution": {
+                        "initial": "warehouse",
+                        "interactions": "auto",
+                        "materialize": "session_cache",
+                        "ttl": "15m",
+                        "extract": { "max_rows": 100000, "max_bytes": "25MB", "allow_browser": true, "columns": ["week", "region"] }
+                    }
+                }
+            },
+            "metrics": {
+                "revenue": { "model": "sales", "expr": "sum(revenue)", "format": "usd", "label": "Revenue" }
+            }
+        });
+
+        let fm: Frontmatter = serde_json::from_value(json).unwrap();
+        assert_eq!(fm.title.as_deref(), Some("Retail"));
+        assert!(fm.sources.contains_key("uc"));
+        assert_eq!(fm.dimensions["week"].from, "date_trunc('WEEK', order_date)");
+        assert_eq!(fm.params["region"].kind, ParamKind::Select);
+        assert_eq!(fm.params["period"].kind, ParamKind::DateRange);
+        assert_eq!(fm.selections["region_pick"].mode, SelectionMode::Toggle);
+        assert_eq!(fm.selections["region_pick"].self_mode, SelfMode::Keep);
+        let model = &fm.models["sales"];
+        assert_eq!(model.filter_by, vec!["region_pick"]);
+        let exec = model.execution.as_ref().unwrap();
+        assert_eq!(exec.initial, Some(Engine::Warehouse));
+        assert_eq!(exec.interactions, Some(Engine::Auto));
+        assert_eq!(exec.extract.as_ref().unwrap().max_rows, Some(100_000));
+        assert_eq!(fm.metrics["revenue"].model.as_deref(), Some("sales"));
+        assert_eq!(fm.metrics["revenue"].expr, "sum(revenue)");
+    }
+
+    #[test]
+    fn frontmatter_defaults_are_empty() {
+        let fm: Frontmatter =
+            serde_json::from_value(serde_json::json!({ "title": "Empty" })).unwrap();
+        assert!(fm.sources.is_empty());
+        assert!(fm.params.is_empty());
+        assert!(fm.models.is_empty());
+        assert!(fm.metrics.is_empty());
+        assert!(fm.selections.is_empty());
+    }
+
+    #[test]
+    fn dashboard_roundtrips() {
+        let dash = Dashboard {
+            frontmatter: Frontmatter {
+                title: Some("Demo".into()),
+                metrics: BTreeMap::from([(
+                    "revenue".into(),
+                    Metric {
+                        model: Some("sales".into()),
+                        expr: "sum(revenue)".into(),
+                        format: Some("usd".into()),
+                        label: None,
+                    },
+                )]),
+                ..Default::default()
+            },
+            layout: vec![LayoutNode::Section(SectionNode {
+                level: 2,
+                title: "Row".into(),
+                classes: vec![],
+                attrs: StringMap::from([("height".into(), "16%".into())]),
+                children: vec![LayoutNode::Component(Component::Metric(MetricCard {
+                    id: None,
+                    title: None,
+                    metric: "revenue".into(),
+                    attrs: StringMap::new(),
+                }))],
+            })],
+        };
+        let json = serde_json::to_string(&dash).unwrap();
+        let back: Dashboard = serde_json::from_str(&json).unwrap();
+        assert_eq!(dash, back);
+        assert!(json.contains("\"metrics\""));
+        assert!(json.contains("\"layout\""));
+    }
+}

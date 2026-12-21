@@ -1,0 +1,18 @@
+[package]
+name = "dash-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dash-ir = { path = "../dash-ir" }
+dash-runtime = { path = "../dash-runtime" }
+ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "html", "svg"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+dash-graph = { path = "../dash-graph" }
+dash-pred = { path = "../dash-pred" }
+dash-q2-adapter = { path = "../dash-q2-adapter" }
+dash-semantics = { path = "../dash-semantics" }

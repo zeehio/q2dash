@@ -1,0 +1,734 @@
+//! Stateful runtime state for a dashboard: parameter values, selection
+//! values and rendering of model/component SQL with filters applied.
+//!
+//! This first slice is database-agnostic: it produces the SQL that the next
+//! stage (`dash-runtime` + ggsql readers / cache / browser) will execute.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dash_ir::{Component, Dashboard, LayoutNode, SelfMode};
+use dash_pred::{Dialect, Literal, SelectionValue};
+use dash_semantics::SqlContext;
+use dash_semantics::template::{RefKind, TemplateError, render_template};
+
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    #[error("unknown parameter {0:?}")]
+    UnknownParam(String),
+    #[error("unknown model {0:?}")]
+    UnknownModel(String),
+    #[error("unknown dimension {0:?}")]
+    UnknownDimension(String),
+    #[error("unknown metric {0:?}")]
+    UnknownMetric(String),
+    #[error("metric {0:?} does not declare a model")]
+    MetricMissingModel(String),
+    #[error("unknown selection {0:?}")]
+    UnknownSelection(String),
+    #[error("unknown component {0:?}")]
+    UnknownComponent(String),
+    #[error("component {0:?} is not a plot or table")]
+    NotQueryComponent(String),
+    #[error("template error: {0}")]
+    Template(#[from] TemplateError),
+    #[error("predicate error: {0}")]
+    Predicate(#[from] dash_pred::PredError),
+}
+
+#[derive(Debug, Clone)]
+pub struct Runtime {
+    dashboard: Dashboard,
+    params: BTreeMap<String, serde_json::Value>,
+    selections: BTreeMap<String, SelectionValue>,
+}
+
+impl Runtime {
+    /// Create runtime state for `dashboard`, initializing every parameter to
+    /// its declared default (`null` when absent).
+    pub fn new(dashboard: Dashboard) -> Self {
+        let params = dashboard
+            .frontmatter
+            .params
+            .iter()
+            .map(|(name, param)| {
+                (
+                    name.clone(),
+                    param.default.clone().unwrap_or(serde_json::Value::Null),
+                )
+            })
+            .collect();
+        let selections = dashboard
+            .frontmatter
+            .selections
+            .keys()
+            .map(|name| (name.clone(), SelectionValue::None))
+            .collect();
+        Self {
+            dashboard,
+            params,
+            selections,
+        }
+    }
+
+    pub fn dashboard(&self) -> &Dashboard {
+        &self.dashboard
+    }
+
+    pub fn params(&self) -> &BTreeMap<String, serde_json::Value> {
+        &self.params
+    }
+
+    pub fn selections(&self) -> &BTreeMap<String, SelectionValue> {
+        &self.selections
+    }
+
+    pub fn set_param(&mut self, name: &str, value: serde_json::Value) -> Result<(), RuntimeError> {
+        if !self.dashboard.frontmatter.params.contains_key(name) {
+            return Err(RuntimeError::UnknownParam(name.to_string()));
+        }
+        self.params.insert(name.to_string(), value);
+        Ok(())
+    }
+
+    pub fn set_selection(&mut self, name: &str, value: SelectionValue) -> Result<(), RuntimeError> {
+        let Some(selection) = self.dashboard.frontmatter.selections.get(name) else {
+            return Err(RuntimeError::UnknownSelection(name.to_string()));
+        };
+        // Every column/dimension of the selection must be declared in the
+        // semantic layer.
+        match &value {
+            SelectionValue::None => {}
+            SelectionValue::Tuples(relation) => {
+                for column in &relation.columns {
+                    if !self.dashboard.frontmatter.dimensions.contains_key(column) {
+                        return Err(RuntimeError::UnknownDimension(column.clone()));
+                    }
+                }
+            }
+            SelectionValue::Range { dimension, .. } => {
+                if !self
+                    .dashboard
+                    .frontmatter
+                    .dimensions
+                    .contains_key(dimension)
+                {
+                    return Err(RuntimeError::UnknownDimension(dimension.clone()));
+                }
+            }
+        }
+        let _ = selection;
+        self.selections.insert(name.to_string(), value);
+        Ok(())
+    }
+
+    pub fn clear_selection(&mut self, name: &str) -> Result<(), RuntimeError> {
+        if !self.dashboard.frontmatter.selections.contains_key(name) {
+            return Err(RuntimeError::UnknownSelection(name.to_string()));
+        }
+        self.selections
+            .insert(name.to_string(), SelectionValue::None);
+        Ok(())
+    }
+
+    pub fn clear_all_selections(&mut self) {
+        for value in self.selections.values_mut() {
+            *value = SelectionValue::None;
+        }
+    }
+
+    /// Render a dimension expression with current parameters.
+    pub fn render_dimension(&self, name: &str) -> Result<String, RuntimeError> {
+        let mut stack = Vec::new();
+        self.render_dimension_inner(name, &BTreeSet::new(), &mut stack)
+    }
+
+    /// Render a metric as a scalar SQL query over its model (with the model's
+    /// parameter templates and selection filters applied).
+    pub fn render_metric_sql(&self, name: &str) -> Result<String, RuntimeError> {
+        let Some(metric) = self.dashboard.frontmatter.metrics.get(name).cloned() else {
+            return Err(RuntimeError::UnknownMetric(name.to_string()));
+        };
+        let Some(model_name) = metric
+            .model
+            .as_deref()
+            .filter(|model| !model.trim().is_empty())
+        else {
+            return Err(RuntimeError::MetricMissingModel(name.to_string()));
+        };
+        let excluded = BTreeSet::new();
+        let mut stack = Vec::new();
+        let model_sql = self.render_model_sql_inner(model_name, &excluded, &mut stack)?;
+        let expr = self.render_sql_template(&metric.expr, &excluded, &mut stack)?;
+        Ok(format!(
+            "SELECT {expr} AS {} FROM ({model_sql}) AS {}",
+            Dialect::Ansi.quote_ident("value"),
+            Dialect::Ansi.quote_ident("_dash_metric")
+        ))
+    }
+
+    /// Render a named model's final SQL: base model + parameter templates +
+    /// selection predicates from `filter_by` (wrapped as a filtered subquery).
+    pub fn render_model_sql(&self, name: &str) -> Result<String, RuntimeError> {
+        let mut stack = Vec::new();
+        self.render_model_sql_inner(name, &BTreeSet::new(), &mut stack)
+    }
+
+    /// Render the `{ggsql}` query of a Plot/Table component. Selections
+    /// emitted by this component are ignored unless `self: filter`.
+    pub fn render_component_query(&self, component_id: &str) -> Result<String, RuntimeError> {
+        let Some(block) = self.find_query_block(component_id) else {
+            // Distinguish "exists but not a query component" from "unknown".
+            if self.component_exists(component_id) {
+                return Err(RuntimeError::NotQueryComponent(component_id.to_string()));
+            }
+            return Err(RuntimeError::UnknownComponent(component_id.to_string()));
+        };
+        let excluded = self.ignored_selections(component_id);
+        let mut stack = Vec::new();
+        self.render_sql_template(&block.query, &excluded, &mut stack)
+    }
+
+    fn render_model_sql_inner(
+        &self,
+        name: &str,
+        excluded: &BTreeSet<String>,
+        stack: &mut Vec<String>,
+    ) -> Result<String, RuntimeError> {
+        let Some(model) = self.dashboard.frontmatter.models.get(name).cloned() else {
+            return Err(RuntimeError::UnknownModel(name.to_string()));
+        };
+        let key = format!("model:{name}");
+        if stack.iter().any(|item| item == &key) {
+            let mut chain = stack.clone();
+            chain.push(key);
+            return Err(RuntimeError::Template(TemplateError::Cycle(
+                chain.join(" -> "),
+            )));
+        }
+        stack.push(key);
+        let base = self.render_sql_template(&model.sql, excluded, stack);
+        stack.pop();
+        let base = base?;
+
+        let mut predicates = Vec::new();
+        for selection_name in &model.filter_by {
+            if excluded.contains(selection_name) {
+                continue;
+            }
+            let value = self
+                .selections
+                .get(selection_name)
+                .cloned()
+                .unwrap_or_default();
+            let dimension_names = selection_dimensions(&value);
+            let mut resolved = BTreeMap::new();
+            for dimension in dimension_names {
+                let sql = self.render_dimension_inner(&dimension, excluded, stack)?;
+                resolved.insert(dimension, sql);
+            }
+            if let Some(predicate) = value.to_predicate(&|dimension| {
+                resolved
+                    .get(dimension)
+                    .cloned()
+                    .unwrap_or_else(|| dimension.to_string())
+            })? {
+                predicates.push(predicate);
+            }
+        }
+
+        if predicates.is_empty() {
+            Ok(base)
+        } else {
+            let predicate = dash_pred::Predicate::all(predicates);
+            let rendered = predicate.render_sql(Dialect::Databricks);
+            Ok(format!(
+                "SELECT * FROM ({base}) AS {} WHERE {rendered}",
+                Dialect::Ansi.quote_ident("_dash_base")
+            ))
+        }
+    }
+
+    fn render_dimension_inner(
+        &self,
+        name: &str,
+        excluded: &BTreeSet<String>,
+        stack: &mut Vec<String>,
+    ) -> Result<String, RuntimeError> {
+        let Some(dimension) = self.dashboard.frontmatter.dimensions.get(name).cloned() else {
+            return Err(RuntimeError::UnknownDimension(name.to_string()));
+        };
+        let key = format!("dimension:{name}");
+        if stack.iter().any(|item| item == &key) {
+            let mut chain = stack.clone();
+            chain.push(key);
+            return Err(RuntimeError::Template(TemplateError::Cycle(
+                chain.join(" -> "),
+            )));
+        }
+        stack.push(key);
+        let rendered = self.render_sql_template(&dimension.from, excluded, stack);
+        stack.pop();
+        rendered
+    }
+
+    fn render_sql_template(
+        &self,
+        template: &str,
+        excluded: &BTreeSet<String>,
+        stack: &mut Vec<String>,
+    ) -> Result<String, RuntimeError> {
+        // Validate the template against the dashboard too, so unknown refs
+        // produce the same errors as SqlContext::render.
+        let _ = SqlContext::new(&self.dashboard, &self.params).render(template)?;
+        render_template(template, |reference| match reference.kind {
+            RefKind::Param => {
+                let Some(value) = self.params.get(&reference.name) else {
+                    return Err(TemplateError::Unresolved {
+                        kind: reference.kind,
+                        name: reference.name.clone(),
+                    });
+                };
+                let literal =
+                    Literal::from_json(value).map_err(|err| TemplateError::InvalidParam {
+                        name: reference.name.clone(),
+                        message: err.to_string(),
+                    })?;
+                Ok(literal.to_sql(Dialect::Databricks))
+            }
+            RefKind::Dimension => self
+                .render_dimension_inner(&reference.name, excluded, stack)
+                .map_err(|err| TemplateError::Unresolved {
+                    kind: reference.kind,
+                    name: format!("{} ({err})", reference.name),
+                }),
+            RefKind::Metric => {
+                let Some(metric) = self.dashboard.frontmatter.metrics.get(&reference.name) else {
+                    return Err(TemplateError::Unresolved {
+                        kind: reference.kind,
+                        name: reference.name.clone(),
+                    });
+                };
+                let key = format!("metric:{}", reference.name);
+                if stack.iter().any(|item| item == &key) {
+                    let mut chain = stack.clone();
+                    chain.push(key);
+                    return Err(TemplateError::Cycle(chain.join(" -> ")));
+                }
+                stack.push(key);
+                let rendered = self.render_sql_template(&metric.expr, excluded, stack);
+                stack.pop();
+                rendered.map_err(|err| TemplateError::Unresolved {
+                    kind: reference.kind,
+                    name: format!("{} ({err})", reference.name),
+                })
+            }
+            RefKind::Model => {
+                let sql = self
+                    .render_model_sql_inner(&reference.name, excluded, stack)
+                    .map_err(|err| TemplateError::Unresolved {
+                        kind: reference.kind,
+                        name: format!("{} ({err})", reference.name),
+                    })?;
+                Ok(format!(
+                    "({sql}) AS {}",
+                    Dialect::Ansi.quote_ident(&reference.name)
+                ))
+            }
+            RefKind::Selection => Err(TemplateError::NonRenderable {
+                kind: reference.kind,
+                name: reference.name.clone(),
+            }),
+        })
+        .map_err(RuntimeError::from)
+    }
+
+    fn ignored_selections(&self, component_id: &str) -> BTreeSet<String> {
+        self.dashboard
+            .frontmatter
+            .selections
+            .iter()
+            .filter(|(_, selection)| {
+                selection.from == component_id && selection.self_mode != SelfMode::Filter
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    fn find_query_block(&self, component_id: &str) -> Option<dash_ir::GgsqlBlock> {
+        fn walk(nodes: &[LayoutNode], prefix: &str, target: &str) -> Option<dash_ir::GgsqlBlock> {
+            for (index, node) in nodes.iter().enumerate() {
+                let path = format!("{prefix}[{index}]");
+                match node {
+                    LayoutNode::Section(section) => {
+                        if let Some(found) =
+                            walk(&section.children, &format!("{path}.children"), target)
+                        {
+                            return Some(found);
+                        }
+                    }
+                    LayoutNode::Card(card) => {
+                        if let Some(found) =
+                            walk(&card.children, &format!("{path}.children"), target)
+                        {
+                            return Some(found);
+                        }
+                    }
+                    LayoutNode::Group(group) => {
+                        if let Some(found) =
+                            walk(&group.children, &format!("{path}.children"), target)
+                        {
+                            return Some(found);
+                        }
+                    }
+                    LayoutNode::Component(component) => match component {
+                        Component::Plot(block) | Component::Table(block) => {
+                            let key = block.id.clone().unwrap_or(path);
+                            if key == target {
+                                return Some(block.clone());
+                            }
+                        }
+                        Component::Metric(_)
+                        | Component::Input(_)
+                        | Component::Text(_)
+                        | Component::Code(_) => {}
+                    },
+                }
+            }
+            None
+        }
+        walk(&self.dashboard.layout, "layout", component_id)
+    }
+
+    fn component_exists(&self, component_id: &str) -> bool {
+        fn walk(nodes: &[LayoutNode], prefix: &str, target: &str) -> bool {
+            for (index, node) in nodes.iter().enumerate() {
+                let path = format!("{prefix}[{index}]");
+                match node {
+                    LayoutNode::Section(section) => {
+                        if walk(&section.children, &format!("{path}.children"), target) {
+                            return true;
+                        }
+                    }
+                    LayoutNode::Card(card) => {
+                        if walk(&card.children, &format!("{path}.children"), target) {
+                            return true;
+                        }
+                    }
+                    LayoutNode::Group(group) => {
+                        if walk(&group.children, &format!("{path}.children"), target) {
+                            return true;
+                        }
+                    }
+                    LayoutNode::Component(component) => {
+                        let id = match component {
+                            Component::Plot(block) | Component::Table(block) => block.id.clone(),
+                            Component::Metric(card) => card.id.clone(),
+                            Component::Input(_) | Component::Text(_) | Component::Code(_) => None,
+                        };
+                        if id.as_deref() == Some(target) || path == target {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        walk(&self.dashboard.layout, "layout", component_id)
+    }
+}
+
+fn selection_dimensions(value: &SelectionValue) -> Vec<String> {
+    match value {
+        SelectionValue::None => Vec::new(),
+        SelectionValue::Tuples(relation) => relation.columns.clone(),
+        SelectionValue::Range { dimension, .. } => vec![dimension.clone()],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dash_ir::{
+        Component, Dashboard, Dimension, Frontmatter, GgsqlBlock, LayoutNode, Metric, Model, Param,
+        ParamKind, Selection, SelectionGesture, SelectionMode, SelfMode, StringMap,
+    };
+    use dash_pred::Relation;
+
+    use super::*;
+
+    fn dashboard() -> Dashboard {
+        let mut fm = Frontmatter::default();
+        fm.params.insert(
+            "region".into(),
+            Param {
+                label: None,
+                kind: ParamKind::Select,
+                default: Some(serde_json::json!("North")),
+                from: Some("SELECT DISTINCT region FROM main.retail.fct_orders".into()),
+                choices: vec![],
+                min: None,
+                max: None,
+                step: None,
+            },
+        );
+        fm.params.insert(
+            "threshold".into(),
+            Param {
+                label: None,
+                kind: ParamKind::Slider,
+                default: Some(serde_json::json!(100)),
+                from: None,
+                choices: vec![],
+                min: Some(0.0),
+                max: Some(1000.0),
+                step: Some(10.0),
+            },
+        );
+        fm.dimensions.insert(
+            "week".into(),
+            Dimension {
+                from: "date_trunc('WEEK', order_date)".into(),
+            },
+        );
+        fm.dimensions.insert(
+            "region".into(),
+            Dimension {
+                from: "region".into(),
+            },
+        );
+        fm.selections.insert(
+            "region_pick".into(),
+            Selection {
+                from: "trend".into(),
+                on: SelectionGesture::Click,
+                dimensions: vec!["region".into()],
+                mode: SelectionMode::Toggle,
+                self_mode: SelfMode::Keep,
+            },
+        );
+        fm.models.insert(
+            "sales".into(),
+            Model {
+                sql: "SELECT week, region, SUM(revenue) AS revenue FROM main.retail.fct_orders WHERE region = {{params.region}} GROUP BY 1, 2".into(),
+                filter_by: vec!["region_pick".into()],
+                execution: None,
+            },
+        );
+        fm.metrics.insert(
+            "revenue".into(),
+            Metric {
+                model: Some("sales".into()),
+                expr: "sum(revenue)".into(),
+                format: Some("usd".into()),
+                label: None,
+            },
+        );
+        let plot = GgsqlBlock {
+            id: Some("trend".into()),
+            title: None,
+            query: "SELECT * FROM {{models.sales}} VISUALISE week AS x, revenue AS y DRAW line"
+                .into(),
+            attrs: StringMap::new(),
+        };
+        Dashboard {
+            frontmatter: fm,
+            layout: vec![LayoutNode::Component(Component::Plot(plot))],
+        }
+    }
+
+    #[test]
+    fn initializes_param_defaults_and_selections() {
+        let rt = Runtime::new(dashboard());
+        assert_eq!(rt.params()["region"], serde_json::json!("North"));
+        assert_eq!(rt.params()["threshold"], serde_json::json!(100));
+        assert_eq!(rt.selections()["region_pick"], SelectionValue::None);
+    }
+
+    #[test]
+    fn set_param_validates_and_updates_rendering() {
+        let mut rt = Runtime::new(dashboard());
+        rt.set_param("region", serde_json::json!("O'Hare")).unwrap();
+        let sql = rt.render_model_sql("sales").unwrap();
+        assert!(sql.contains("region = 'O''Hare'"), "sql was {sql}");
+        assert!(rt.set_param("missing", serde_json::json!(1)).is_err());
+    }
+
+    #[test]
+    fn model_sql_without_active_selection_has_no_filter_subquery() {
+        let rt = Runtime::new(dashboard());
+        let sql = rt.render_model_sql("sales").unwrap();
+        assert!(!sql.contains("_dash_base"), "sql was {sql}");
+        assert!(sql.starts_with("SELECT week, region"));
+    }
+
+    #[test]
+    fn selection_filters_model_and_combines_with_and() {
+        let mut rt = Runtime::new(dashboard());
+        let relation = Relation::new(
+            vec!["region".into()],
+            vec![
+                vec![Literal::String("North".into())],
+                vec![Literal::String("South".into())],
+            ],
+        )
+        .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(relation))
+            .unwrap();
+        let sql = rt.render_model_sql("sales").unwrap();
+        assert!(sql.starts_with("SELECT * FROM ("), "sql was {sql}");
+        assert!(sql.contains("AS \"_dash_base\""), "sql was {sql}");
+        assert!(
+            sql.contains("(region IN ('North', 'South'))"),
+            "sql was {sql}"
+        );
+    }
+
+    #[test]
+    fn range_selection_uses_dimension_expression() {
+        let mut fm = dashboard().frontmatter;
+        fm.selections.insert(
+            "week_brush".into(),
+            Selection {
+                from: "trend".into(),
+                on: SelectionGesture::Brush,
+                dimensions: vec!["week".into()],
+                mode: SelectionMode::Replace,
+                self_mode: SelfMode::Keep,
+            },
+        );
+        fm.models
+            .get_mut("sales")
+            .unwrap()
+            .filter_by
+            .push("week_brush".into());
+        let mut rt = Runtime::new(Dashboard {
+            frontmatter: fm,
+            layout: dashboard().layout,
+        });
+        rt.set_selection(
+            "week_brush",
+            SelectionValue::Range {
+                dimension: "week".into(),
+                min: Some(Literal::String("2026-01-01".into())),
+                max: Some(Literal::String("2026-03-31".into())),
+            },
+        )
+        .unwrap();
+        let sql = rt.render_model_sql("sales").unwrap();
+        assert!(
+            sql.contains("(date_trunc('WEEK', order_date) BETWEEN '2026-01-01' AND '2026-03-31')"),
+            "sql was {sql}"
+        );
+    }
+
+    #[test]
+    fn clearing_selection_removes_filter() {
+        let mut rt = Runtime::new(dashboard());
+        let relation = Relation::new(
+            vec!["region".into()],
+            vec![vec![Literal::String("North".into())]],
+        )
+        .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(relation))
+            .unwrap();
+        assert!(rt.render_model_sql("sales").unwrap().contains("_dash_base"));
+        rt.clear_selection("region_pick").unwrap();
+        assert!(!rt.render_model_sql("sales").unwrap().contains("_dash_base"));
+        assert!(rt.clear_selection("missing").is_err());
+    }
+
+    #[test]
+    fn selection_dimensions_must_exist() {
+        let mut rt = Runtime::new(dashboard());
+        let relation =
+            Relation::new(vec!["nope".into()], vec![vec![Literal::String("x".into())]]).unwrap();
+        assert!(matches!(
+            rt.set_selection("region_pick", SelectionValue::Tuples(relation)),
+            Err(RuntimeError::UnknownDimension(_))
+        ));
+    }
+
+    #[test]
+    fn component_query_expands_models_and_ignores_own_selection() {
+        let mut rt = Runtime::new(dashboard());
+        let relation = Relation::new(
+            vec!["region".into()],
+            vec![vec![Literal::String("North".into())]],
+        )
+        .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(relation))
+            .unwrap();
+
+        // The source component keeps unfiltered context (`self: keep`).
+        let source_sql = rt.render_component_query("trend").unwrap();
+        assert!(!source_sql.contains("_dash_base"), "sql was {source_sql}");
+
+        // A different component consuming the same model does get the filter.
+        let mut dash = dashboard();
+        let table = GgsqlBlock {
+            id: Some("detail".into()),
+            title: None,
+            query: "SELECT * FROM {{models.sales}} TABULATE *".into(),
+            attrs: StringMap::new(),
+        };
+        dash.layout
+            .push(LayoutNode::Component(Component::Table(table)));
+        let mut rt2 = Runtime::new(dash);
+        let relation = Relation::new(
+            vec!["region".into()],
+            vec![vec![Literal::String("North".into())]],
+        )
+        .unwrap();
+        rt2.set_selection("region_pick", SelectionValue::Tuples(relation))
+            .unwrap();
+        let table_sql = rt2.render_component_query("detail").unwrap();
+        assert!(table_sql.contains("_dash_base"), "sql was {table_sql}");
+        assert!(
+            table_sql.contains("region IN ('North')"),
+            "sql was {table_sql}"
+        );
+    }
+
+    #[test]
+    fn component_query_unknown_component_errors() {
+        let rt = Runtime::new(dashboard());
+        assert!(matches!(
+            rt.render_component_query("missing"),
+            Err(RuntimeError::UnknownComponent(_))
+        ));
+    }
+
+    #[test]
+    fn unknown_model_errors() {
+        let rt = Runtime::new(dashboard());
+        assert!(matches!(
+            rt.render_model_sql("missing"),
+            Err(RuntimeError::UnknownModel(_))
+        ));
+    }
+
+    #[test]
+    fn metric_sql_aggregates_over_model_with_selection_filter() {
+        let mut rt = Runtime::new(dashboard());
+        let sql = rt.render_metric_sql("revenue").unwrap();
+        assert!(
+            sql.contains("SELECT sum(revenue) AS \"value\""),
+            "sql was {sql}"
+        );
+        assert!(sql.contains("FROM (SELECT week, region"), "sql was {sql}");
+        assert!(!sql.contains("_dash_base"), "sql was {sql}");
+
+        let relation = Relation::new(
+            vec!["region".into()],
+            vec![vec![Literal::String("North".into())]],
+        )
+        .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(relation))
+            .unwrap();
+        let filtered = rt.render_metric_sql("revenue").unwrap();
+        assert!(filtered.contains("_dash_base"), "sql was {filtered}");
+        assert!(matches!(
+            rt.render_metric_sql("missing"),
+            Err(RuntimeError::UnknownMetric(_))
+        ));
+    }
+}
