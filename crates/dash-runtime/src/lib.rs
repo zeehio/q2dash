@@ -139,12 +139,23 @@ impl Runtime {
     /// Render a dimension expression with current parameters.
     pub fn render_dimension(&self, name: &str) -> Result<String, RuntimeError> {
         let mut stack = Vec::new();
-        self.render_dimension_inner(name, &BTreeSet::new(), &mut stack)
+        self.render_dimension_inner(name, &BTreeSet::new(), &BTreeMap::new(), true, &mut stack)
     }
 
     /// Render a metric as a scalar SQL query over its model (with the model's
     /// parameter templates and selection filters applied).
     pub fn render_metric_sql(&self, name: &str) -> Result<String, RuntimeError> {
+        self.render_metric_sql_with_cache(name, &BTreeMap::new())
+    }
+
+    /// Like [`render_metric_sql`](Self::render_metric_sql), but models present
+    /// in `cache_overrides` (`model name -> cached table`) are read from the
+    /// local cache table instead of expanding their warehouse SQL.
+    pub fn render_metric_sql_with_cache(
+        &self,
+        name: &str,
+        cache_overrides: &BTreeMap<String, String>,
+    ) -> Result<String, RuntimeError> {
         let Some(metric) = self.dashboard.frontmatter.metrics.get(name).cloned() else {
             return Err(RuntimeError::UnknownMetric(name.to_string()));
         };
@@ -157,8 +168,15 @@ impl Runtime {
         };
         let excluded = BTreeSet::new();
         let mut stack = Vec::new();
-        let model_sql = self.render_model_sql_inner(model_name, &excluded, &mut stack)?;
-        let expr = self.render_sql_template(&metric.expr, &excluded, &mut stack)?;
+        let model_sql =
+            self.render_model_sql_inner(model_name, &excluded, cache_overrides, true, &mut stack)?;
+        let expr = self.render_sql_template_inner(
+            &metric.expr,
+            &excluded,
+            cache_overrides,
+            true,
+            &mut stack,
+        )?;
         Ok(format!(
             "SELECT {expr} AS {} FROM ({model_sql}) AS {}",
             Dialect::Ansi.quote_ident("value"),
@@ -169,13 +187,51 @@ impl Runtime {
     /// Render a named model's final SQL: base model + parameter templates +
     /// selection predicates from `filter_by` (wrapped as a filtered subquery).
     pub fn render_model_sql(&self, name: &str) -> Result<String, RuntimeError> {
+        self.render_model_sql_with_cache(name, &BTreeMap::new())
+    }
+
+    /// Like [`render_model_sql`](Self::render_model_sql), with cache overrides.
+    pub fn render_model_sql_with_cache(
+        &self,
+        name: &str,
+        cache_overrides: &BTreeMap<String, String>,
+    ) -> Result<String, RuntimeError> {
         let mut stack = Vec::new();
-        self.render_model_sql_inner(name, &BTreeSet::new(), &mut stack)
+        self.render_model_sql_inner(name, &BTreeSet::new(), cache_overrides, true, &mut stack)
+    }
+
+    /// Render a model's base SQL without any `filter_by` selection predicates.
+    /// This is what gets materialized into the session cache and published as
+    /// a browser extract so later selections can filter it locally.
+    pub fn render_model_base_sql(&self, name: &str) -> Result<String, RuntimeError> {
+        let mut stack = Vec::new();
+        self.render_model_sql_inner(name, &BTreeSet::new(), &BTreeMap::new(), false, &mut stack)
+    }
+
+    /// Return the raw `{ggsql}` query of a Plot/Table component.
+    pub fn component_query_source(&self, component_id: &str) -> Result<String, RuntimeError> {
+        let Some(block) = self.find_query_block(component_id) else {
+            if self.component_exists(component_id) {
+                return Err(RuntimeError::NotQueryComponent(component_id.to_string()));
+            }
+            return Err(RuntimeError::UnknownComponent(component_id.to_string()));
+        };
+        Ok(block.query)
     }
 
     /// Render the `{ggsql}` query of a Plot/Table component. Selections
     /// emitted by this component are ignored unless `self: filter`.
     pub fn render_component_query(&self, component_id: &str) -> Result<String, RuntimeError> {
+        self.render_component_query_with_cache(component_id, &BTreeMap::new())
+    }
+
+    /// Like [`render_component_query`](Self::render_component_query), with
+    /// cache overrides (`model name -> cached table`).
+    pub fn render_component_query_with_cache(
+        &self,
+        component_id: &str,
+        cache_overrides: &BTreeMap<String, String>,
+    ) -> Result<String, RuntimeError> {
         let Some(block) = self.find_query_block(component_id) else {
             // Distinguish "exists but not a query component" from "unknown".
             if self.component_exists(component_id) {
@@ -185,13 +241,15 @@ impl Runtime {
         };
         let excluded = self.ignored_selections(component_id);
         let mut stack = Vec::new();
-        self.render_sql_template(&block.query, &excluded, &mut stack)
+        self.render_sql_template_inner(&block.query, &excluded, cache_overrides, true, &mut stack)
     }
 
     fn render_model_sql_inner(
         &self,
         name: &str,
         excluded: &BTreeSet<String>,
+        cache_overrides: &BTreeMap<String, String>,
+        apply_filters: bool,
         stack: &mut Vec<String>,
     ) -> Result<String, RuntimeError> {
         let Some(model) = self.dashboard.frontmatter.models.get(name).cloned() else {
@@ -206,9 +264,26 @@ impl Runtime {
             )));
         }
         stack.push(key);
-        let base = self.render_sql_template(&model.sql, excluded, stack);
+        let base = if let Some(table) = cache_overrides.get(name) {
+            Ok(format!(
+                "SELECT * FROM {}",
+                Dialect::Ansi.quote_ident(table)
+            ))
+        } else {
+            self.render_sql_template_inner(
+                &model.sql,
+                excluded,
+                cache_overrides,
+                apply_filters,
+                stack,
+            )
+        };
         stack.pop();
         let base = base?;
+
+        if !apply_filters {
+            return Ok(base);
+        }
 
         let mut predicates = Vec::new();
         for selection_name in &model.filter_by {
@@ -223,7 +298,13 @@ impl Runtime {
             let dimension_names = selection_dimensions(&value);
             let mut resolved = BTreeMap::new();
             for dimension in dimension_names {
-                let sql = self.render_dimension_inner(&dimension, excluded, stack)?;
+                let sql = self.render_dimension_inner(
+                    &dimension,
+                    excluded,
+                    cache_overrides,
+                    apply_filters,
+                    stack,
+                )?;
                 resolved.insert(dimension, sql);
             }
             if let Some(predicate) = value.to_predicate(&|dimension| {
@@ -252,6 +333,8 @@ impl Runtime {
         &self,
         name: &str,
         excluded: &BTreeSet<String>,
+        cache_overrides: &BTreeMap<String, String>,
+        apply_filters: bool,
         stack: &mut Vec<String>,
     ) -> Result<String, RuntimeError> {
         let Some(dimension) = self.dashboard.frontmatter.dimensions.get(name).cloned() else {
@@ -266,15 +349,23 @@ impl Runtime {
             )));
         }
         stack.push(key);
-        let rendered = self.render_sql_template(&dimension.from, excluded, stack);
+        let rendered = self.render_sql_template_inner(
+            &dimension.from,
+            excluded,
+            cache_overrides,
+            apply_filters,
+            stack,
+        );
         stack.pop();
         rendered
     }
 
-    fn render_sql_template(
+    fn render_sql_template_inner(
         &self,
         template: &str,
         excluded: &BTreeSet<String>,
+        cache_overrides: &BTreeMap<String, String>,
+        apply_filters: bool,
         stack: &mut Vec<String>,
     ) -> Result<String, RuntimeError> {
         // Validate the template against the dashboard too, so unknown refs
@@ -296,7 +387,13 @@ impl Runtime {
                 Ok(literal.to_sql(Dialect::Databricks))
             }
             RefKind::Dimension => self
-                .render_dimension_inner(&reference.name, excluded, stack)
+                .render_dimension_inner(
+                    &reference.name,
+                    excluded,
+                    cache_overrides,
+                    apply_filters,
+                    stack,
+                )
                 .map_err(|err| TemplateError::Unresolved {
                     kind: reference.kind,
                     name: format!("{} ({err})", reference.name),
@@ -315,7 +412,13 @@ impl Runtime {
                     return Err(TemplateError::Cycle(chain.join(" -> ")));
                 }
                 stack.push(key);
-                let rendered = self.render_sql_template(&metric.expr, excluded, stack);
+                let rendered = self.render_sql_template_inner(
+                    &metric.expr,
+                    excluded,
+                    cache_overrides,
+                    apply_filters,
+                    stack,
+                );
                 stack.pop();
                 rendered.map_err(|err| TemplateError::Unresolved {
                     kind: reference.kind,
@@ -324,7 +427,13 @@ impl Runtime {
             }
             RefKind::Model => {
                 let sql = self
-                    .render_model_sql_inner(&reference.name, excluded, stack)
+                    .render_model_sql_inner(
+                        &reference.name,
+                        excluded,
+                        cache_overrides,
+                        apply_filters,
+                        stack,
+                    )
                     .map_err(|err| TemplateError::Unresolved {
                         kind: reference.kind,
                         name: format!("{} ({err})", reference.name),
@@ -704,6 +813,50 @@ mod tests {
             rt.render_model_sql("missing"),
             Err(RuntimeError::UnknownModel(_))
         ));
+    }
+
+    #[test]
+    fn base_model_sql_ignores_selection_filters() {
+        let mut rt = Runtime::new(dashboard());
+        let relation = Relation::new(
+            vec!["region".into()],
+            vec![vec![Literal::String("South".into())]],
+        )
+        .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(relation))
+            .unwrap();
+        let base = rt.render_model_base_sql("sales").unwrap();
+        assert!(!base.contains("_dash_base"), "base sql was {base}");
+        assert!(base.contains("region = 'North'"), "base sql was {base}");
+        let filtered = rt.render_model_sql("sales").unwrap();
+        assert!(
+            filtered.contains("_dash_base"),
+            "filtered sql was {filtered}"
+        );
+    }
+
+    #[test]
+    fn component_query_with_cache_uses_cache_table() {
+        let mut rt = Runtime::new(dashboard());
+        let relation = Relation::new(
+            vec!["region".into()],
+            vec![vec![Literal::String("South".into())]],
+        )
+        .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(relation))
+            .unwrap();
+        let overrides = BTreeMap::from([("sales".to_string(), "dash_cache_sales".to_string())]);
+        let sql = rt
+            .render_component_query_with_cache("trend", &overrides)
+            .unwrap();
+        assert!(sql.contains("dash_cache_sales"), "sql was {sql}");
+        // Source component still ignores its own selection.
+        assert!(!sql.contains("_dash_base"), "sql was {sql}");
+        assert!(
+            rt.component_query_source("trend")
+                .unwrap()
+                .contains("VISUALISE")
+        );
     }
 
     #[test]
