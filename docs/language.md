@@ -1,0 +1,292 @@
+# Language: syntax and semantics (draft)
+
+A document is a regular `.qmd`:
+
+1. **YAML frontmatter**: declarations for data, parameters, metrics,
+   selections and dimensions.
+2. **Markdown body**: layout (headings) and components (divs, code blocks,
+   text).
+
+The frontmatter is parsed with `pampa` (q2) and converted to literal JSON,
+without Markdown escaping. The body is walked into a layout tree.
+
+## Frontmatter
+
+### `sources`
+
+Named connections. `reader` is a connection URI understood by ggsql
+(`duckdb://`, `sqlite://`, `databricks://`, `postgres://`, ...).
+
+```yaml
+sources:
+  uc:
+    reader: "databricks://token:$DATABRICKS_TOKEN@host/sql/1.0/warehouses/abc?catalog=main&schema=retail"
+    catalog: main
+    schema: retail
+```
+
+### `dimensions`
+
+Semantic layer: logical name → SQL expression. Selections and models refer to
+dimensions, not to concrete columns.
+
+```yaml
+dimensions:
+  week:     { from: "date_trunc('WEEK', order_date)" }
+  region:   { from: "region" }
+  category: { from: "category" }
+```
+
+### `params`
+
+Typed input controls. Types: `select`, `multi_select`, `date_range`, `slider`,
+`search`, `toggle`, `text`.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `type` | enum | required |
+| `label` | string | visible label |
+| `default` | JSON | initial value |
+| `from` | SQL | query that derives choices (select/multi_select) |
+| `choices` | array | static choices |
+| `min`, `max`, `step` | number | for `slider` |
+
+```yaml
+params:
+  region:
+    type: select
+    label: Region
+    from: "SELECT DISTINCT region FROM main.retail.fct_orders ORDER BY 1"
+    default: all
+  period:
+    type: date_range
+    label: Period
+```
+
+### `models`
+
+Named SQL queries. `filter_by` lists selections applied as filters (AND-ed).
+`execution` is a hint for the planner (see `docs/reactive.md`).
+
+```yaml
+models:
+  sales:
+    sql: |
+      SELECT week_start, region, category, SUM(revenue) AS revenue
+      FROM main.retail.fct_orders
+      WHERE region = {{params.region}}
+      GROUP BY 1, 2, 3
+    filter_by: [region_pick, week_brush]
+    execution:
+      initial: warehouse
+      interactions: auto
+      materialize: session_cache
+      ttl: 15m
+      extract:
+        max_rows: 100000
+        max_bytes: 25MB
+        allow_browser: true
+        columns: [week_start, region, category, revenue]
+```
+
+### `selections`
+
+Selection/cross-filter state. It is a **typed relation** over dimensions, not
+a string.
+
+```yaml
+selections:
+  region_pick:
+    from: trend            # id of the emitting component
+    on: click              # click | brush | row_click | hover
+    dimensions: [region]
+    mode: toggle           # replace (default) | toggle | multi
+    self: keep             # keep (default) | highlight | filter
+  week_brush:
+    from: trend
+    on: brush
+    dimensions: [week]
+    mode: replace
+```
+
+### `metrics`
+
+Metrics for KPI cards. A metric names the `model` it aggregates over so the
+renderer can build `SELECT <expr> FROM (<model SQL>)`.
+
+```yaml
+metrics:
+  revenue:
+    model: sales
+    expr: "sum(revenue)"
+    format: usd
+    label: Revenue
+  orders:
+    model: sales
+    expr: "count(distinct order_id)"
+    format: int
+```
+
+Supported `format` values in the static renderer: `usd`/`currency`, `int`,
+`percent`; anything else is shown raw.
+
+## Body: layout and components
+
+Markdown headings build nested sections:
+
+| Heading | Typical use |
+| --- | --- |
+| `# Title` | page |
+| `## Row {height=16%}` | row |
+| `### Column {width=64%}` | column |
+| `## {.sidebar}` | sidebar |
+
+Heading classes and attributes are preserved on `SectionNode` (`level`,
+`title`, `classes`, `attrs`, `children`).
+
+### Components
+
+- **Card** — `::: {.card title="..."}`: titled container; its content is
+  parsed like the body.
+- **KPI** — `::: {.kpi metric="revenue" title="Revenue"}`, also `.valuebox`
+  or `.metric`.
+- **Input** — `::: {.input param="region"}`: control placeholder; the
+  parameter is declared in frontmatter.
+- **Plot** — ```` ```{ggsql} ```` block whose text contains `VISUALISE` or
+  `VISUALIZE`. Leading `#| title: "..."`/`#| id: ...` options are extracted
+  as attributes and removed from the code.
+- **Table** — ```` ```{ggsql} ```` block whose text contains `TABULATE`.
+- **Text** — paragraphs and loose blocks (plain text is stored for now).
+- **Code** — other code blocks (`{r}`, `{python}`, ...); preserved for later
+  phases.
+- **Group** — any other `:::` div with classes/attributes; keeps its
+  children.
+
+## SQL templates
+
+`models.sql`, `dimensions.from`, `metrics.expr`, `params.from` and `{ggsql}`
+queries may use references:
+
+```text
+{{params.region}}      -> escaped SQL literal (e.g. 'O''Hare')
+{{dimensions.week}}    -> dimension SQL expression
+{{models.sales}}       -> (SELECT ...) AS "sales"
+{{metrics.revenue}}    -> metric expression
+```
+
+`dash-semantics` scans and validates references (unknown, malformed, or
+selections used directly in SQL are errors) and detects cycles between
+models. Template rendering lives in `SqlContext` (`dash-semantics`).
+
+## Example
+
+```qmd
+---
+title: "Retail · Unity Catalog"
+sources:
+  uc:
+    reader: "databricks://token:$DATABRICKS_TOKEN@host/sql/1.0/warehouses/abc?catalog=main&schema=retail"
+dimensions:
+  week: { from: "date_trunc('WEEK', order_date)" }
+  region: { from: "region" }
+  category: { from: "category" }
+params:
+  period: { type: date_range, default: last 90d }
+  region:
+    type: select
+    from: "SELECT DISTINCT region FROM main.retail.fct_orders ORDER BY 1"
+    default: all
+selections:
+  region_pick:
+    from: trend
+    on: click
+    dimensions: [region]
+    mode: toggle
+    self: keep
+models:
+  orders:
+    sql: |
+      SELECT * FROM main.retail.fct_orders
+    filter_by: [region_pick]
+  sales:
+    sql: |
+      SELECT CAST(DATE_TRUNC('WEEK', order_date) AS DATE) AS week_start,
+             region, category, SUM(revenue) AS revenue
+      FROM main.retail.fct_orders
+      GROUP BY 1, 2, 3
+    filter_by: [region_pick]
+metrics:
+  revenue: { model: sales, expr: "sum(revenue)", format: usd, label: Revenue }
+  orders:  { model: sales, expr: "count(distinct order_id)", format: int, label: Orders }
+---
+
+# Overview
+
+## {.sidebar}
+
+::: {.input param="period"}
+:::
+
+::: {.input param="region"}
+:::
+
+## Row {height=16%}
+
+::: {.kpi metric="revenue" title="Revenue"}
+:::
+
+::: {.kpi metric="orders" title="Orders"}
+:::
+
+## Row {height=46%}
+
+### Column {width=64%}
+
+```{ggsql}
+#| id: trend
+#| title: "Weekly revenue by region"
+SELECT week_start, region, revenue FROM sales
+VISUALISE week_start AS x, revenue AS y, region AS color
+DRAW line
+TITLE
+  x => 'Week',
+  y => 'Revenue (USD)'
+```
+
+### Column {width=36%}
+
+```{ggsql}
+#| title: "Revenue by category"
+SELECT category, SUM(revenue) AS revenue FROM sales GROUP BY category
+VISUALISE category AS x, revenue AS y
+DRAW bar
+```
+
+## Row {height=38%}
+
+::: {.card title="Detail by region and category"}
+```{ggsql}
+SELECT region, category, SUM(revenue) AS revenue, COUNT(DISTINCT order_id) AS orders
+FROM main.retail.fct_orders
+GROUP BY region, category
+TABULATE region, category, revenue, orders
+TITLE
+  region   => 'Region',
+  category => 'Category',
+  revenue  => 'Revenue (USD)',
+  orders   => 'Orders'
+FORMAT revenue LABEL * => '{:num %.0f}'
+SUMMARISE GRAND sum OF revenue, orders
+  SETTING rowlabel => 'Total'
+```
+:::
+```
+
+## Not implemented yet (design)
+
+- Reactive graph evaluation, non-scalar parameter support (arrays for
+  `multi_select`/`date_range`) and real bindings instead of inline literals.
+- Layout rules (`Row`, `Column`, `sidebar`) and rendering.
+- Model execution, planner and reactive runtime.
+
+See [architecture.md](architecture.md) and [reactive.md](reactive.md).

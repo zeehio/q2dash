@@ -1,0 +1,100 @@
+# Roadmap and status
+
+## Phase 0 — Toolchain and checkouts (done)
+
+- [x] Rust `nightly-2026-04-28` + `wasm32-unknown-unknown` target.
+- [x] Alpine: `build-base`, `clang`, `lld`, `mold`, `cmake`, `pkgconf`,
+  `openssl-dev`, `sqlite-dev`, Node 24.
+- [x] `~/src/q2` pinned at `8bd346a5`.
+- [x] `~/src/ggsql` pinned at `25d44a8`.
+
+## Phase 1 — IR and QMD adapter (done, MVP)
+
+- [x] `dash-ir`: frontmatter (`sources`, `dimensions`, `params`, `selections`,
+  `models`, `metrics`) + layout/components.
+- [x] `dash-q2-adapter`: parsing with `pampa`, literal metadata conversion,
+  section tree, `.card`, `.kpi`, `.input`, `{ggsql}` blocks (`Plot`/`Table`),
+  `#|` options.
+- [x] IR and adapter tests.
+- [x] Component ids from `#| id:` or the block attr, referenceable by
+  `selections.from`.
+- [ ] Shortcodes/`::input(...)::` if we want syntactic sugar.
+- [ ] Span-aware diagnostics (use q2's catalog/LSP instead of generic errors).
+
+## Phase 2 — Semantics and predicates (done, MVP)
+
+- [x] `dash-semantics`: validation of `params`, `dimensions`, `metrics`,
+  `selections`, `models` and components; unknown references, parameters
+  without choices, slider ranges, duplicate ids, selections without a source
+  and cycles between models.
+- [x] `dash-pred`: typed predicate IR, selection relations (`Tuples`,
+  `Range`) and per-dialect SQL rendering with literal escaping.
+- [x] `{{params.x}}`, `{{models.x}}`, `{{dimensions.x}}`, `{{metrics.x}}`
+  interpolation with SQL rendering (`SqlContext`) and cycle protection.
+- [ ] Non-scalar parameters (arrays for `multi_select`/`date_range`) and real
+  bindings instead of inline literals.
+- [ ] Local predicate evaluation with `arrow` and SQL generation delegated to
+  ggsql dialects.
+
+## Phase 3 — Minimal runtime and static HTML target (vertical slice done)
+
+- [x] `dash-graph`: inferred edges, topological order, cycle detection,
+  selection-source filter exclusion (`self: keep/highlight`).
+- [x] `dash-runtime` state layer: parameter defaults, selection values,
+  `render_model_sql`/`render_component_query`/`render_metric_sql` with
+  parameter templates and `filter_by` predicates.
+- [x] `dash-render`: static HTML target integrating `ggsql` (`VISUALISE` →
+  SVG, `TABULATE` → `HtmlWriter`), KPI formatting, input placeholders with
+  choices from the DB, layout CSS, ggsql reader execution (SQLite tested).
+- [x] `examples/retail.qmd` + `render_retail` example producing
+  `examples/retail.html`.
+- [ ] `dash-runtime` executor abstraction, caching and DuckDB/warehouse
+  connections (currently the renderer calls a `ggsql::reader::Reader`).
+- [ ] Layout fidelity with q2's HTML dashboard renderer (current layout CSS is
+  a prototype).
+
+## Phase 4 — Reactivity and targets
+
+- [ ] `dash-cli` / q2 integration (`q2 dash build/preview`).
+- [ ] Shiny (R/Python) target with native `dash-runtime` via extendr/PyO3.
+- [ ] Wasm target (`dash-wasm`) with `sqlite-wasm-rs` + minimal TS glue.
+- [ ] Inputs: `select`, `multi_select`, `date_range`, `slider`, `search`,
+  `toggle`, `text`; choices derived from `params.from`.
+
+## Phase 5 — Selection and cross-filter
+
+- [ ] Declare selections (`click`, `brush`, `row_click`, `hover`) and
+  `self: keep | highlight | filter`.
+- [ ] `filter_by` on models and highlighting in components.
+- [ ] AND/OR semantics, empty = no filter, `reset_on`, nulls.
+- [ ] Accessibility: chips, clear selection, keyboard alternative.
+
+## Phase 6 — Planner and warehouse
+
+- [x] `dash-plan`: deterministic warehouse/cache/browser decision from
+  `ExecutionPolicy`, `ChangeKind` (initial/parameter/selection/view),
+  `ModelStats`/signals, extract row/byte budgets and `explain()`. Parameter
+  changes always go to warehouse; selection/view prefer browser → fresh cache
+  → warehouse escalation; missing stats never ship to browser.
+- [ ] Real `databricks://` reader (ADBC with ODBC fallback) and Unity Catalog.
+- [ ] Session DuckDB cache, browser extracts, cancellation/debounce.
+- [ ] Execute the plan in `dash-runtime` (stats probes, cache materialization,
+  extract publication) and show the plan in a debug/explain pane.
+
+## Phase 7 — Polish
+
+- [ ] Shared theme/design tokens with q2 (`quarto-brand`) and ggsql.
+- [ ] Errors/LSP and autocomplete via q2.
+- [ ] Collaboration: separate document state (CRDT) from session state.
+- [ ] Static serverless export and deployment (Posit Connect).
+- [ ] Integration tests, visual goldens, benchmarks.
+
+## Risks
+
+- **q2 under development**: 2.0 release expected January 2027 and not fully
+  compatible with Quarto 1. Mitigation: pinned checkout and thin adapter.
+- **Posit may ship an integrated solution**: the core (`dash-ir`, graph,
+  planner) remains reusable; the prototype is valuable as a proof of concept
+  and for learning.
+- **Machine memory**: 7.4 GB with little headroom; build with
+  `CARGO_BUILD_JOBS=2` and selectively.

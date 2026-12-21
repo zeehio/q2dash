@@ -1,0 +1,144 @@
+# q2-dash
+
+Prototype of a **declarative dashboard language** built on top of
+[Quarto 2](https://github.com/quarto-dev/q2) (QMD parser/AST/LSP) and, later,
+[ggsql](https://github.com/posit-dev/ggsql) (plots, tables, database readers).
+
+The idea: a `.qmd` declares sources, parameters, SQL models, metrics,
+selections, components and layout; the compiler infers the reactive graph and
+executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
+`renderUI()`, no `processx::run()`.
+
+## Status
+
+- `crates/dash-ir`: typed IR (frontmatter + layout + components). **Done.**
+- `crates/dash-q2-adapter`: QMD → q2 AST (`pampa`) → `dash-ir`. **MVP done.**
+- `crates/dash-pred`: typed predicate IR, selection relations and SQL
+  rendering (ANSI/Databricks/DuckDB/SQLite dialects). **Done.**
+- `crates/dash-semantics`: static validation of references, cycles,
+  components, parameters and selections; template engine for
+  `{{params.x}}`/`{{dimensions.x}}`/`{{models.x}}`/`{{metrics.x}}` with SQL
+  rendering and literal escaping. **Done for the MVP.**
+- `crates/dash-graph`: reactive dependency graph (params, dimensions, models,
+  metrics, selections, components), topological order and cycle detection;
+  selection sources ignore their own filter unless `self: filter`. **Done.**
+- `crates/dash-runtime`: runtime state (parameter defaults, selection values,
+  model/component SQL rendering with filters applied, `filter_by` → filtered
+  subqueries, metric SQL). **State layer done; planner/cache executor pending.**
+- `crates/dash-render`: static HTML target: `VISUALISE` → SVG via ggsql,
+  `TABULATE` → HTML, KPI cards with formatting, inputs rendered with choices
+  from the database, layout CSS. **Done for the vertical slice.**
+- `examples/retail.qmd`: end-to-end sample using an in-memory SQLite dataset;
+  `cargo run -p dash-render --example render_retail` writes
+  `examples/retail.html`.
+- `crates/dash-plan`: deterministic warehouse/cache/browser planner: policy
+  parsing (TTL, byte sizes), `ChangeKind`, size/availability signals, extract
+  budgets, escalation rules, inspectable plans and `explain()`. **Done.**
+- Remaining stages (warehouse/cache executor integration, interactive
+  runtimes/targets): **designed, not implemented yet.**
+
+See [docs/roadmap.md](docs/roadmap.md).
+
+## Documentation
+
+- [Language: syntax and semantics](docs/language.md)
+- [Architecture: components, dependencies and languages](docs/architecture.md)
+- [Reactivity, selection/cross-filter and planner](docs/reactive.md)
+- [Roadmap and status](docs/roadmap.md)
+
+## Workspace
+
+Pinned development checkouts:
+
+- `~/src/q2` — commit `8bd346a5` (2026-12-20)
+- `~/src/ggsql` — commit `25d44a8` (2026-12-18)
+
+Workspace crates:
+
+```text
+crates/
+  dash-ir/            frontend-independent IR
+  dash-q2-adapter/    QMD (q2/pampa) -> dash-ir adapter
+  dash-pred/          typed predicates, selections and SQL rendering
+  dash-semantics/     static validation and SQL templates
+  dash-graph/         reactive dependency graph and cycle detection
+  dash-runtime/       runtime state and filtered SQL rendering
+  dash-render/        static HTML renderer (ggsql SVG/HTML + KPI cards)
+  dash-plan/          warehouse/cache/browser execution planner
+```
+
+## Toolchain
+
+- Rust `nightly-2026-04-28` (pinned by `~/src/q2/rust-toolchain.toml`),
+  `rust-src` component and `wasm32-unknown-unknown` target.
+- Alpine Linux aarch64; `clang` 22, `lld`, `mold`, `cmake`, `pkgconf`,
+  `openssl-dev`, `sqlite-dev`, Node 24.
+
+## Test
+
+```sh
+cd ~/src/q2-dash
+cargo test --workspace
+```
+
+Render the sample dashboard:
+
+```sh
+cargo run -p dash-render --example render_retail
+# writes examples/retail.html
+```
+
+The first build takes a few minutes (`pampa`, `ggsql` and their dependencies);
+afterwards it is incremental.
+
+## Minimal syntax example
+
+```qmd
+---
+title: "Retail"
+sources:
+  uc:
+    reader: "databricks://token:$TOKEN@host/sql/1.0/warehouses/abc?catalog=main&schema=retail"
+dimensions:
+  week: { from: "date_trunc('WEEK', order_date)" }
+  region: { from: "region" }
+params:
+  region: { type: select, from: "SELECT DISTINCT region FROM main.retail.fct_orders" }
+models:
+  sales:
+    sql: |
+      SELECT * FROM main.retail.fct_orders
+      WHERE region = {{params.region}}
+    filter_by: [region_pick]
+metrics:
+  revenue: { model: sales, expr: "sum(revenue)", format: usd }
+selections:
+  region_pick:
+    from: trend
+    on: click
+    dimensions: [region]
+---
+
+## {.sidebar}
+
+::: {.input param="region"}
+:::
+
+## Row {height=16%}
+
+::: {.kpi metric="revenue" title="Revenue"}
+:::
+
+## Row {height=60%}
+
+```{ggsql}
+#| id: trend
+#| title: "Weekly revenue"
+SELECT week_start, region, revenue FROM sales
+VISUALISE week_start AS x, revenue AS y, region AS color
+DRAW line
+```
+```
+
+The complete example with a table, KPIs and filters is in
+`docs/language.md`.

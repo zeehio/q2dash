@@ -1,0 +1,134 @@
+# Architecture: components, dependencies and languages
+
+## Principle
+
+A dashboard compiler: **one declarative document → IR + state/query graph +
+layout/component tree → targets** (static HTML, Shiny, Connect, Wasm). A single
+Rust semantic core so server and browser execute the same rules.
+
+```text
+q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
+                                                       │
+                             ┌─────────────────────────┼────────────────┐
+                             ▼                         ▼                ▼
+                      dash-semantics             dash-pred        dash-format
+                             │                         │
+                             └──────────► dash-graph ◄─┘
+                                             │
+                                             ▼
+                                        dash-plan ──► dash-runtime ──► dash-render
+                                                           │               │
+                                          ggsql readers/writers           ├─ dash-static
+                                          (ADBC/ODBC/DuckDB/SQLite)       ├─ dash-shiny
+                                                                          └─ dash-wasm
+```
+
+## Components
+
+### Already in the repository
+
+- **`dash-ir` (Rust, no frontend dependencies).**
+  Document model: `Frontmatter`, `Dashboard`, `LayoutNode`, `Component` and
+  policies (`ExecutionPolicy`, `ExtractPolicy`, `Selection`). Depends only on
+  `serde`/`serde_json`. It is the stable contract.
+
+- **`dash-q2-adapter` (Rust).**
+  Uses `pampa::wasm_entry_points::qmd_to_pandoc` and `quarto-pandoc-types`
+  to parse QMD; converts metadata to literal JSON (without the Markdown
+  escaping of `pampa::config_json`) and walks blocks, divs, headings and code
+  blocks into `dash-ir`. It is the only layer that absorbs q2 AST changes.
+
+- **`dash-pred` (Rust, MVP done).**
+  Typed predicate IR (`=`, `IN`, tuple `IN`, `BETWEEN`, AND/OR, nulls),
+  `Literal` with SQL escaping, `Relation`/`SelectionValue` (tuples or range)
+  and SQL rendering for ANSI/Databricks/DuckDB/SQLite. Local evaluation with
+  `arrow` and final delegation to ggsql dialects are still pending.
+
+- **`dash-semantics` (Rust, MVP done).**
+  Static validation (unknown references, cycles between models, duplicate
+  ids, selections without a source component, parameters without choices,
+  etc.) and `{{params.x}}`/`{{dimensions.x}}`/`{{models.x}}`/`{{metrics.x}}`
+  templates via `SqlContext::render`. Later it will validate against a real
+  schema through a `SchemaProvider` trait.
+
+- **`dash-graph` (Rust, done for the MVP).**
+  Reactive dependency graph over params, dimensions, models, metrics,
+  selections and components; deterministic topological order and cycle
+  reporting. Selection filters are modeled as dependencies of the consumers
+  of a filtered model, so a `self: keep`/`highlight` source can show
+  unfiltered context without a cycle; `self: filter` does close the cycle.
+
+- **`dash-runtime` (Rust, state layer done).**
+  Parameter defaults, validation of selection values, `render_model_sql`,
+  `render_metric_sql` and `render_component_query` (template expansion +
+  `filter_by` predicates wrapped as filtered subqueries). Executor/cache
+  integration with `dash-plan` is still pending.
+
+- **`dash-render` (Rust, static HTML vertical slice done).**
+  Executes model/component/metric SQL through a `ggsql::reader::Reader`,
+  renders plots with `SvgWriter`, tables with `HtmlWriter`, formats KPI cards
+  and composes the layout tree into a standalone HTML document. Currently
+  tested against SQLite; interactive targets and q2's HTML renderer come
+  later.
+
+- **`dash-plan` (Rust, done).**
+  Pure deterministic planner: parses `ExecutionPolicy` (`ttl`, `max_bytes`,
+  extract limits), takes `ChangeKind` + per-model `ModelStats`/cache/extract
+  signals, and returns an inspectable `DashboardPlan` (`Placement`,
+  `query_warehouse`, `materialize_cache`, `publish_extract`, `escalated`,
+  `extract_columns`, reason) with `explain()`.
+
+### Planned
+
+- **`dash-runtime` executor/cache (Rust native + `wasm32`).** Executes the
+  plan: warehouse queries through ggsql readers, session DuckDB/SQLite cache,
+  Wasm-side filtering, cancellation, debounce and memoization. Depends on
+  `dash-plan`, `ggsql`, `tokio`; on Wasm, `sqlite-wasm-rs`/`wasm-bindgen`.
+
+- **`dash-static` (Rust).** Static HTML target using q2's renderer and the
+  embedded Wasm runtime.
+
+- **`dash-shiny` (Rust + R/Python templates).** Generates the Shiny app; the
+  graph and planner remain in native `dash-runtime`, exposed with
+  extendr/PyO3.
+
+- **`dash-wasm` (Rust → Wasm + minimal TS glue).** Exposes the runtime to the
+  browser (init, input/selection events, SVG/HTML rendering).
+
+- **`dash-cli` / q2 integration (Rust).** `q2 dash build/preview` or its own
+  subcommand; `clap` + q2 crates.
+
+## Languages
+
+- **Rust**: the entire core (IR, semantics, predicates, graph, planner,
+  runtime, rendering, CLI, Wasm, q2 adapter).
+- **TypeScript**: only browser/DOM glue and the Wasm npm package.
+- **R / Python**: generated templates and thin bindings for Shiny; no
+  compiler logic.
+- **CSS**: generated theme tokens.
+
+## What we do not build
+
+Database drivers (ggsql/ADBC/ODBC), Markdown parser/LSP/HTML renderer (q2),
+plot renderer (hephaestus), base UI/theme system (q2/Bootstrap/bslib), or
+authentication/deployment (Posit Connect).
+
+## q2 integration
+
+q2 is under active development (2.0 release expected January 2027). The
+checkout is pinned to a specific commit (`~/src/q2`) and the adapter is kept
+thin. We reuse its parser (`pampa`), AST, frontmatter, errors and, later, LSP
+and HTML rendering; we do not assume stability of its internals outside the
+adapter.
+
+## Design decisions
+
+- **One compiler, several targets**: IR and runtime are independent of
+  Shiny, q2 and the browser.
+- **No imperative code in the document**: SQL/ggsql is the expression
+  language; the compiler infers dependencies and generates the glue.
+- **Security**: bound parameters, never string interpolation; RLS and
+  sensitive columns are applied at the source before materializing.
+- **Document state vs session state**: definitions and defaults live in the
+  `.qmd` (compatible with q2 collaborative editing); active
+  filters/selections are ephemeral per user.
