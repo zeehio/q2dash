@@ -1,0 +1,27 @@
+[package]
+name = "dash-shiny"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "dash-shiny-worker"
+path = "src/bin/dash-shiny-worker.rs"
+
+[dependencies]
+dash-exec = { path = "../dash-exec" }
+dash-ir = { path = "../dash-ir" }
+dash-render = { path = "../dash-render" }
+dash-runtime = { path = "../dash-runtime" }
+dash-serve = { path = "../dash-serve" }
+ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+dash-q2-adapter = { path = "../dash-q2-adapter" }
+dash-semantics = { path = "../dash-semantics" }

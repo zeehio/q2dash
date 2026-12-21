@@ -11,6 +11,7 @@ members = [
     "crates/dash-exec",
     "crates/dash-serve",
     "crates/dash-wasm",
+    "crates/dash-shiny",
 ]
 resolver = "2"
 

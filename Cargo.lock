@@ -733,6 +733,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dash-shiny"
+version = "0.1.0"
+dependencies = [
+ "dash-exec",
+ "dash-ir",
+ "dash-q2-adapter",
+ "dash-render",
+ "dash-runtime",
+ "dash-semantics",
+ "dash-serve",
+ "ggsql",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dash-wasm"
 version = "0.1.0"
 dependencies = [
