@@ -870,6 +870,7 @@ dependencies = [
  "dash-pred",
  "dash-q2-adapter",
  "dash-runtime",
+ "dash-schema",
  "dash-semantics",
  "ggsql",
  "serde_json",
@@ -885,6 +886,17 @@ dependencies = [
  "dash-semantics",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dash-schema"
+version = "0.1.0"
+dependencies = [
+ "dash-ir",
+ "dash-q2-adapter",
+ "dash-runtime",
+ "dash-semantics",
+ "ggsql",
 ]
 
 [[package]]
@@ -907,6 +919,7 @@ dependencies = [
  "dash-q2-adapter",
  "dash-render",
  "dash-runtime",
+ "dash-schema",
  "dash-semantics",
  "ggsql",
  "serde",

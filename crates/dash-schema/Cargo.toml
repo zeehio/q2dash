@@ -1,0 +1,14 @@
+[package]
+name = "dash-schema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dash-ir = { path = "../dash-ir" }
+dash-semantics = { path = "../dash-semantics" }
+dash-runtime = { path = "../dash-runtime" }
+ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
+
+[dev-dependencies]
+dash-q2-adapter = { path = "../dash-q2-adapter" }
