@@ -2,11 +2,11 @@
 
 > Status: **design + partial implementation**. `dash-pred`, `dash-graph`,
 > `dash-plan`, `dash-exec` (session cache/extracts), the static renderer,
-> `dash-serve` (server-backed events for parameter controls, table-cell
-> selection clicks and clearing) and `dash-wasm` (client-side state/SQL +
-> `ggsql-wasm` rendering over embedded extracts, selection/cross-filter
-> verified in Node) implement the core of this spec. Browser DOM wiring for
-> the WASM client, a Shiny target, richer selection gestures, TTL expiry
+> `dash-serve` (server-backed events and `/assets` hosting) and `dash-wasm`
+> (client-side state/SQL + `ggsql-wasm` rendering over embedded extracts;
+> browser DOM binding for selection clicks/cross-filter verified in Node and
+> jsdom) implement the core of this spec. A Shiny target, server fallback for
+> parameter-scope changes in WASM mode, richer selection gestures, TTL expiry
 > enforcement, debounce/cancellation and Databricks ADBC wiring are still
 > pending.
 

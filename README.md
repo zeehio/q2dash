@@ -47,12 +47,13 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   interactivity done.**
 - `crates/dash-wasm`: client-side WASM runtime: raw JSON ABI over
   `dash_alloc`/`dash_call` exposing state, selections and SQL generation
-  (cache-table overrides), plus a JS `ClientDashboard` that pairs it with
-  `ggsql-wasm` to execute SQL against embedded extracts and render SVG/table
-  outputs locally. **Selection/cross-filter client runtime done; tested in
-  Node against ggsql-wasm.**
-- Remaining stages (browser DOM wiring for the WASM client, Shiny target,
-  Databricks ADBC reader): **designed, not implemented yet.**
+  (cache-table overrides), plus a JS `ClientDashboard` and
+  `bindDashboardDom` that pair it with `ggsql-wasm` to execute SQL against
+  embedded extracts and re-render plots/tables/KPIs locally after selection
+  clicks. **Client DOM wiring done; tested with ggsql-wasm in Node and jsdom;
+  served from `dash-serve` assets.**
+- Remaining stages (Shiny target, server fallback for parameter changes in
+  WASM mode, Databricks ADBC reader): **designed, not implemented yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
 
@@ -121,7 +122,16 @@ npm):
 ```sh
 cd crates/dash-wasm
 npm install
-npm test   # builds dash_wasm.wasm and runs tests/node_client_smoke.mjs
+npm test   # builds dash_wasm.wasm, runs ggsql-wasm + DOM binding tests
+npm run build:assets   # writes target/dash-assets for the browser
+```
+
+Serve the browser WASM-client demo (client-side selection clicks, no server
+round-trip):
+
+```sh
+cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080 --wasm
+# open http://127.0.0.1:8080
 ```
 
 The first build takes a few minutes (`pampa`, `ggsql` and their dependencies);

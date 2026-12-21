@@ -92,19 +92,21 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
   executor/cache/extracts and reloading the page. The client script enables
   parameter selects, table-cell selection clicks and clearing selections.
 
-- **`dash-wasm` (Rust, client selection runtime done).**
+- **`dash-wasm` (Rust + JS client, browser DOM wiring done).**
   Raw WASM JSON ABI (`dash_alloc`/`dash_call`) around `dash-runtime` state and
-  cache-table SQL generation, plus a JS `ClientDashboard` that registers
-  embedded extracts as CSV tables in `ggsql-wasm` and re-renders plots,
-  tables and KPIs locally after selection changes. Verified with a Node smoke
-  test; browser DOM wiring and server fallback for parameter changes remain.
+  cache-table SQL generation, plus a JS `ClientDashboard`/`bindDashboardDom`
+  that registers embedded extracts as CSV tables in `ggsql-wasm`, attaches
+  DOM events to rendered components and re-renders plots/tables/KPIs locally.
+  Verified in Node (ggsql-wasm) and jsdom (DOM binding); `dash-serve` serves
+  the browser asset bundle under `/assets/`. Parameter changes that need a
+  new warehouse scope remain server-side.
 
 ### Planned
 
-- **Shiny target / WASM browser wiring.** Run the same event loop and
+- **Shiny target / WASM parameter refresh.** Run the same event loop and
   cache/extract logic server-side via Shiny (live warehouse, viewer
-  credentials) and attach the WASM client to the rendered HTML DOM; add the
-  remaining input widgets/selection gestures.
+  credentials) and add a server fallback for parameter changes in WASM mode;
+  add the remaining input widgets/selection gestures.
 
 - **`dash-static` (Rust).** Static HTML target using q2's renderer and the
   embedded Wasm runtime.

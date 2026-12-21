@@ -65,12 +65,17 @@
   `ggsql-wasm` to register extracts as SQLite tables and re-render plots,
   tables and KPIs locally; Node smoke test covers selection cross-filtering
   and clearing.
-- [ ] Browser DOM wiring for the WASM client (attach events to the existing
-  HTML inputs/table cells and replace plot/table/KPI elements).
+- [x] Browser DOM wiring for the WASM client: renderer emits `data-kind` /
+  `data-component` / `data-metric` hooks and a `dash-dashboard` JSON blob;
+  `bindDashboardDom` handles select changes, table-cell selection clicks and
+  clearing, re-rendering plots/tables/KPIs locally; `dash-serve` serves
+  `/assets/*` and `serve_retail --wasm` loads the client bundle. Tested with
+  jsdom DOM binding tests and a Node ggsql-wasm integration test.
 - [ ] Shiny (R/Python) target with native `dash-runtime` via extendr/PyO3 for
   live warehouse parameter changes/viewer credentials.
 - [ ] Parameter changes in WASM mode trigger a server/warehouse refresh (the
-  client extract is a snapshot; selection/view interactions are local).
+  client extract is a snapshot; parameter controls are disabled in client
+  mode while selection/view interactions are local).
 - [ ] Full input control coverage for `date_range`, `slider`, `multi_select`,
   `search`, `toggle`, `text` (interactive script currently handles select
   parameters and tuple selections).
