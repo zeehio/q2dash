@@ -147,7 +147,7 @@ fn render_embeds<R: Reader>(
         out.push_str("<div class=\"dash-toolbar\"><button type=\"button\" data-clear-selections>Clear selections</button></div>\n");
     }
     if let Some(base) = &options.client_assets {
-        out.push_str(&render_client_script(base));
+        out.push_str(&render_client_script(base, options.interactive));
     } else if options.interactive {
         out.push_str(&format!("<script>{INTERACTIVE_JS}</script>\n"));
     }
@@ -242,7 +242,7 @@ const INTERACTIVE_JS: &str = r#"
 })();
 "#;
 
-fn render_client_script(asset_base: &str) -> String {
+fn render_client_script(asset_base: &str, hybrid: bool) -> String {
     let base = asset_base.trim_end_matches('/');
     let ggsql_url =
         serde_json::to_string(&format!("{base}/ggsql-wasm/ggsql.js")).unwrap_or_default();
@@ -261,7 +261,23 @@ try {
   const extracts = JSON.parse(document.getElementById("dash-extracts").textContent || "{}");
   const ctx = new GgsqlContext();
   const client = new ClientDashboard({ wasm: instance.exports, ggsqlContext: ctx, dashboard, extracts });
-  bindDashboardDom(client);
+  const hybrid = __HYBRID__;
+  const options = hybrid ? {
+    onParam: async (name, value) => {
+      const response = await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "set_param", name, value })
+      });
+      if (!response.ok) {
+        console.error(await response.text());
+        return false;
+      }
+      window.location.reload();
+      return true;
+    }
+  } : {};
+  bindDashboardDom(client, document, options);
 } catch (error) {
   console.error("dash-wasm client failed", error);
 }
@@ -272,6 +288,7 @@ try {
         .replace("__CLIENT__", &client_url)
         .replace("__WASM__", &wasm_url)
         .replace("__FONTS__", &fonts_url)
+        .replace("__HYBRID__", if hybrid { "true" } else { "false" })
 }
 
 fn is_sidebar(node: &LayoutNode) -> bool {
@@ -624,11 +641,7 @@ fn render_input<R: Reader>(
         })
         .collect::<Vec<_>>()
         .join("");
-    let disabled = if options.interactive && options.client_assets.is_none() {
-        ""
-    } else {
-        " disabled"
-    };
+    let disabled = if options.interactive { "" } else { " disabled" };
     let param_name = escape_attr(&input.param);
     Ok(format!(
         "<div class=\"input-placeholder\"><label>{}</label><select data-param=\"{}\"{}>{}</select></div>",
@@ -1037,12 +1050,55 @@ FORMAT revenue LABEL * => '{:num %.0f}'
             "wasm fetch: {html}"
         );
         assert!(
-            !html.contains("/api/state"),
-            "client mode must not install server script: {html}"
+            html.contains("const hybrid = false;"),
+            "snapshot client mode should mark hybrid false: {html}"
+        );
+        assert!(
+            !html.contains("async function post(payload)"),
+            "client mode must not install the server interactive script: {html}"
         );
         assert!(
             html.contains("data-param=\"region\" disabled"),
             "parameter controls are disabled in snapshot client mode: {html}"
+        );
+    }
+
+    #[test]
+    fn hybrid_mode_enables_parameters_and_bridges_them_to_server() {
+        let dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let reader = memory_reader();
+        let runtime = Runtime::new(dashboard.clone());
+        let mut executor = Executor::new(&dashboard, &reader).unwrap();
+        executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+
+        let html = render_dashboard_with_executor(
+            &dashboard,
+            &runtime,
+            &executor,
+            &RenderOptions {
+                interactive: true,
+                client_assets: Some("/assets".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(html.contains("const hybrid = true;"), "html: {html}");
+        assert!(
+            !html.contains("data-param=\"region\" disabled"),
+            "hybrid mode should enable parameter controls: {html}"
+        );
+        assert!(
+            html.contains("onParam: async (name, value) =>"),
+            "hybrid server bridge missing: {html}"
+        );
+        assert!(
+            html.contains("/api/state") && html.contains("type: \"set_param\""),
+            "server parameter endpoint missing: {html}"
+        );
+        assert!(
+            !html.contains("async function post(payload)"),
+            "hybrid mode should use the module client, not the old server-only script: {html}"
         );
     }
 
