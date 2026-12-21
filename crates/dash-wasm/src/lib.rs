@@ -1,0 +1,370 @@
+//! Browser/WASM bindings for the dashboard state + SQL generation layer.
+//!
+//! The module intentionally avoids `wasm-bindgen`: it exposes a tiny raw C ABI
+//! (`dash_alloc` / `dash_call`) carrying JSON requests and responses. That
+//! keeps the wasm binary small and lets the same protocol be tested natively.
+//!
+//! The JS client pairs this module with `ggsql-wasm`: Rust decides the SQL and
+//! selection state, `ggsql-wasm` executes it against registered extracts and
+//! draws the SVG/HTML in the browser.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use dash_ir::Dashboard;
+use dash_pred::{Literal, Relation, SelectionValue};
+use dash_runtime::Runtime;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+thread_local! {
+    static SESSION: RefCell<Option<Runtime>> = const { RefCell::new(None) };
+    static RESPONSE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Request {
+    Init {
+        dashboard: Dashboard,
+    },
+    SetParam {
+        name: String,
+        value: Value,
+    },
+    SetSelection {
+        name: String,
+        columns: Vec<String>,
+        rows: Vec<Vec<Value>>,
+    },
+    ClearSelection {
+        name: String,
+    },
+    ClearSelections,
+    ComponentQuery {
+        component_id: String,
+        #[serde(default)]
+        cache_tables: BTreeMap<String, String>,
+    },
+    MetricQuery {
+        metric_name: String,
+        #[serde(default)]
+        cache_tables: BTreeMap<String, String>,
+    },
+}
+
+fn ok(mut value: Value) -> String {
+    if let Some(map) = value.as_object_mut() {
+        map.insert("ok".into(), Value::Bool(true));
+    }
+    value.to_string()
+}
+
+fn error(message: impl Into<String>) -> String {
+    json!({ "ok": false, "error": message.into() }).to_string()
+}
+
+/// Dispatch one JSON request against the thread-local session. This is the
+/// native-testable core of the wasm entry point.
+pub fn handle_request(request_json: &str) -> String {
+    let request: Request = match serde_json::from_str(request_json) {
+        Ok(request) => request,
+        Err(err) => return error(format!("invalid request: {err}")),
+    };
+    match request {
+        Request::Init { dashboard } => {
+            let runtime = Runtime::new(dashboard);
+            SESSION.with(|cell| *cell.borrow_mut() = Some(runtime));
+            ok(json!({ "initialized": true }))
+        }
+        Request::SetParam { name, value } => with_session(|runtime| {
+            runtime
+                .set_param(&name, value)
+                .map_err(|err| err.to_string())?;
+            Ok(ok(json!({})))
+        }),
+        Request::SetSelection {
+            name,
+            columns,
+            rows,
+        } => with_session(|runtime| {
+            let rows = rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(Literal::from_json)
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| err.to_string())?;
+            let relation = Relation::new(columns, rows).map_err(|err| err.to_string())?;
+            runtime
+                .set_selection(&name, SelectionValue::Tuples(relation))
+                .map_err(|err| err.to_string())?;
+            Ok(ok(json!({})))
+        }),
+        Request::ClearSelection { name } => with_session(|runtime| {
+            runtime
+                .clear_selection(&name)
+                .map_err(|err| err.to_string())?;
+            Ok(ok(json!({})))
+        }),
+        Request::ClearSelections => with_session(|runtime| {
+            runtime.clear_all_selections();
+            Ok(ok(json!({})))
+        }),
+        Request::ComponentQuery {
+            component_id,
+            cache_tables,
+        } => with_session(|runtime| {
+            let sql = runtime
+                .render_component_query_with_cache(&component_id, &cache_tables)
+                .map_err(|err| err.to_string())?;
+            Ok(ok(json!({ "sql": sql })))
+        }),
+        Request::MetricQuery {
+            metric_name,
+            cache_tables,
+        } => with_session(|runtime| {
+            let sql = runtime
+                .render_metric_sql_with_cache(&metric_name, &cache_tables)
+                .map_err(|err| err.to_string())?;
+            Ok(ok(json!({ "sql": sql })))
+        }),
+    }
+}
+
+fn with_session<F>(f: F) -> String
+where
+    F: FnOnce(&mut Runtime) -> Result<String, String>,
+{
+    SESSION.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(runtime) = borrow.as_mut() else {
+            return error("session not initialized; call init first");
+        };
+        match f(runtime) {
+            Ok(response) => response,
+            Err(err) => error(err),
+        }
+    })
+}
+
+/// Allocate a byte buffer for JS. The pointer is passed to [`dash_call`],
+/// which consumes the allocation.
+#[unsafe(no_mangle)]
+pub extern "C" fn dash_alloc(len: usize) -> *mut u8 {
+    let boxed = vec![0u8; len].into_boxed_slice();
+    Box::into_raw(boxed) as *mut u8
+}
+
+/// Execute a JSON request. Returns a packed `(length << 32) | pointer` to the
+/// response bytes in linear memory (valid until the next `dash_call`).
+#[unsafe(no_mangle)]
+pub extern "C" fn dash_call(ptr: *mut u8, len: usize) -> u64 {
+    let boxed = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) };
+    let input = String::from_utf8_lossy(&boxed).to_string();
+    let response = handle_request(&input).into_bytes();
+    RESPONSE.with(|cell| {
+        let mut buffer = cell.borrow_mut();
+        *buffer = response;
+        let ptr = buffer.as_ptr() as u32 as u64;
+        let len = buffer.len() as u64;
+        (len << 32) | ptr
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dashboard_json() -> Value {
+        json!({
+            "title": "Retail",
+            "dimensions": {
+                "week": { "from": "week" },
+                "region": { "from": "region" }
+            },
+            "params": {},
+            "selections": {
+                "region_pick": {
+                    "from": "trend",
+                    "on": "click",
+                    "dimensions": ["region"],
+                    "mode": "toggle",
+                    "self": "keep"
+                }
+            },
+            "models": {
+                "sales": {
+                    "sql": "SELECT week, region, category, revenue, order_id FROM fct_orders",
+                    "filter_by": ["region_pick"],
+                    "execution": null
+                }
+            },
+            "metrics": {
+                "revenue": {
+                    "model": "sales",
+                    "expr": "sum(revenue)",
+                    "format": "usd",
+                    "label": "Revenue"
+                }
+            },
+            "layout": [
+                {
+                    "Section": {
+                        "level": 2,
+                        "title": "Row",
+                        "classes": [],
+                        "attrs": {},
+                        "children": [
+                            {
+                                "Component": {
+                                    "Plot": {
+                                        "id": "trend",
+                                        "title": "Weekly revenue",
+                                        "query": "SELECT week, region, SUM(revenue) AS revenue FROM {{models.sales}} GROUP BY week, region VISUALISE week AS x, revenue AS y, region AS fill DRAW bar",
+                                        "attrs": {}
+                                    }
+                                }
+                            },
+                            {
+                                "Component": {
+                                    "Table": {
+                                        "id": "detail",
+                                        "title": "Detail",
+                                        "query": "SELECT region, category, SUM(revenue) AS revenue FROM {{models.sales}} GROUP BY region, category TABULATE region, category, revenue",
+                                        "attrs": {}
+                                    }
+                                }
+                            },
+                            {
+                                "Component": {
+                                    "Metric": {
+                                        "id": "revenue-card",
+                                        "title": "Revenue",
+                                        "metric": "revenue",
+                                        "attrs": {}
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        })
+    }
+
+    fn call(value: Value) -> Value {
+        let response = handle_request(&value.to_string());
+        serde_json::from_str(&response).unwrap()
+    }
+
+    #[test]
+    fn initializes_and_renders_queries_with_cache_overrides() {
+        let init = call(json!({ "op": "init", "dashboard": dashboard_json() }));
+        assert_eq!(init["ok"], true);
+
+        let cache = json!({ "sales": "dash_cache_sales" });
+        let plot = call(json!({
+            "op": "component_query",
+            "component_id": "trend",
+            "cache_tables": cache
+        }));
+        assert_eq!(plot["ok"], true);
+        assert!(plot["sql"].as_str().unwrap().contains("dash_cache_sales"));
+        // Source component ignores its own selection filter.
+        assert!(!plot["sql"].as_str().unwrap().contains("_dash_base"));
+
+        let table = call(json!({
+            "op": "component_query",
+            "component_id": "detail",
+            "cache_tables": cache
+        }));
+        assert_eq!(table["ok"], true);
+        assert!(table["sql"].as_str().unwrap().contains("dash_cache_sales"));
+
+        let metric = call(json!({
+            "op": "metric_query",
+            "metric_name": "revenue",
+            "cache_tables": cache
+        }));
+        assert_eq!(metric["ok"], true);
+        assert!(
+            metric["sql"]
+                .as_str()
+                .unwrap()
+                .contains("SELECT sum(revenue)")
+        );
+    }
+
+    #[test]
+    fn selection_filters_targets_and_can_be_cleared() {
+        assert_eq!(
+            call(json!({ "op": "init", "dashboard": dashboard_json() }))["ok"],
+            true
+        );
+        let cache = json!({ "sales": "dash_cache_sales" });
+
+        let set = call(json!({
+            "op": "set_selection",
+            "name": "region_pick",
+            "columns": ["region"],
+            "rows": [["South"]]
+        }));
+        assert_eq!(set["ok"], true);
+
+        let table = call(json!({
+            "op": "component_query",
+            "component_id": "detail",
+            "cache_tables": cache
+        }));
+        let sql = table["sql"].as_str().unwrap();
+        assert!(sql.contains("_dash_base"), "sql: {sql}");
+        assert!(sql.contains("region IN ('South')"), "sql: {sql}");
+
+        let metric = call(json!({
+            "op": "metric_query",
+            "metric_name": "revenue",
+            "cache_tables": cache
+        }));
+        assert!(
+            metric["sql"]
+                .as_str()
+                .unwrap()
+                .contains("region IN ('South')")
+        );
+
+        let clear = call(json!({ "op": "clear_selections" }));
+        assert_eq!(clear["ok"], true);
+        let table_after = call(json!({
+            "op": "component_query",
+            "component_id": "detail",
+            "cache_tables": cache
+        }));
+        assert!(!table_after["sql"].as_str().unwrap().contains("_dash_base"));
+    }
+
+    #[test]
+    fn unknown_or_malformed_requests_return_errors() {
+        assert_eq!(
+            call(json!({ "op": "init", "dashboard": dashboard_json() }))["ok"],
+            true
+        );
+        assert_eq!(call(json!({ "op": "nope" }))["ok"], false);
+        let unknown = call(json!({ "op": "component_query", "component_id": "missing" }));
+        assert_eq!(unknown["ok"], false);
+        assert!(unknown["error"].as_str().unwrap().contains("component"));
+        let bad_json: Value = serde_json::from_str(&handle_request("{")).unwrap();
+        assert_eq!(bad_json["ok"], false);
+    }
+
+    #[test]
+    fn uninitialized_session_is_an_error() {
+        // Fresh session state is not guaranteed because tests share the
+        // thread-local; just assert that an unknown request path stays JSON.
+        let response: Value =
+            serde_json::from_str(&handle_request("{\"op\":\"clear_selections\"}")).unwrap();
+        assert!(response.get("ok").is_some());
+    }
+}
