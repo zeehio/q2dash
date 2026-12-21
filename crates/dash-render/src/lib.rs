@@ -121,6 +121,30 @@ pub fn render_dashboard_with_executor<R: Reader>(
     ))
 }
 
+/// Render only the main content area of the dashboard (no header, sidebar,
+/// form controls, scripts or embedded JSON). Used by the Shiny target, where
+/// Shiny owns the session, inputs and reloading of the content output.
+pub fn render_dashboard_fragment<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    executor: &Executor<R>,
+    options: &RenderOptions,
+) -> Result<String, RenderError> {
+    let content = dashboard
+        .layout
+        .iter()
+        .filter(|node| !is_sidebar(node))
+        .map(|node| render_node(dashboard, runtime, executor, node, false, options))
+        .collect::<Result<Vec<_>, _>>()?
+        .join("\n");
+    Ok(format!("<div class=\"content\">{content}</div>"))
+}
+
+/// Stylesheet used by the renderer (also embedded in generated Shiny apps).
+pub fn dashboard_css() -> &'static str {
+    CSS
+}
+
 fn render_embeds<R: Reader>(
     dashboard: &Dashboard,
     executor: &Executor<R>,
@@ -1303,6 +1327,43 @@ FORMAT revenue LABEL * => '{:num %.0f}'
             html.contains("input[type=\"checkbox\"]"),
             "client checkbox handling: {html}"
         );
+    }
+
+    #[test]
+    fn fragment_omits_sidebar_and_inputs() {
+        let dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let reader = memory_reader();
+        let runtime = Runtime::new(dashboard.clone());
+        let mut executor = Executor::new(&dashboard, &reader).unwrap();
+        executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+        let fragment =
+            render_dashboard_fragment(&dashboard, &runtime, &executor, &RenderOptions::default())
+                .unwrap();
+        assert!(
+            fragment.contains("data-kind=\"metric\""),
+            "fragment: {fragment}"
+        );
+        assert!(
+            fragment.contains("data-kind=\"plot\""),
+            "fragment: {fragment}"
+        );
+        assert!(
+            fragment.contains("data-kind=\"table\""),
+            "fragment: {fragment}"
+        );
+        assert!(
+            !fragment.contains("data-param=\"region\""),
+            "fragment should omit sidebar inputs: {fragment}"
+        );
+        assert!(
+            !fragment.contains("<script"),
+            "fragment should not include scripts: {fragment}"
+        );
+        assert!(
+            !fragment.contains("<!DOCTYPE"),
+            "fragment should be a fragment: {fragment}"
+        );
+        assert!(dashboard_css().contains(".card"), "css should be exposed");
     }
 
     #[test]
