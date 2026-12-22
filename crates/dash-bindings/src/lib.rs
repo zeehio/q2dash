@@ -90,10 +90,14 @@ pub fn create(dashboard_json: &str, init_sql: &str, credentials_json: &str) -> S
             }
         }
     }
+    let brand = dash_render::load_brand_file(std::path::Path::new("_brand.yml"))
+        .ok()
+        .flatten();
     let options = RenderOptions {
         debug_plan: false,
         interactive: false,
         client_assets: None,
+        brand,
     };
     let app = match DashboardApp::with_options(dashboard, reader, options) {
         Ok(app) => app,

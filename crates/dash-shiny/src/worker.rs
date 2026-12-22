@@ -59,6 +59,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         debug_plan: false,
         interactive: false,
         client_assets: None,
+        brand: None,
     };
     let mut app = DashboardApp::with_options(dashboard, reader, options)?;
     let stdin = io::stdin();
@@ -92,6 +93,7 @@ fn handle_request(line: &str, app: &mut DashboardApp<UriReader>) -> String {
                 debug_plan: false,
                 interactive: false,
                 client_assets: None,
+                brand: None,
             };
             render_dashboard_fragment(
                 app.executor().dashboard(),

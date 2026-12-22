@@ -873,10 +873,14 @@ name = "dash-q2-adapter"
 version = "0.1.0"
 dependencies = [
  "dash-ir",
+ "dash-semantics",
  "hashlink 0.11.1",
  "pampa",
  "pretty_assertions",
+ "quarto-error-catalog",
+ "quarto-error-reporting",
  "quarto-pandoc-types",
+ "quarto-source-map",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -906,6 +910,7 @@ dependencies = [
  "dash-schema",
  "dash-semantics",
  "ggsql",
+ "quarto-brand",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2429,6 +2434,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e91099d4268b0e11973f036e885d652fb0b21fedcf69738c627f94db6a44f42"
 
 [[package]]
+name = "pathdiff"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2657,6 +2668,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "quarto-brand"
+version = "2.0.54"
+dependencies = [
+ "hashlink 0.11.1",
+ "pathdiff",
+ "quarto-util",
+ "serde",
+ "serde_yaml",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "quarto-citeproc"
 version = "2.0.54"
 dependencies = [
@@ -2710,6 +2733,16 @@ dependencies = [
  "thiserror 2.0.21",
  "tree-sitter",
  "tree-sitter-doctemplate",
+]
+
+[[package]]
+name = "quarto-error-catalog"
+version = "2.0.54"
+dependencies = [
+ "once_cell",
+ "quarto-error-reporting",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

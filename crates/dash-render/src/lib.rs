@@ -44,6 +44,9 @@ pub struct RenderOptions {
     /// embedded extracts are queried/rendered in the browser instead of
     /// posting events to a server.
     pub client_assets: Option<String>,
+    /// Optional `_brand.yml` theme (q2 `quarto-brand` model) used to generate
+    /// shared dashboard/table/plot-container CSS tokens.
+    pub brand: Option<quarto_brand::Brand>,
 }
 
 /// Data rows behind a single-layer plot, in mark draw order.
@@ -288,6 +291,70 @@ fn annotate_svg_marks(svg: &str, data: &PlotData, label_columns: &[String]) -> (
     (out, true)
 }
 
+/// Load a q2 `_brand.yml` file into a single-mode [`quarto_brand::Brand`].
+pub fn load_brand_file(path: &std::path::Path) -> Result<Option<quarto_brand::Brand>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let yaml = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+    let unified =
+        quarto_brand::UnifiedBrand::from_yaml_str(&yaml).map_err(|err| err.to_string())?;
+    Ok(Some(unified.split().light))
+}
+
+fn css_safe(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| !matches!(ch, ';' | '{' | '}' | '<' | '>' | '\n' | '\r'))
+        .collect()
+}
+
+/// Generate dashboard CSS tokens (colors + typography) from a q2 brand.
+pub fn brand_css(brand: &quarto_brand::Brand) -> String {
+    let color = |name: &str| -> Option<String> {
+        let value = brand.color.as_ref()?.named(name)?;
+        Some(css_safe(&brand.resolve_color_quiet(value)))
+    };
+    let fill = |name: &str| -> Option<String> {
+        let value = brand.color.as_ref()?.palette.as_ref()?.get(name)?;
+        Some(css_safe(&brand.resolve_color_quiet(value)))
+    };
+    let mut rules: Vec<String> = Vec::new();
+    let mut set = |name: &str, value: Option<String>| {
+        if let Some(value) = value
+            && !value.is_empty()
+        {
+            rules.push(format!("  --dash-{name}: {value};"));
+        }
+    };
+    set("primary", color("primary").or_else(|| fill("primary")));
+    set("secondary", color("secondary"));
+    set("tertiary", color("tertiary"));
+    set("bg", color("background").or_else(|| fill("background")));
+    set("fg", color("foreground").or_else(|| fill("foreground")));
+    set("link", color("link"));
+    set("muted", color("secondary"));
+    let typography = brand.typography.as_ref();
+    set(
+        "font",
+        typography
+            .and_then(|t| t.base.as_ref())
+            .and_then(|o| o.family.clone())
+            .map(|value| css_safe(&value)),
+    );
+    set(
+        "heading-font",
+        typography
+            .and_then(|t| t.headings.as_ref())
+            .and_then(|o| o.family.clone())
+            .map(|value| css_safe(&value)),
+    );
+    if rules.is_empty() {
+        return String::new();
+    }
+    format!("\n:root {{\n{}\n}}\n", rules.join("\n"))
+}
+
 /// Render the whole dashboard to a standalone HTML document. Evaluates the
 /// planner for the initial load (no interaction yet) and renders the result.
 pub fn render_dashboard<R: Reader>(
@@ -344,7 +411,7 @@ pub fn render_dashboard_with_executor<R: Reader>(
             .map(|node| render_node(&ctx, node, false))
             .collect::<Result<Vec<_>, _>>()?
             .join("\n");
-        format!("<aside class=\"sidebar\">{inner}</aside>")
+        format!("<aside class=\"sidebar\" aria-label=\"Dashboard controls\">{inner}</aside>")
     };
 
     let content_html = content
@@ -354,13 +421,20 @@ pub fn render_dashboard_with_executor<R: Reader>(
         .join("\n");
 
     let extras = render_embeds(&ctx)?;
+    let brand_css = options.brand.as_ref().map(brand_css).unwrap_or_default();
+    let body_class = if options.brand.is_some() {
+        "dash-branded"
+    } else {
+        ""
+    };
 
     Ok(format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>{}</title>\n<style>{CSS}</style>\n</head>\n<body>\n\
+         <title>{}</title>\n<style>{CSS}{brand_css}</style>\n</head>\n<body class=\"{body_class}\">\n\
+         <a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n\
          <header class=\"dash-header\"><h1>{}</h1>{}</header>\n\
-         <div class=\"layout\">{}{}<main class=\"content\">{}</main></div>\n\
+         <div class=\"layout bslib-sidebar-layout\">{}{}<main id=\"main-content\" class=\"content main\" tabindex=\"-1\">{}</main></div>\n\
          {}\n</body>\n</html>\n",
         escape_html(&title),
         escape_html(&title),
@@ -400,8 +474,9 @@ pub fn render_dashboard_fragment<R: Reader>(
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
     let plot_data = plot_data_script(&ctx.plot_data.borrow())?;
+    let brand_css = options.brand.as_ref().map(brand_css).unwrap_or_default();
     Ok(format!(
-        "<div class=\"content\">{content}</div>\n{plot_data}"
+        "<div class=\"content\">{content}</div>\n{brand_css}{plot_data}"
     ))
 }
 
@@ -532,44 +607,68 @@ fn render_embeds<R: Reader>(ctx: &RenderCtx<'_, R>) -> Result<String, RenderErro
 }
 
 const CSS: &str = r#"
-:root { color-scheme: light; }
+:root {
+  color-scheme: light;
+  --dash-primary: #0067a5;
+  --dash-secondary: #f38400;
+  --dash-bg: #f4f6f8;
+  --dash-surface: #ffffff;
+  --dash-fg: #1f2933;
+  --dash-muted: #5b6773;
+  --dash-border: #dde2e7;
+  --dash-link: #0067a5;
+  --dash-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --dash-heading-font: var(--dash-font);
+}
 * { box-sizing: border-box; }
-body { margin: 0; padding: 24px; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+html { scroll-behavior: smooth; }
+body { margin: 0; padding: 24px; font-family: var(--dash-font); background: var(--dash-bg); color: var(--dash-fg); }
+.skip-link { position: absolute; left: -9999px; top: 0; background: var(--dash-surface); color: var(--dash-fg); padding: 8px 12px; border: 2px solid var(--dash-primary); border-radius: 6px; z-index: 10000; }
+.skip-link:focus { left: 8px; top: 8px; }
+:focus-visible { outline: 2px solid var(--dash-primary); outline-offset: 2px; }
+a { color: var(--dash-link); }
 .dash-header { margin-bottom: 20px; }
-.dash-header h1 { margin: 0; font-size: 1.6rem; }
-.dash-header .subtitle { margin: 4px 0 0; color: #5b6773; }
+.dash-header h1 { margin: 0; font-size: 1.6rem; font-family: var(--dash-heading-font); }
+.dash-header .subtitle { margin: 4px 0 0; color: var(--dash-muted); }
 .layout { display: flex; gap: 20px; align-items: flex-start; }
-.sidebar { flex: 0 0 240px; background: #fff; border: 1px solid #dde2e7; border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.bslib-sidebar-layout { display: flex; gap: 20px; align-items: flex-start; }
+.sidebar { flex: 0 0 240px; background: var(--dash-surface); border: 1px solid var(--dash-border); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 .content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+.bslib-grid { display: flex; gap: 18px; align-items: stretch; flex-wrap: wrap; }
 .row { display: flex; gap: 18px; align-items: stretch; flex-wrap: wrap; }
-.col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
-.card { background: #fff; border: 1px solid #dde2e7; border-radius: 10px; padding: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); overflow: auto; flex: 1; min-width: 0; }
-.card h3 { margin: 0 0 12px; font-size: 1rem; }
+.col, .bslib-grid-item { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.card, .bslib-card { background: var(--dash-surface); border: 1px solid var(--dash-border); border-radius: 10px; padding: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); overflow: auto; flex: 1; min-width: 0; }
+.card h3 { margin: 0 0 12px; font-size: 1rem; font-family: var(--dash-heading-font); }
 .kpi-card { display: flex; flex-direction: column; justify-content: center; min-height: 96px; }
-.kpi-label { font-size: 0.85rem; color: #5b6773; text-transform: uppercase; letter-spacing: 0.04em; }
-.kpi-value { font-size: 2rem; font-weight: 700; margin-top: 6px; }
+.bslib-value-box { justify-content: center; }
+.value-box-grid { display: flex; flex-direction: column; justify-content: center; }
+.value-box-title, .kpi-label { font-size: 0.85rem; color: var(--dash-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.value-box-value, .kpi-value { font-size: 2rem; font-weight: 700; margin-top: 6px; color: var(--dash-fg); }
 .plot-card svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
 .input-placeholder label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 4px; }
-.input-placeholder select { width: 100%; padding: 6px 8px; border: 1px solid #cfd6dc; border-radius: 6px; background: #fff; }
-.input-placeholder input[type="text"], .input-placeholder input[type="search"], .input-placeholder input[type="date"] { width: 100%; padding: 6px 8px; border: 1px solid #cfd6dc; border-radius: 6px; }
+.input-placeholder select { width: 100%; padding: 6px 8px; border: 1px solid var(--dash-border); border-radius: 6px; background: var(--dash-surface); color: var(--dash-fg); }
+.input-placeholder input[type="text"], .input-placeholder input[type="search"], .input-placeholder input[type="date"] { width: 100%; padding: 6px 8px; border: 1px solid var(--dash-border); border-radius: 6px; background: var(--dash-surface); color: var(--dash-fg); }
 .dash-combobox { position: relative; }
-.dash-choices { position: absolute; z-index: 50; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px 0; list-style: none; background: #fff; border: 1px solid #cfd6dc; border-radius: 6px; max-height: 240px; overflow: auto; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12); }
+.dash-choices { position: absolute; z-index: 50; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px 0; list-style: none; background: var(--dash-surface); border: 1px solid var(--dash-border); border-radius: 6px; max-height: 240px; overflow: auto; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12); }
 .dash-choices li { padding: 6px 10px; cursor: pointer; }
 .dash-choices li[aria-selected="true"] { background: #e8f0f7; }
-.dash-choices li.dash-choice-empty { color: #5b6773; cursor: default; }
-.input-placeholder .dash-combobox input[type="search"] { width: 100%; padding: 6px 8px; border: 1px solid #cfd6dc; border-radius: 6px; }
+.dash-choices li.dash-choice-empty { color: var(--dash-muted); cursor: default; }
+.input-placeholder .dash-combobox input[type="search"] { width: 100%; padding: 6px 8px; border: 1px solid var(--dash-border); border-radius: 6px; }
 .range-row { display: flex; align-items: center; gap: 8px; }
 .range-row input[type="range"] { flex: 1; }
 .date-range { display: flex; align-items: center; gap: 6px; }
 .date-range input[type="date"] { flex: 1; min-width: 0; }
 .text-card p { margin: 0; white-space: pre-wrap; }
 .error { color: #b42318; background: #fef3f2; border: 1px solid #fecdca; border-radius: 6px; padding: 10px; }
-table { border-collapse: collapse; }
+table { border-collapse: collapse; width: 100%; }
+table th { background: #eef4f8; color: var(--dash-fg); font-weight: 600; text-align: left; }
+table th, table td { border-bottom: 1px solid var(--dash-border); padding: 6px 8px; }
+table tbody tr:nth-child(even) { background: #fafcfd; }
 .dash-toolbar { margin-top: 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.dash-toolbar button { padding: 6px 10px; border-radius: 6px; border: 1px solid #cfd6dc; background: #fff; cursor: pointer; }
+.dash-toolbar button { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--dash-border); background: var(--dash-surface); color: var(--dash-fg); cursor: pointer; }
 .dash-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .dash-chip { display: inline-flex; align-items: center; gap: 4px; background: #e8f0f7; border: 1px solid #b9d3e6; border-radius: 999px; padding: 2px 8px; font-size: 0.85rem; }
-.dash-chip button { border: 0; background: transparent; cursor: pointer; font-size: 1rem; line-height: 1; padding: 0 2px; }
+.dash-chip button { border: 0; background: transparent; cursor: pointer; font-size: 1rem; line-height: 1; padding: 0 2px; color: var(--dash-fg); }
 [data-kind="plot"] { position: relative; }
 [data-dash-mark] { cursor: pointer; }
 [data-dash-mark]:focus { outline: none; }
@@ -578,10 +677,11 @@ table { border-collapse: collapse; }
 [data-dash-mark].dash-dimmed { opacity: 0.22; }
 [data-dash-mark].dash-hover-match { filter: drop-shadow(0 0 4px rgba(0, 103, 165, 0.95)); }
 [data-dash-mark].dash-hover-dim { opacity: 0.35; }
-.dash-brush-rect { position: fixed; border: 1px dashed #0067a5; background: rgba(0, 103, 165, 0.12); pointer-events: none; z-index: 9999; }
-.plan-debug { margin-top: 20px; background: #fff; border: 1px solid #dde2e7; border-radius: 10px; padding: 12px 16px; }
+.dash-brush-rect { position: fixed; border: 1px dashed var(--dash-primary); background: rgba(0, 103, 165, 0.12); pointer-events: none; z-index: 9999; }
+.plan-debug { margin-top: 20px; background: var(--dash-surface); border: 1px solid var(--dash-border); border-radius: 10px; padding: 12px 16px; }
 .plan-debug pre { margin: 8px 0 0; white-space: pre-wrap; font-size: 0.85rem; }
-@media (max-width: 900px) { .layout { flex-direction: column; } .sidebar { flex: 1 1 auto; width: 100%; } .row { flex-direction: column; } }
+@media (max-width: 900px) { .layout, .bslib-sidebar-layout { flex-direction: column; } .sidebar { flex: 1 1 auto; width: 100%; } .row, .bslib-grid { flex-direction: column; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; animation: none !important; } }
 "#;
 
 const INTERACTIVE_JS: &str = r#"
@@ -1179,7 +1279,7 @@ fn render_section<R: Reader>(
             ))
         }
         2 => Ok(format!(
-            "<div class=\"row\" data-height=\"{}\">{children}</div>",
+            "<div class=\"row bslib-grid\" data-height=\"{}\">{children}</div>",
             escape_attr(
                 section
                     .attrs
@@ -1188,7 +1288,9 @@ fn render_section<R: Reader>(
                     .unwrap_or("")
             )
         )),
-        3 => Ok(format!("<div class=\"col\"{style}>{children}</div>")),
+        3 => Ok(format!(
+            "<div class=\"col bslib-grid-item\"{style}>{children}</div>"
+        )),
         level => Ok(format!(
             "<section class=\"level-{level}\">{children}</section>"
         )),
@@ -1224,7 +1326,9 @@ fn render_card<R: Reader>(ctx: &RenderCtx<'_, R>, card: &CardNode) -> Result<Str
         .as_ref()
         .map(|title| format!("<h3>{}</h3>", escape_html(title)))
         .unwrap_or_default();
-    Ok(format!("<div class=\"card\">{title}{children}</div>"))
+    Ok(format!(
+        "<div class=\"card bslib-card card-body\">{title}{children}</div>"
+    ))
 }
 
 fn render_component<R: Reader>(
@@ -1256,7 +1360,7 @@ fn render_component<R: Reader>(
                 .and_then(|metric| metric.format.clone())
                 .unwrap_or_default();
             let inner = format!(
-                "<div class=\"metric-output\" data-kind=\"metric\" data-metric=\"{}\" data-format=\"{}\"><div class=\"kpi-label\">{}</div><div class=\"kpi-value\" data-kpi-value>{}</div></div>",
+                "<div class=\"metric-output bslib-value-box value-box-grid\" data-kind=\"metric\" data-metric=\"{}\" data-format=\"{}\"><div class=\"kpi-label value-box-title\">{}</div><div class=\"kpi-value value-box-value\" data-kpi-value aria-live=\"polite\">{}</div></div>",
                 escape_attr(&card.metric),
                 escape_attr(&format_attr),
                 escape_html(&title),
@@ -1265,7 +1369,9 @@ fn render_component<R: Reader>(
             if in_card {
                 Ok(inner)
             } else {
-                Ok(format!("<div class=\"card kpi-card\">{inner}</div>"))
+                Ok(format!(
+                    "<div class=\"card kpi-card bslib-card bslib-value-box card-body\">{inner}</div>"
+                ))
             }
         }
         Component::Input(input) => {
@@ -1276,7 +1382,9 @@ fn render_component<R: Reader>(
             if in_card {
                 Ok(inner)
             } else {
-                Ok(format!("<div class=\"card text-card\">{inner}</div>"))
+                Ok(format!(
+                    "<div class=\"card text-card bslib-card card-body\">{inner}</div>"
+                ))
             }
         }
         Component::Code(code) => {
@@ -1288,7 +1396,9 @@ fn render_component<R: Reader>(
             if in_card {
                 Ok(inner)
             } else {
-                Ok(format!("<div class=\"card\">{inner}</div>"))
+                Ok(format!(
+                    "<div class=\"card bslib-card card-body\">{inner}</div>"
+                ))
             }
         }
     }
@@ -1342,16 +1452,17 @@ fn render_ggsql_plot<R: Reader>(
         .map(|title| format!("<h3>{}</h3>", escape_html(title)))
         .unwrap_or_default();
     let output = format!(
-        "<div class=\"component-output\" data-kind=\"plot\" data-component=\"{}\" data-width=\"{}\" data-height=\"{}\">{svg}</div>",
+        "<div class=\"component-output\" data-kind=\"plot\" data-component=\"{}\" data-width=\"{}\" data-height=\"{}\" role=\"figure\" aria-label=\"{}\">{svg}</div>",
         escape_attr(&id),
         width,
-        height
+        height,
+        escape_attr(block.title.as_deref().unwrap_or(&id))
     );
     if in_card {
         Ok(format!("{title}{output}"))
     } else {
         Ok(format!(
-            "<div class=\"card plot-card\">{title}{output}</div>"
+            "<div class=\"card plot-card bslib-card card-body\">{title}{output}</div>"
         ))
     }
 }
@@ -1378,14 +1489,15 @@ fn render_ggsql_table<R: Reader>(
         .map(|title| format!("<h3>{}</h3>", escape_html(title)))
         .unwrap_or_default();
     let output = format!(
-        "<div class=\"component-output\" data-kind=\"table\" data-component=\"{}\">{html}</div>",
-        escape_attr(&id)
+        "<div class=\"component-output\" data-kind=\"table\" data-component=\"{}\" aria-label=\"{}\">{html}</div>",
+        escape_attr(&id),
+        escape_attr(block.title.as_deref().unwrap_or(&id))
     );
     if in_card {
         Ok(format!("{title}{output}"))
     } else {
         Ok(format!(
-            "<div class=\"card table-card\">{title}{output}</div>"
+            "<div class=\"card table-card bslib-card card-body\">{title}{output}</div>"
         ))
     }
 }
@@ -1897,7 +2009,7 @@ FORMAT revenue LABEL * => '{:num %.0f}'
             "metric DOM hooks: {html}"
         );
         assert!(
-            html.contains("data-kpi-value>$550</div>"),
+            html.contains("data-kpi-value aria-live=\"polite\">$550</div>"),
             "KPI value hook: {html}"
         );
         assert!(
@@ -2464,5 +2576,76 @@ DRAW bar
             ),
             Err(RenderError::Runtime(RuntimeError::UnknownComponent(_)))
         ));
+    }
+
+    #[test]
+    fn brand_tokens_bslib_markup_and_accessibility_are_rendered() {
+        let brand_yaml = r##"
+color:
+  primary: "#123456"
+  secondary: "#654321"
+  background: "#fafafa"
+  foreground: "#111111"
+typography:
+  base:
+    family: "Inter, sans-serif"
+"##;
+        let unified = quarto_brand::UnifiedBrand::from_yaml_str(brand_yaml).unwrap();
+        let brand = unified.split().light;
+        let tokens = brand_css(&brand);
+        assert!(
+            tokens.contains("--dash-primary: #123456"),
+            "tokens: {tokens}"
+        );
+        assert!(tokens.contains("--dash-bg: #fafafa"), "tokens: {tokens}");
+        assert!(tokens.contains("--dash-fg: #111111"), "tokens: {tokens}");
+        assert!(
+            tokens.contains("--dash-font: Inter, sans-serif"),
+            "tokens: {tokens}"
+        );
+        assert!(
+            tokens.contains("--dash-secondary: #654321;"),
+            "tokens: {tokens}"
+        );
+
+        let dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let reader = memory_reader();
+        let runtime = Runtime::new(dashboard.clone());
+        let html = render_dashboard_with_options(
+            &dashboard,
+            &runtime,
+            &reader,
+            &RenderOptions {
+                interactive: true,
+                brand: Some(brand),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            html.contains("--dash-primary: #123456"),
+            "html should carry brand tokens"
+        );
+        assert!(
+            html.contains("--dash-font: Inter, sans-serif"),
+            "html should carry brand font"
+        );
+        assert!(html.contains("bslib-sidebar-layout"), "bslib layout class");
+        assert!(html.contains("bslib-grid"), "bslib grid class");
+        assert!(html.contains("bslib-card"), "bslib card class");
+        assert!(html.contains("bslib-value-box"), "bslib value box class");
+        assert!(html.contains("value-box-value"), "value box value class");
+        assert!(html.contains("class=\"skip-link\""), "skip link");
+        assert!(html.contains("id=\"main-content\""), "main landmark");
+        assert!(html.contains("role=\"figure\""), "plot figure role");
+        assert!(
+            html.contains("prefers-reduced-motion"),
+            "reduced motion CSS"
+        );
+        assert!(html.contains(":focus-visible"), "focus-visible CSS");
+        // Without a brand the stylesheet still has safe fallbacks.
+        let plain = render_dashboard(&dashboard, &runtime, &reader).unwrap();
+        assert!(plain.contains("--dash-primary: #0067a5"));
+        assert!(!plain.contains("--dash-primary: #123456"));
     }
 }

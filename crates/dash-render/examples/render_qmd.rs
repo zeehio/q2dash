@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use dash_exec::{dialect_for_reader, open_dashboard_reader};
 use dash_q2_adapter::parse_dashboard_file;
-use dash_render::{RenderOptions, render_dashboard_with_options};
+use dash_render::{RenderOptions, load_brand_file, render_dashboard_with_options};
 use dash_runtime::Runtime;
 use dash_schema::validate_all;
 use ggsql::reader::Reader;
@@ -59,12 +59,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let runtime = Runtime::new(dashboard.clone()).with_dialect(dialect_for_reader(&reader));
+    let brand = load_brand_file(
+        &qmd_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("_brand.yml"),
+    )
+    .ok()
+    .flatten();
     let html = render_dashboard_with_options(
         &dashboard,
         &runtime,
         &reader,
         &RenderOptions {
             debug_plan: true,
+            brand,
             ..Default::default()
         },
     )?;

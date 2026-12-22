@@ -86,6 +86,7 @@ impl<R: Reader> DashboardApp<R> {
                 debug_plan: false,
                 interactive: true,
                 client_assets: None,
+                brand: None,
             },
         )
     }
