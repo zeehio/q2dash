@@ -142,9 +142,26 @@
 - [ ] Schema-aware editor integration (q2 LSP diagnostics/autocomplete) and
   explicit column/type checks for ggsql mapping aesthetics beyond SQL probing.
 - [ ] Live integration tests against non-SQLite readers.
-- [ ] TTL expiry enforcement in the executor loop, cancellation/debounce and
-  stats probes (EXPLAIN) before first load.
-- [ ] Execute client-side interactions (WASM) against the embedded extracts.
+- [x] TTL expiry enforcement in the executor loop (`dash-exec` purges expired
+  cache entries and their extracts; stale cache is never used even before
+  re-evaluation), millisecond TTLs.
+- [x] Cache byte-budget eviction: `SessionCache` has an LRU byte budget
+  (`DASH_CACHE_MAX_BYTES`, default 256 MiB), unregisters evicted tables and
+  skips caching a single oversized frame.
+- [x] Stats probes before first load: `Executor::probe_model_stats` runs a
+  `COUNT(*)` derived-table estimate plus a zero-row schema probe for models
+  with extract policy, so the planner can reject over-budget extracts before
+  fetching them (actual memory is verified again on materialization; ggsql's
+  generic `Reader` does not expose EXPLAIN/catalog statistics yet).
+- [x] Cancellation/debounce: cooperative `CancelToken` checked between
+  executor steps and used by `dash-serve` to supersede rapid events; the
+  browser cancels stale `/api/state` and `/api/choices` requests with
+  `AbortController` and debounces `search_select` typing. Mid-query driver
+  cancellation still needs a ggsql reader API.
+- [x] Multiple independent sessions in `dash-serve`: cookie-scoped sessions
+  (`dash_session`) each own runtime state, executor cache/extracts and
+  cancellation; connections are handled concurrently over a shared
+  mutex-protected reader, with a session cap (`DASH_MAX_SESSIONS`).
 
 ## Phase 7 — Polish
 

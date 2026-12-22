@@ -56,7 +56,11 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
 - `crates/dash-exec`: executes the plan, materializes base models into an
   in-memory SQLite session cache, publishes browser extracts (projected and
   budget-checked), invalidates stale entries on parameter changes and routes
-  component/metric queries to cache or warehouse. Includes `UriReader` /
+  component/metric queries to cache or warehouse. The cache enforces TTLs
+  (millisecond-capable) and an LRU byte budget (`DASH_CACHE_MAX_BYTES`,
+  default 256 MiB), `Executor::probe_model_stats` estimates model size with a
+  `COUNT(*)` + zero-row schema probe before first load, and `CancelToken`
+  stops evaluation between query steps. Includes `UriReader` /
   `open_dashboard_reader` built on ggsql's `reader_from_uri` (SQLite + ADBC +
   ODBC readers enabled; `${ENV_VAR}` placeholders expanded; optional
   `duckdb`/`parquet` crate features). **Done.**
@@ -66,9 +70,14 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   `clear_selections`) plus `GET /api/choices` for `search_select` parameters,
   updates runtime/executor state and reloads; inputs are
   real controls and plot-mark clicks/brush/hover plus table cells trigger
-  selection/cross-filter with highlight styling, chips and keyboard support. `DashboardApp` runs
-  schema validation at startup (via `dash-schema`) and rejects invalid
-  dashboards early. **Server-backed interactivity done.**
+  selection/cross-filter with highlight styling, chips and keyboard support.
+  `DashboardApp` runs schema validation at startup (via `dash-schema`) and
+  rejects invalid dashboards early. Each browser gets an independent
+  cookie-scoped session (`dash_session`: own parameters, selections,
+  cache/extracts and cancellation); connections run concurrently over a
+  shared reader, and rapid events cancel superseded evaluations.
+  `DASH_MAX_SESSIONS` caps active sessions. **Server-backed interactivity
+  done.**
 - `crates/dash-schema`: schema-aware validation against the live reader:
   zero-row probes (`SELECT * FROM (<sql>) alias WHERE 1 = 0`) validate model
   SQL, selection dimension expressions against filtered models, metric
@@ -79,8 +88,9 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   (cache-table overrides), plus a JS `ClientDashboard` and
   `bindDashboardDom` that pair it with `ggsql-wasm` to execute SQL against
   embedded extracts and re-render plots/tables/KPIs locally after selection
-  clicks. **Client DOM wiring done; tested with ggsql-wasm in Node and jsdom;
-  served from `dash-serve` assets.**
+  clicks; `search_select` comboboxes debounce `/api/choices` requests and
+  abort stale ones. **Client DOM wiring done; tested with ggsql-wasm in Node
+  and jsdom; served from `dash-serve` assets.**
 - **Hybrid mode** (`interactive: true` + `client_assets`): selection clicks
   re-render locally in WASM while parameter changes post to `/api/state` so
   the server refreshes warehouse scope/extracts and reloads.

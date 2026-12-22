@@ -440,6 +440,15 @@ Rscript -e 'shiny::runApp("target/shiny-retail", port = 8080, launch.browser = F
   highlight, table-cell click, toggle/multi modes, highlight styling, chips and
   keyboard activation. Faceted/multi-layer plots and isolated line marks are
   not yet mark-annotated.
+- `dash-serve` gives each browser a cookie-scoped session, so users do not
+  share parameters/selections/cache; sessions run concurrently over one
+  reader connection.
+- Query cancellation is cooperative between executor steps: ggsql's reader
+  API cannot interrupt an in-flight SQL statement yet, so cancelling stops
+  remaining model refreshes and discards stale work rather than killing the
+  driver query.
+- Shiny for R renders `search_select` as a text input (exact value) for now;
+  use the HTML/`dash-serve` or WASM targets for the async combobox.
 - Parameter controls are disabled in snapshot WASM mode; use server/hybrid
   mode for scope-changing parameters.
 - Shiny target currently emits Shiny for R using a worker subprocess per
