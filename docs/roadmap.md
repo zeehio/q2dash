@@ -178,11 +178,33 @@
 
 ## Phase 7 — Polish
 
-- [ ] Shared theme/design tokens with q2 (`quarto-brand`) and ggsql.
-- [ ] Errors/LSP and autocomplete via q2.
-- [ ] Collaboration: separate document state (CRDT) from session state.
-- [ ] Static serverless export and deployment (Posit Connect).
-- [ ] Integration tests, visual goldens, benchmarks.
+- [x] Shared theme/design tokens via q2's `quarto-brand`: `_brand.yml` colors,
+  palette and typography become `--dash-*` CSS variables used by layout,
+  cards, tables, KPI value boxes and controls; bslib-compatible dashboard
+  classes (`bslib-sidebar-layout`, `bslib-grid`, `bslib-grid-item`,
+  `bslib-card`, `bslib-value-box`) are emitted alongside the prototype hooks.
+  (The full q2 SASS pipeline is not embedded yet; ggsql's SVG palette remains
+  renderer-owned.)
+- [x] Diagnostics with source spans through q2 tooling: the adapter records
+  line/column + byte-offset spans for frontmatter and layout nodes,
+  `dash-semantics`/`dash-schema` attach them to diagnostics,
+  `dash-q2-adapter::diagnostics` converts them to `quarto-error-reporting`
+  messages and LSP-compatible records with a `DashCatalog` that delegates
+  `Q-*` codes to q2's embedded catalog (`docs/errors.md` documents q2-dash
+  codes).
+- [x] Accessibility: skip-to-content link, landmarks (`main`, labelled
+  sidebar), `aria-live` KPI values, figure/table labels, visible
+  `:focus-visible` outlines, reduced-motion media query, keyboard-activated
+  plot marks, chips and combobox ARIA roles.
+- [x] Golden test (`crates/dash-render/tests/golden.rs`, SVG-normalised so it
+  is font-independent) plus existing jsdom DOM/browserless tests and Shiny
+  server tests; CI runs fmt, clippy `-D warnings`, workspace tests, WASM/Node,
+  Shiny R/Python and coverage.
+- [ ] Full q2 HTML/bslib renderer/SASS compilation instead of the
+  bslib-compatible lightweight CSS layer.
+- [ ] Editor autocomplete/LSP server integration (diagnostics conversion is
+  ready), collaboration (CRDT document state), static serverless export and
+  deployment (Posit Connect), benchmarks.
 
 ## Risks
 

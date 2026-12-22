@@ -118,9 +118,19 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
     verified with `shiny.testserver`.
   The legacy JSON-lines `dash-shiny-worker` binary remains for protocol tests
   and compatibility, but generated apps use the direct bindings.
+- **q2 integration and polish**: `_brand.yml` files load through q2's
+  `quarto-brand` model into shared `--dash-*` CSS tokens consumed by layout,
+  cards, tables, KPIs and controls, with bslib-compatible dashboard classes
+  (`bslib-sidebar-layout`, `bslib-grid`, `bslib-card`, `bslib-value-box`) and
+  accessibility landmarks/focus styles/skip link. The QMD adapter records
+  source spans; diagnostics convert to q2 `quarto-error-reporting` messages
+  and LSP-compatible records (`code`, `range`, `codeDescription`) backed by a
+  catalog that delegates `Q-*` codes to q2's error catalog. A font-independent
+  golden HTML test and the jsdom/Shiny server suites run in CI alongside fmt,
+  clippy `-D warnings` and coverage.
 - Remaining stages (live warehouse integration tests with per-viewer
-  credentials, Shiny server deployment/RLS): **partially designed, not fully
-  implemented yet.**
+  credentials, Shiny server deployment/RLS, full q2 SASS compilation and LSP
+  server): **partially designed, not fully implemented yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
 
@@ -131,6 +141,7 @@ See [docs/roadmap.md](docs/roadmap.md).
 - [Architecture: components, dependencies and languages](docs/architecture.md)
 - [Reactivity, selection/cross-filter and planner](docs/reactive.md)
 - [Roadmap and status](docs/roadmap.md)
+- [Error codes](docs/errors.md)
 
 ## Workspace
 

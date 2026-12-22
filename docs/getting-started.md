@@ -464,5 +464,6 @@ python3 -m shiny run target/shiny-retail-py/app.py
   `session$userData$dash_credentials` (R) / `session.user_data` (Python) or a
   Bearer token in R, with environment fallback. Live warehouse integration
   tests and RLS enforcement remain future work.
-- Layout uses a prototype CSS renderer rather than q2's HTML dashboard
-  renderer.
+- Layout uses a lightweight bslib-compatible CSS layer (with `quarto-brand`
+  `_brand.yml` tokens and bslib class names) rather than compiling q2's full
+  SASS/HTML dashboard pipeline.
