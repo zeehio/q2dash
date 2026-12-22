@@ -1,4 +1,4 @@
-filter_by: [region_pick]
+filter_by: [region_pick, week_brush]
 execution:
   initial: warehouse
   interactions: auto

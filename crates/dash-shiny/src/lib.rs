@@ -290,12 +290,20 @@ server <- function(input, output, session) {
   observeEvent(input$selection_event, {
     ev <- input$selection_event
     if (is.null(ev) || is.null(ev$name)) return()
-    columns <- as.list(as.character(unlist(ev$columns)))
-    rows <- lapply(ev$rows, function(row) as.list(as.character(unlist(row))))
-    res <- send_request(proc, list(
-      op = "event",
-      event = list(type = "set_selection", name = ev$name, columns = columns, rows = rows)
-    ))
+    event <- if (identical(ev$type, "set_selection_range")) {
+      list(
+        type = "set_selection_range",
+        name = ev$name,
+        dimension = ev$dimension,
+        min = ev$min,
+        max = ev$max
+      )
+    } else {
+      columns <- as.list(as.character(unlist(ev$columns)))
+      rows <- lapply(ev$rows, function(row) as.list(as.character(unlist(row))))
+      list(type = "set_selection", name = ev$name, columns = columns, rows = rows)
+    }
+    res <- send_request(proc, list(op = "event", event = event))
     if (!isTRUE(res$ok)) showNotification(res$error, type = "error")
     refresh()
   })
@@ -311,9 +319,51 @@ shinyApp(ui, server)
 "#;
 
 const SELECTION_JS: &str = r#"const dashSelections = __SELECTIONS__;
+function dashPlotData() {
+  const element = document.getElementById("dash-plot-data");
+  if (!element) return {};
+  try { return JSON.parse(element.textContent || "{}"); } catch (_) { return {}; }
+}
+function dashSendSelection(payload) {
+  payload.nonce = Date.now();
+  Shiny.setInputValue("selection_event", payload, { priority: "event" });
+}
+function dashActivateMark(mark) {
+  const container = mark.closest('[data-kind="plot"]');
+  if (!container) return;
+  const componentId = container.dataset.component;
+  const data = dashPlotData()[componentId];
+  const row = data && data.rows[Number(mark.dataset.dashMark)];
+  if (!data || !row) return;
+  for (const [name, selection] of Object.entries(dashSelections)) {
+    if (selection.from !== componentId) continue;
+    if (selection.on !== "click" && selection.on !== "brush") continue;
+    const dims = Array.isArray(selection.dimensions) ? selection.dimensions : [];
+    const indices = dims.map(function (dimension) { return data.columns.indexOf(dimension); });
+    if (indices.length === 0 || indices.some(function (index) { return index < 0; })) continue;
+    dashSendSelection({
+      name: name,
+      columns: dims,
+      rows: [indices.map(function (index) { return row[index]; })]
+    });
+    return;
+  }
+}
+document.addEventListener("keydown", function (event) {
+  const target = event.target;
+  if (!target || !target.matches || !target.matches("[data-dash-mark]")) return;
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  dashActivateMark(target);
+});
 document.addEventListener("click", function (event) {
   const target = event.target;
   if (!target || !target.closest) return;
+  const mark = target.closest("[data-dash-mark]");
+  if (mark) {
+    dashActivateMark(mark);
+    return;
+  }
   const cell = target.closest("td");
   const table = cell && cell.closest("table");
   if (!cell || !table) return;
@@ -324,12 +374,9 @@ document.addEventListener("click", function (event) {
   if (!column) return;
   const value = cell.textContent.trim();
   for (const [name, selection] of Object.entries(dashSelections)) {
+    if (selection.on === "brush" || selection.on === "hover") continue;
     if (Array.isArray(selection.dimensions) && selection.dimensions.includes(column)) {
-      Shiny.setInputValue(
-        "selection_event",
-        { name: name, columns: [column], rows: [[value]], nonce: Date.now() },
-        { priority: "event" }
-      );
+      dashSendSelection({ name: name, columns: [column], rows: [[value]] });
       return;
     }
   }
@@ -398,6 +445,8 @@ mod tests {
         let selection_js = fs::read_to_string(app_dir.join("www/dash-selection.js")).unwrap();
         assert!(selection_js.contains("Shiny.setInputValue"));
         assert!(selection_js.contains("dashSelections"));
+        assert!(selection_js.contains("data-dash-mark"));
+        assert!(selection_js.contains("dash_plot_data") || selection_js.contains("dashPlotData"));
         let _ = fs::remove_dir_all(&temp);
     }
 

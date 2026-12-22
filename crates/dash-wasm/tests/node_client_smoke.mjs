@@ -163,4 +163,26 @@ assert(filteredSvg.startsWith("<svg"), "source plot still renders");
 client.clearSelections();
 assert(client.renderMetric("revenue", "usd") === "$550", "cleared selection restores total");
 
+// Range selections (brush) filter numeric/string dimensions with BETWEEN.
+client.setSelectionRange("region_pick", "week", "2026-01-12", "2026-01-12");
+assert(client.renderMetric("revenue", "usd") === "$275", "range selection filters revenue");
+assert(client.renderMetric("orders", "int") === "2", "range selection filters orders");
+const rangeState = client.getState();
+assert(rangeState.selections.region_pick.kind === "range", "state reports range kind");
+assert(rangeState.selections.region_pick.dimension === "week", "state reports range dimension");
+client.clearSelections();
+
+// Toggle mode: adding the same tuple twice removes it.
+client.setSelection("region_pick", ["region"], [["North"]]);
+assert(client.getState().selections.region_pick.kind === "tuples", "tuple selection stored");
+client.setSelection("region_pick", ["region"], [["North"]]);
+assert(client.getState().selections.region_pick.kind === "none", "toggle removes selection");
+
+// Plot rows are available through the component query's data SQL.
+const trendData = client.plotData("trend");
+assert(Array.isArray(trendData.columns) && trendData.columns.includes("region"), "plot data columns");
+assert(trendData.rows.length === 4, "plot data rows");
+const query = client.componentQuery("trend");
+assert(typeof query.data_sql === "string" && !query.data_sql.includes("VISUALISE"), "data SQL strips VISUALISE");
+
 console.log("dash-wasm client smoke test passed");

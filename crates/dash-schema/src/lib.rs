@@ -488,7 +488,7 @@ INSERT INTO fct_orders VALUES
                     LayoutNode::Component(Component::Plot(block)) => {
                         block.query = block
                             .query
-                            .replace("SELECT week, region", "SELECT week, no_plot_col");
+                            .replace("replace(week, '-', '/')", "no_plot_col");
                         return true;
                     }
                     LayoutNode::Component(_) => {}

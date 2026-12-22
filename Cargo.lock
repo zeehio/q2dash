@@ -864,6 +864,7 @@ dependencies = [
 name = "dash-render"
 version = "0.1.0"
 dependencies = [
+ "arrow",
  "dash-exec",
  "dash-graph",
  "dash-ir",
@@ -873,6 +874,7 @@ dependencies = [
  "dash-schema",
  "dash-semantics",
  "ggsql",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]

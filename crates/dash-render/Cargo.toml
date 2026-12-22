@@ -8,7 +8,9 @@ license.workspace = true
 dash-exec = { path = "../dash-exec" }
 dash-ir = { path = "../dash-ir" }
 dash-runtime = { path = "../dash-runtime" }
+arrow = { version = "58", default-features = false }
 ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc", "html", "svg"] }
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 

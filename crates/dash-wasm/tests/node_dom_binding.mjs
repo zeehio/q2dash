@@ -241,4 +241,253 @@ binding.dispose();
   controlsBinding.dispose();
 }
 
+
+// ---------------------------------------------------------------------------
+// Plot mark interactions: annotation, click, keyboard and highlight/chips.
+// ---------------------------------------------------------------------------
+{
+  const plotDom = new JSDOM(`<!DOCTYPE html><html><body>
+    <script type="application/json" id="dash-selections">
+    {"region_pick":{"from":"trend","on":"click","dimensions":["region"],"mode":"toggle","self":"highlight"}}
+    </script>
+    <div class="dash-toolbar"><span class="dash-chips" data-selection-chips></span><button type="button" data-clear-selections>Clear selections</button></div>
+    <div data-kind="plot" data-component="trend" data-width="500" data-height="300"></div>
+  </body></html>`);
+  const plotDoc = plotDom.window.document;
+  const plotCalls = [];
+  const plotState = { params: {}, selections: { region_pick: { kind: "none" } } };
+  const markSvg = `<svg><g clip-path="url(#c)"><path d="M0 0L10 0L10 10L0 10Z" fill="#0067a5" stroke="#000"/><path d="M0 0L10 0L10 10L0 10Z" fill="#f38400" stroke="#000"/></g></svg>`;
+  const plotClient = {
+    renderPlotWithData(id) {
+      plotCalls.push(["render", id]);
+      return {
+        svg: markSvg,
+        data: { columns: ["region", "revenue"], rows: [["North", 10], ["South", 20]] },
+      };
+    },
+    renderTable() {},
+    renderMetric() {},
+    setSelection(name, columns, rows) {
+      plotCalls.push(["selection", name, columns, rows]);
+      const existing = plotState.selections[name];
+      const same =
+        existing &&
+        existing.kind === "tuples" &&
+        JSON.stringify(existing.columns) === JSON.stringify(columns);
+      const currentRows = same ? existing.rows.slice() : [];
+      for (const row of rows) {
+        const index = currentRows.findIndex((item) => JSON.stringify(item) === JSON.stringify(row));
+        if (index >= 0) currentRows.splice(index, 1);
+        else currentRows.push(row);
+      }
+      plotState.selections[name] = currentRows.length
+        ? { kind: "tuples", columns, rows: currentRows }
+        : { kind: "none" };
+    },
+    setSelectionRange(name, dimension, min, max) {
+      plotCalls.push(["range", name, dimension, min, max]);
+      plotState.selections[name] = { kind: "range", dimension, min, max };
+    },
+    clearSelection(name) {
+      plotCalls.push(["clear-one", name]);
+      plotState.selections[name] = { kind: "none" };
+    },
+    clearSelections() {
+      plotCalls.push(["clear-all"]);
+      for (const key of Object.keys(plotState.selections)) {
+        plotState.selections[key] = { kind: "none" };
+      }
+    },
+    getState() {
+      return plotState;
+    },
+  };
+  const plotBinding = bindDashboardDom(plotClient, plotDoc);
+  plotBinding.rerender();
+  const plotContainer = plotDoc.querySelector('[data-kind="plot"]');
+  const marks = plotContainer.querySelectorAll("[data-dash-mark]");
+  assert(marks.length === 2, "plot marks annotated 1:1 with rows");
+  assert(marks[0].getAttribute("role") === "button", "mark has button role");
+  assert(marks[0].getAttribute("tabindex") === "0", "mark is keyboard focusable");
+  assert(marks[0].getAttribute("aria-label").includes("North"), "mark aria label has dimension value");
+
+  // Click mark 1 -> selects South.
+  marks[1].dispatchEvent(new plotDom.window.MouseEvent("click", { bubbles: true }));
+  const selectionCall = plotCalls.find((call) => call[0] === "selection");
+  assert(selectionCall && selectionCall[1] === "region_pick", "mark click selects");
+  assert(JSON.stringify(selectionCall[2]) === '["region"]', "mark click columns");
+  assert(JSON.stringify(selectionCall[3]) === '[["South"]]', "mark click row");
+
+  // Highlight selection: South mark highlighted, North dimmed.
+  const highlighted = plotContainer.querySelectorAll("[data-dash-mark]");
+  assert(highlighted[1].classList.contains("dash-selected"), "selected mark highlighted");
+  assert(highlighted[0].classList.contains("dash-dimmed"), "unselected mark dimmed");
+  const chip = plotDoc.querySelector("[data-selection-chips] .dash-chip");
+  assert(chip && chip.textContent.includes("region_pick: South"), "selection chip shown");
+
+  // Keyboard activation toggles the selection off (toggle mode).
+  highlighted[1].dispatchEvent(
+    new plotDom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+  );
+  const secondSelection = plotCalls.filter((call) => call[0] === "selection")[1];
+  assert(secondSelection, "keyboard activates mark");
+  assert(plotState.selections.region_pick.kind === "none", "toggle removed selection");
+  assert(!plotContainer.querySelector(".dash-selected"), "highlight cleared");
+
+  // Re-select and remove via the chip button.
+  plotBinding.rerender();
+  plotContainer
+    .querySelectorAll("[data-dash-mark]")[1]
+    .dispatchEvent(new plotDom.window.MouseEvent("click", { bubbles: true }));
+  const remove = plotDoc.querySelector("[data-selection-chips] [data-clear-selection]");
+  assert(remove, "chip has remove button");
+  remove.dispatchEvent(new plotDom.window.MouseEvent("click", { bubbles: true }));
+  assert(
+    plotCalls.some((call) => call[0] === "clear-one" && call[1] === "region_pick"),
+    "chip remove clears that selection",
+  );
+  plotBinding.dispose();
+}
+
+// ---------------------------------------------------------------------------
+// Brush selection: numeric dimension -> range event; discrete -> tuples.
+// ---------------------------------------------------------------------------
+{
+  const brushDom = new JSDOM(`<!DOCTYPE html><html><body>
+    <script type="application/json" id="dash-selections">
+    {"brush_pick":{"from":"trend","on":"brush","dimensions":["revenue"],"mode":"replace","self":"keep"}}
+    </script>
+    <div data-kind="plot" data-component="trend" data-width="500" data-height="300"></div>
+  </body></html>`);
+  const brushDoc = brushDom.window.document;
+  const brushCalls = [];
+  const brushState = { params: {}, selections: { brush_pick: { kind: "none" } } };
+  const brushClient = {
+    renderPlotWithData() {
+      return {
+        svg: `<svg><g clip-path="url(#c)"><path d="M0 0L10 0L10 10L0 10Z" fill="#0067a5"/><path d="M0 0L10 0L10 10L0 10Z" fill="#0067a5"/><path d="M0 0L10 0L10 10L0 10Z" fill="#0067a5"/></g></svg>`,
+        data: { columns: ["week", "revenue"], rows: [["W1", 10], ["W2", 20], ["W3", 30]] },
+      };
+    },
+    renderTable() {},
+    renderMetric() {},
+    setSelection(name, columns, rows) {
+      brushCalls.push(["selection", name, columns, rows]);
+    },
+    setSelectionRange(name, dimension, min, max) {
+      brushCalls.push(["range", name, dimension, min, max]);
+      brushState.selections[name] = { kind: "range", dimension, min, max };
+    },
+    clearSelection() {},
+    clearSelections() {},
+    getState() {
+      return brushState;
+    },
+  };
+  const brushBinding = bindDashboardDom(brushClient, brushDoc);
+  brushBinding.rerender();
+  const container = brushDoc.querySelector('[data-kind="plot"]');
+  const marks = Array.from(container.querySelectorAll("[data-dash-mark]"));
+  const boxes = [
+    { left: 0, top: 0, right: 10, bottom: 10 },
+    { left: 20, top: 0, right: 30, bottom: 10 },
+    { left: 60, top: 0, right: 70, bottom: 10 },
+  ];
+  marks.forEach((mark, index) => {
+    mark.getBoundingClientRect = () => boxes[index];
+  });
+  container.dispatchEvent(
+    new brushDom.window.MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 5, clientY: 5 }),
+  );
+  brushDoc.dispatchEvent(
+    new brushDom.window.MouseEvent("mousemove", { bubbles: true, clientX: 40, clientY: 15 }),
+  );
+  brushDoc.dispatchEvent(
+    new brushDom.window.MouseEvent("mouseup", { bubbles: true, clientX: 40, clientY: 15 }),
+  );
+  const rangeCall = brushCalls.find((call) => call[0] === "range");
+  assert(rangeCall, "brush emits range selection");
+  assert(rangeCall[1] === "brush_pick" && rangeCall[2] === "revenue", "brush range dimension");
+  assert(rangeCall[3] === 10 && rangeCall[4] === 20, "brush range min/max from intersected marks");
+  brushBinding.dispose();
+}
+
+// ---------------------------------------------------------------------------
+// Discrete brush -> tuple selection, plus hover highlight across plots.
+// ---------------------------------------------------------------------------
+{
+  const hoverDom = new JSDOM(`<!DOCTYPE html><html><body>
+    <script type="application/json" id="dash-selections">
+    {"brush_pick":{"from":"trend","on":"brush","dimensions":["week"],"mode":"multi","self":"keep"},
+     "hover_pick":{"from":"trend","on":"hover","dimensions":["region"],"mode":"replace","self":"keep"}}
+    </script>
+    <div data-kind="plot" data-component="trend"></div>
+    <div data-kind="plot" data-component="detail"></div>
+  </body></html>`);
+  const hoverDoc = hoverDom.window.document;
+  const hoverCalls = [];
+  const hoverClient = {
+    renderPlotWithData(id) {
+      if (id === "trend") {
+        return {
+          svg: `<svg><g clip-path="url(#c)"><path d="M0 0" fill="#0067a5"/><path d="M1 0" fill="#0067a5"/><path d="M2 0" fill="#0067a5"/></g></svg>`,
+          data: { columns: ["week", "region"], rows: [["W1", "North"], ["W2", "South"], ["W3", "South"]] },
+        };
+      }
+      return {
+        svg: `<svg><g clip-path="url(#c)"><path d="M0 0" fill="#0067a5"/><path d="M1 0" fill="#0067a5"/></g></svg>`,
+        data: { columns: ["week", "region"], rows: [["W1", "North"], ["W2", "South"]] },
+      };
+    },
+    renderTable() {},
+    renderMetric() {},
+    setSelection(name, columns, rows) {
+      hoverCalls.push(["selection", name, columns, rows]);
+    },
+    setSelectionRange(name, dimension, min, max) {
+      hoverCalls.push(["range", name, dimension, min, max]);
+    },
+    clearSelection() {},
+    clearSelections() {},
+  };
+  const hoverBinding = bindDashboardDom(hoverClient, hoverDoc);
+  hoverBinding.rerender();
+  const trend = hoverDoc.querySelector('[data-component="trend"]');
+  const detail = hoverDoc.querySelector('[data-component="detail"]');
+  const trendMarks = Array.from(trend.querySelectorAll("[data-dash-mark]"));
+  // Hover South on trend -> detail's South mark matches, North is dimmed.
+  trendMarks[1].dispatchEvent(new hoverDom.window.MouseEvent("mouseover", { bubbles: true }));
+  const detailMarks = Array.from(detail.querySelectorAll("[data-dash-mark]"));
+  assert(detailMarks[1].classList.contains("dash-hover-match"), "hover highlights matching mark");
+  assert(detailMarks[0].classList.contains("dash-hover-dim"), "hover dims non-matching mark");
+  trendMarks[1].dispatchEvent(new hoverDom.window.MouseEvent("mouseout", { bubbles: true }));
+  assert(!detail.querySelector(".dash-hover-match"), "hover clears on mouseout");
+
+  // Brush selecting W1 and W3 (discrete dimension) sends tuple rows.
+  const boxes = [
+    { left: 0, top: 0, right: 10, bottom: 10 },
+    { left: 100, top: 0, right: 110, bottom: 10 },
+    { left: 50, top: 0, right: 60, bottom: 10 },
+  ];
+  const freshTrendMarks = Array.from(trend.querySelectorAll("[data-dash-mark]"));
+  freshTrendMarks.forEach((mark, index) => {
+    mark.getBoundingClientRect = () => boxes[index];
+  });
+  trend.dispatchEvent(
+    new hoverDom.window.MouseEvent("mousedown", { bubbles: true, button: 0, clientX: -5, clientY: -5 }),
+  );
+  hoverDoc.dispatchEvent(
+    new hoverDom.window.MouseEvent("mousemove", { bubbles: true, clientX: 65, clientY: 15 }),
+  );
+  hoverDoc.dispatchEvent(
+    new hoverDom.window.MouseEvent("mouseup", { bubbles: true, clientX: 65, clientY: 15 }),
+  );
+  const discrete = hoverCalls.find((call) => call[0] === "selection");
+  assert(discrete, "discrete brush emits tuple selection");
+  assert(discrete[1] === "brush_pick", "discrete brush selection name");
+  assert(JSON.stringify(discrete[2]) === '["week"]', "discrete brush columns");
+  assert(JSON.stringify(discrete[3]) === '[["W1"],["W3"]]', "discrete brush rows");
+  hoverBinding.dispose();
+}
+
 console.log("dash-wasm DOM binding test passed");

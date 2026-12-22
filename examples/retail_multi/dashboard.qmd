@@ -28,8 +28,8 @@ selections: selections.yml
 ```{ggsql}
 #| id: trend
 #| title: "Weekly revenue"
-SELECT week, region, SUM(revenue) AS revenue FROM {{models.sales}}
-GROUP BY week, region
+SELECT replace(week, '-', '/') AS week, region, SUM(revenue) AS revenue FROM {{models.sales}}
+GROUP BY replace(week, '-', '/'), region
 VISUALISE week AS x, revenue AS y, region AS fill
 DRAW bar
 ```
@@ -51,6 +51,6 @@ FORMAT revenue LABEL * => '{:num %.0f}'
 ::: {.card title="Notes"}
 This dashboard uses the multi-file layout: the QMD body only holds layout and
 component queries, while connections, semantic definitions and SQL models live
-in shared project files under `examples/shared/`. Click a region cell in the
-table to select it; the source plot keeps its unfiltered context.
+in shared project files under `examples/shared/`. Click a plot mark or a region cell
+in the table to select it, or drag across the plot to brush a week range. Selections highlight the source plot while filtered views update.
 :::

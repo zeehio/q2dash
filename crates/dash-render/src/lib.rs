@@ -1,13 +1,21 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use arrow::array::{
+    Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
+    Int64Array, LargeStringArray, StringArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
+};
 use dash_exec::{ChangeKind, ExecError, Executor};
 use dash_ir::{
     CardNode, Component, Dashboard, GgsqlBlock, GroupNode, LayoutNode, Metric, SectionNode,
+    SelectionGesture,
 };
 use dash_runtime::{Runtime, RuntimeError};
 use ggsql::array_util::value_to_string;
-use ggsql::reader::Reader;
+use ggsql::reader::{Reader, ResolvedSpec};
 use ggsql::writer::{HtmlWriter, SvgWriter, Writer};
+use serde::Serialize;
+use serde_json::Value;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -36,6 +44,249 @@ pub struct RenderOptions {
     /// embedded extracts are queried/rendered in the browser instead of
     /// posting events to a server.
     pub client_assets: Option<String>,
+}
+
+/// Data rows behind a single-layer plot, in mark draw order.
+#[derive(Debug, Clone, Serialize)]
+struct PlotData {
+    columns: Vec<String>,
+    rows: Vec<Vec<Value>>,
+}
+
+/// Rendering state shared by all nodes: references plus the plot data
+/// collected while rendering plots (embedded for client-side interactions).
+struct RenderCtx<'a, R: Reader> {
+    dashboard: &'a Dashboard,
+    runtime: &'a Runtime,
+    executor: &'a Executor<R>,
+    options: &'a RenderOptions,
+    plot_data: RefCell<BTreeMap<String, PlotData>>,
+}
+
+impl<'a, R: Reader> RenderCtx<'a, R> {
+    fn new(
+        dashboard: &'a Dashboard,
+        runtime: &'a Runtime,
+        executor: &'a Executor<R>,
+        options: &'a RenderOptions,
+    ) -> Self {
+        Self {
+            dashboard,
+            runtime,
+            executor,
+            options,
+            plot_data: RefCell::new(BTreeMap::new()),
+        }
+    }
+}
+
+fn arrow_json_value(array: &ArrayRef, row: usize) -> Value {
+    if array.is_null(row) {
+        return Value::Null;
+    }
+    macro_rules! downcast_int {
+        ($ty:ty) => {
+            if let Some(values) = array.as_any().downcast_ref::<$ty>() {
+                return serde_json::json!(values.value(row));
+            }
+        };
+    }
+    downcast_int!(Int8Array);
+    downcast_int!(Int16Array);
+    downcast_int!(Int32Array);
+    downcast_int!(Int64Array);
+    downcast_int!(UInt8Array);
+    downcast_int!(UInt16Array);
+    downcast_int!(UInt32Array);
+    downcast_int!(UInt64Array);
+    if let Some(values) = array.as_any().downcast_ref::<BooleanArray>() {
+        return Value::Bool(values.value(row));
+    }
+    for float in [false, true] {
+        if !float {
+            if let Some(values) = array.as_any().downcast_ref::<Float32Array>() {
+                let value = values.value(row) as f64;
+                return if value.is_finite() {
+                    serde_json::json!(value)
+                } else {
+                    Value::Null
+                };
+            }
+        } else if let Some(values) = array.as_any().downcast_ref::<Float64Array>() {
+            let value = values.value(row);
+            return if value.is_finite() {
+                serde_json::json!(value)
+            } else {
+                Value::Null
+            };
+        }
+    }
+    if let Some(values) = array.as_any().downcast_ref::<StringArray>() {
+        return Value::String(values.value(row).to_string());
+    }
+    if let Some(values) = array.as_any().downcast_ref::<LargeStringArray>() {
+        return Value::String(values.value(row).to_string());
+    }
+    Value::String(value_to_string(array, row))
+}
+
+/// Extract the prepared layer data (mark order + aesthetic mappings) of a
+/// single-layer, non-faceted plot. Returns `None` when the marks cannot be
+/// mapped one-to-one to rows (multi-layer or faceted plots).
+fn plot_data_from_spec(spec: &ResolvedSpec) -> Option<PlotData> {
+    let plot = spec.as_plot()?;
+    if plot.layer_count() != 1 || plot.plot().facet.is_some() {
+        return None;
+    }
+    let frame = plot.layer_data(0)?;
+    let mut original_names: BTreeMap<String, String> = BTreeMap::new();
+    for layer in &plot.plot().layers {
+        for mapping in layer.mappings.aesthetics.values() {
+            if let ggsql::AestheticValue::Column {
+                name,
+                original_name,
+                ..
+            } = mapping
+            {
+                original_names
+                    .entry(name.clone())
+                    .or_insert_with(|| original_name.clone().unwrap_or_else(|| name.clone()));
+            }
+        }
+    }
+    let frame_columns = frame.get_column_names();
+    let columns: Vec<String> = frame_columns
+        .iter()
+        .map(|column| {
+            original_names
+                .get(column)
+                .cloned()
+                .unwrap_or_else(|| column.clone())
+        })
+        .collect();
+    let mut rows = Vec::with_capacity(frame.height());
+    for row_index in 0..frame.height() {
+        let mut row = Vec::with_capacity(frame_columns.len());
+        for array in frame.get_columns() {
+            row.push(arrow_json_value(array, row_index));
+        }
+        rows.push(row);
+    }
+    Some(PlotData { columns, rows })
+}
+
+fn display_value(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn mark_aria_label(data: &PlotData, row_index: usize, label_columns: &[String]) -> String {
+    let mut parts = Vec::new();
+    let columns: Vec<usize> = if label_columns.is_empty() {
+        (0..data.columns.len()).take(3).collect()
+    } else {
+        label_columns
+            .iter()
+            .filter_map(|wanted| data.columns.iter().position(|column| column == wanted))
+            .collect()
+    };
+    for column_index in columns {
+        if let Some(value) = data
+            .rows
+            .get(row_index)
+            .and_then(|row| row.get(column_index))
+        {
+            parts.push(format!(
+                "{}: {}",
+                data.columns[column_index],
+                display_value(value)
+            ));
+        }
+    }
+    if parts.is_empty() {
+        format!("mark {}", row_index + 1)
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn is_grid_shape(tag: &str) -> bool {
+    tag.contains("stroke=\"#ffffff\"") && (tag.contains("fill=\"none\"") || !tag.contains("fill="))
+}
+
+/// Annotate ggsql SVG mark elements with `data-dash-mark` indices so the
+/// browser can map clicks/brushes back to plot rows. Only group children
+/// outside the gridline groups are considered, and annotation is skipped
+/// when the number of marks does not equal the number of rows.
+fn annotate_svg_marks(svg: &str, data: &PlotData, label_columns: &[String]) -> (String, bool) {
+    let mut marks: Vec<(usize, usize)> = Vec::new();
+    let mut pos = 0;
+    while let Some(rel) = svg[pos..].find("<g ") {
+        let start = pos + rel;
+        let Some(open_end_rel) = svg[start..].find('>') else {
+            break;
+        };
+        let open_end = start + open_end_rel + 1;
+        if !svg[start..open_end].contains("clip-path=") {
+            pos = open_end;
+            continue;
+        }
+        let Some(close_rel) = svg[open_end..].find("</g>") else {
+            break;
+        };
+        let close = open_end + close_rel;
+        let body = &svg[open_end..close];
+        let mut shapes: Vec<(usize, usize, &str)> = Vec::new();
+        let mut body_pos = 0;
+        while let Some(shape_rel) = body[body_pos..].find('<') {
+            let shape_start = body_pos + shape_rel;
+            let rest = &body[shape_start..];
+            let tag_name = rest[1..]
+                .split(|ch: char| ch.is_whitespace() || ch == '>' || ch == '/')
+                .next()
+                .unwrap_or("");
+            if matches!(
+                tag_name,
+                "path" | "rect" | "circle" | "polygon" | "ellipse" | "line"
+            ) {
+                if let Some(end_rel) = rest.find('>') {
+                    let shape_end = shape_start + end_rel + 1;
+                    shapes.push((
+                        open_end + shape_start,
+                        open_end + shape_end,
+                        &body[shape_start..shape_end],
+                    ));
+                    body_pos = shape_end;
+                    continue;
+                }
+            }
+            body_pos = shape_start + 1;
+        }
+        if !shapes.is_empty() && !shapes.iter().all(|(_, _, tag)| is_grid_shape(tag)) {
+            marks.extend(shapes.into_iter().map(|(start, end, _)| (start, end)));
+        }
+        pos = close + 4;
+    }
+    if marks.is_empty() || marks.len() != data.rows.len() {
+        return (svg.to_string(), false);
+    }
+    let mut out = svg.to_string();
+    for (index, (start, end)) in marks.iter().enumerate().rev() {
+        let tag = &svg[*start..*end];
+        if !tag.ends_with("/>") {
+            continue;
+        }
+        let label = mark_aria_label(data, index, label_columns);
+        let attrs = format!(
+            " data-dash-mark=\"{index}\" role=\"button\" tabindex=\"0\" aria-label=\"{}\"",
+            escape_attr(&label)
+        );
+        out.insert_str(end - 2, &attrs);
+    }
+    (out, true)
 }
 
 /// Render the whole dashboard to a standalone HTML document. Evaluates the
@@ -68,6 +319,7 @@ pub fn render_dashboard_with_executor<R: Reader>(
     executor: &Executor<R>,
     options: &RenderOptions,
 ) -> Result<String, RenderError> {
+    let ctx = RenderCtx::new(dashboard, runtime, executor, options);
     let title = dashboard
         .frontmatter
         .title
@@ -90,7 +342,7 @@ pub fn render_dashboard_with_executor<R: Reader>(
     } else {
         let inner = sidebars
             .iter()
-            .map(|node| render_node(dashboard, runtime, executor, node, false, options))
+            .map(|node| render_node(&ctx, node, false))
             .collect::<Result<Vec<_>, _>>()?
             .join("\n");
         format!("<aside class=\"sidebar\">{inner}</aside>")
@@ -98,11 +350,11 @@ pub fn render_dashboard_with_executor<R: Reader>(
 
     let content_html = content
         .iter()
-        .map(|node| render_node(dashboard, runtime, executor, node, false, options))
+        .map(|node| render_node(&ctx, node, false))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
 
-    let extras = render_embeds(dashboard, executor, options)?;
+    let extras = render_embeds(&ctx)?;
 
     Ok(format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
@@ -121,6 +373,16 @@ pub fn render_dashboard_with_executor<R: Reader>(
     ))
 }
 
+fn plot_data_script(plot_data: &BTreeMap<String, PlotData>) -> Result<String, RenderError> {
+    if plot_data.is_empty() {
+        return Ok(String::new());
+    }
+    let json = serde_json::to_string(plot_data)?.replace('<', "\\u003c");
+    Ok(format!(
+        "<script type=\"application/json\" id=\"dash-plot-data\">{json}</script>\n"
+    ))
+}
+
 /// Render only the main content area of the dashboard (no header, sidebar,
 /// form controls, scripts or embedded JSON). Used by the Shiny target, where
 /// Shiny owns the session, inputs and reloading of the content output.
@@ -130,14 +392,18 @@ pub fn render_dashboard_fragment<R: Reader>(
     executor: &Executor<R>,
     options: &RenderOptions,
 ) -> Result<String, RenderError> {
+    let ctx = RenderCtx::new(dashboard, runtime, executor, options);
     let content = dashboard
         .layout
         .iter()
         .filter(|node| !is_sidebar(node))
-        .map(|node| render_node(dashboard, runtime, executor, node, false, options))
+        .map(|node| render_node(&ctx, node, false))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
-    Ok(format!("<div class=\"content\">{content}</div>"))
+    let plot_data = plot_data_script(&ctx.plot_data.borrow())?;
+    Ok(format!(
+        "<div class=\"content\">{content}</div>\n{plot_data}"
+    ))
 }
 
 /// Stylesheet used by the renderer (also embedded in generated Shiny apps).
@@ -145,11 +411,10 @@ pub fn dashboard_css() -> &'static str {
     CSS
 }
 
-fn render_embeds<R: Reader>(
-    dashboard: &Dashboard,
-    executor: &Executor<R>,
-    options: &RenderOptions,
-) -> Result<String, RenderError> {
+fn render_embeds<R: Reader>(ctx: &RenderCtx<'_, R>) -> Result<String, RenderError> {
+    let dashboard = ctx.dashboard;
+    let executor = ctx.executor;
+    let options = ctx.options;
     let mut out = String::new();
     if !executor.extracts().is_empty() {
         let json = serde_json::to_string(executor.extracts())?.replace('<', "\\u003c");
@@ -166,9 +431,14 @@ fn render_embeds<R: Reader>(
     out.push_str(&format!(
         "<script type=\"application/json\" id=\"dash-selections\">{selections}</script>\n"
     ));
+    let state = serde_json::to_string(&ctx.runtime.state_json())?.replace('<', "\\u003c");
+    out.push_str(&format!(
+        "<script type=\"application/json\" id=\"dash-state\">{state}</script>\n"
+    ));
+    out.push_str(&plot_data_script(&ctx.plot_data.borrow())?);
     let client_mode = options.client_assets.is_some();
     if options.interactive || client_mode {
-        out.push_str("<div class=\"dash-toolbar\"><button type=\"button\" data-clear-selections>Clear selections</button></div>\n");
+        out.push_str("<div class=\"dash-toolbar\"><span class=\"dash-chips\" data-selection-chips></span><button type=\"button\" data-clear-selections>Clear selections</button></div>\n");
     }
     if let Some(base) = &options.client_assets {
         out.push_str(&render_client_script(base, options.interactive));
@@ -219,8 +489,20 @@ body { margin: 0; padding: 24px; font-family: system-ui, -apple-system, "Segoe U
 .text-card p { margin: 0; white-space: pre-wrap; }
 .error { color: #b42318; background: #fef3f2; border: 1px solid #fecdca; border-radius: 6px; padding: 10px; }
 table { border-collapse: collapse; }
-.dash-toolbar { margin-top: 12px; }
+.dash-toolbar { margin-top: 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .dash-toolbar button { padding: 6px 10px; border-radius: 6px; border: 1px solid #cfd6dc; background: #fff; cursor: pointer; }
+.dash-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.dash-chip { display: inline-flex; align-items: center; gap: 4px; background: #e8f0f7; border: 1px solid #b9d3e6; border-radius: 999px; padding: 2px 8px; font-size: 0.85rem; }
+.dash-chip button { border: 0; background: transparent; cursor: pointer; font-size: 1rem; line-height: 1; padding: 0 2px; }
+[data-kind="plot"] { position: relative; }
+[data-dash-mark] { cursor: pointer; }
+[data-dash-mark]:focus { outline: none; }
+[data-dash-mark]:focus-visible { stroke: #111111; stroke-width: 3; }
+[data-dash-mark].dash-selected { filter: drop-shadow(0 0 3px rgba(0, 103, 165, 0.9)); }
+[data-dash-mark].dash-dimmed { opacity: 0.22; }
+[data-dash-mark].dash-hover-match { filter: drop-shadow(0 0 4px rgba(0, 103, 165, 0.95)); }
+[data-dash-mark].dash-hover-dim { opacity: 0.35; }
+.dash-brush-rect { position: fixed; border: 1px dashed #0067a5; background: rgba(0, 103, 165, 0.12); pointer-events: none; z-index: 9999; }
 .plan-debug { margin-top: 20px; background: #fff; border: 1px solid #dde2e7; border-radius: 10px; padding: 12px 16px; }
 .plan-debug pre { margin: 8px 0 0; white-space: pre-wrap; font-size: 0.85rem; }
 @media (max-width: 900px) { .layout { flex-direction: column; } .sidebar { flex: 1 1 auto; width: 100%; } .row { flex-direction: column; } }
@@ -228,11 +510,20 @@ table { border-collapse: collapse; }
 
 const INTERACTIVE_JS: &str = r#"
 (function () {
-  const selections = JSON.parse(document.getElementById('dash-selections').textContent || '{}');
+  function readJson(id, fallback) {
+    const element = document.getElementById(id);
+    if (!element) return fallback || {};
+    try { return JSON.parse(element.textContent || "{}"); } catch (_) { return fallback || {}; }
+  }
+  const selections = readJson("dash-selections", {});
+  const plotData = readJson("dash-plot-data", {});
+  const state = readJson("dash-state", { params: {}, selections: {} });
+  let suppressClickUntil = 0;
+
   async function post(payload) {
-    const response = await fetch('/api/state', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+    const response = await fetch("/api/state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
     if (!response.ok) {
@@ -241,22 +532,173 @@ const INTERACTIVE_JS: &str = r#"
     }
     window.location.reload();
   }
+
+  function valueText(value) { return value == null ? "" : String(value); }
+  function toNumber(value) {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) return Number(value);
+    return null;
+  }
+  function compareValues(a, b) {
+    const na = toNumber(a), nb = toNumber(b);
+    if (na !== null && nb !== null) return na - nb;
+    const sa = valueText(a), sb = valueText(b);
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  }
+  function rowMatchesState(value, row, columns) {
+    if (!value || value.kind === "none") return false;
+    if (value.kind === "tuples") {
+      const indices = (value.columns || []).map((column) => columns.indexOf(column));
+      if (indices.some((index) => index < 0)) return false;
+      return (value.rows || []).some((selected) =>
+        selected.every((item, index) => valueText(item) === valueText(row[indices[index]]))
+      );
+    }
+    if (value.kind === "range") {
+      const index = columns.indexOf(value.dimension);
+      if (index < 0) return false;
+      const item = row[index];
+      if (value.min != null && compareValues(item, value.min) < 0) return false;
+      if (value.max != null && compareValues(item, value.max) > 0) return false;
+      return true;
+    }
+    return false;
+  }
+  function stateLabel(name, value) {
+    if (!value || value.kind === "none") return "";
+    if (value.kind === "tuples") {
+      return name + ": " + (value.rows || []).map((row) => row.map(valueText).join(" / ")).join(", ");
+    }
+    if (value.kind === "range") {
+      const min = value.min == null ? "\u2026" : valueText(value.min);
+      const max = value.max == null ? "\u2026" : valueText(value.max);
+      return name + ": " + min + " \u2013 " + max;
+    }
+    return name;
+  }
+  function renderChips() {
+    const host = document.querySelector("[data-selection-chips]");
+    if (!host) return;
+    host.textContent = "";
+    for (const [name, value] of Object.entries(state.selections || {})) {
+      if (!value || value.kind === "none") continue;
+      const chip = document.createElement("span");
+      chip.className = "dash-chip";
+      chip.dataset.selectionChip = name;
+      chip.appendChild(document.createTextNode(stateLabel(name, value)));
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.dataset.clearSelection = name;
+      remove.setAttribute("aria-label", "Remove " + name + " selection");
+      remove.textContent = "\u00d7";
+      chip.appendChild(remove);
+      host.appendChild(chip);
+    }
+  }
+  function selectionPayload(def, data, rowIndices) {
+    const dims = Array.isArray(def.dimensions) ? def.dimensions : [];
+    const columnIndices = dims.map((dimension) => data.columns.indexOf(dimension));
+    if (columnIndices.length === 0 || columnIndices.some((index) => index < 0)) return null;
+    const rows = [];
+    const seen = new Set();
+    for (const rowIndex of rowIndices) {
+      const row = data.rows[rowIndex];
+      if (!row) continue;
+      const values = columnIndices.map((index) => row[index]);
+      const key = JSON.stringify(values.map(valueText));
+      if (!seen.has(key)) { seen.add(key); rows.push(values); }
+    }
+    if (rows.length === 0) return null;
+    if (dims.length === 1) {
+      const numbers = rows.map((row) => toNumber(row[0]));
+      if (numbers.every((item) => item !== null)) {
+        return { kind: "range", name: def.name, dimension: dims[0], min: Math.min(...numbers), max: Math.max(...numbers) };
+      }
+    }
+    return { kind: "tuples", name: def.name, columns: dims, rows: rows };
+  }
+  function postSelection(payload) {
+    if (payload.kind === "range") {
+      return post({ type: "set_selection_range", name: payload.name, dimension: payload.dimension, min: payload.min, max: payload.max });
+    }
+    return post({ type: "set_selection", name: payload.name, columns: payload.columns, rows: payload.rows });
+  }
+  function applyHighlight() {
+    const defs = Object.entries(selections).filter(([, def]) => def.self === "highlight" && def.on !== "hover");
+    for (const container of document.querySelectorAll('[data-kind="plot"]')) {
+      const componentId = container.dataset.component;
+      const data = plotData[componentId];
+      if (!data) continue;
+      const marks = Array.from(container.querySelectorAll("[data-dash-mark]"));
+      for (const mark of marks) mark.classList.remove("dash-selected", "dash-dimmed");
+      const active = defs
+        .filter(([, def]) => def.from === componentId)
+        .map(([name]) => state.selections && state.selections[name])
+        .filter((value) => value && value.kind !== "none");
+      if (active.length === 0) continue;
+      for (const mark of marks) {
+        const row = data.rows[Number(mark.dataset.dashMark)];
+        const matched = row && active.some((value) => rowMatchesState(value, row, data.columns));
+        mark.classList.add(matched ? "dash-selected" : "dash-dimmed");
+      }
+    }
+  }
+  function clearHover() {
+    for (const element of document.querySelectorAll(".dash-hover-match, .dash-hover-dim")) {
+      element.classList.remove("dash-hover-match", "dash-hover-dim");
+    }
+  }
+  function applyHover(mark) {
+    clearHover();
+    const container = mark.closest('[data-kind="plot"]');
+    if (!container) return;
+    const componentId = container.dataset.component;
+    const hoverDef = Object.entries(selections).find(([, def]) => def.from === componentId && def.on === "hover");
+    if (!hoverDef) return;
+    const def = hoverDef[1];
+    const data = plotData[componentId];
+    const row = data && data.rows[Number(mark.dataset.dashMark)];
+    if (!data || !row) return;
+    const dims = def.dimensions || [];
+    const indices = dims.map((dimension) => data.columns.indexOf(dimension));
+    if (indices.some((index) => index < 0)) return;
+    const target = indices.map((index) => valueText(row[index]));
+    for (const other of document.querySelectorAll('[data-kind="plot"]')) {
+      const otherData = plotData[other.dataset.component];
+      if (!otherData) continue;
+      const otherIndices = dims.map((dimension) => otherData.columns.indexOf(dimension));
+      if (otherIndices.some((index) => index < 0)) continue;
+      for (const otherMark of other.querySelectorAll("[data-dash-mark]")) {
+        const otherRow = otherData.rows[Number(otherMark.dataset.dashMark)];
+        const matched = otherRow && otherIndices.every((index, k) => valueText(otherRow[index]) === target[k]);
+        otherMark.classList.add(matched ? "dash-hover-match" : "dash-hover-dim");
+      }
+    }
+  }
+  function activateMark(mark) {
+    const container = mark.closest('[data-kind="plot"]');
+    if (!container) return;
+    const componentId = container.dataset.component;
+    const data = plotData[componentId];
+    const rowIndex = Number(mark.dataset.dashMark);
+    if (!data || !data.rows[rowIndex]) return;
+    for (const [name, def] of Object.entries(selections)) {
+      if (def.from !== componentId) continue;
+      if (def.on !== "click" && def.on !== "brush") continue;
+      const payload = selectionPayload(Object.assign({}, def, { name: name }), data, [rowIndex]);
+      if (payload) { postSelection(payload); return; }
+    }
+  }
   function paramValue(target) {
     if (target.matches('select[multiple]')) {
       return Array.from(target.selectedOptions).map((option) => option.value);
     }
-    if (target.matches('input[type="checkbox"]')) {
-      return target.checked;
-    }
-    if (target.matches('input[type="number"], input[type="range"]')) {
-      return Number(target.value);
-    }
+    if (target.matches('input[type="checkbox"]')) return target.checked;
+    if (target.matches('input[type="number"], input[type="range"]')) return Number(target.value);
     if (target.matches('input[type="date"][data-param-part]')) {
       const container = target.closest('.input-placeholder');
       if (container) {
-        return Array.from(container.querySelectorAll('input[type="date"][data-param]')).map(
-          (element) => element.value
-        );
+        return Array.from(container.querySelectorAll('input[type="date"][data-param]')).map((element) => element.value);
       }
     }
     return target.value;
@@ -271,13 +713,84 @@ const INTERACTIVE_JS: &str = r#"
       post({ type: 'set_param', name: target.dataset.param, value: paramValue(target) });
     }
   });
+  document.addEventListener('keydown', (event) => {
+    const target = event.target;
+    if (!target || !target.matches || !target.matches('[data-dash-mark]')) return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    activateMark(target);
+  });
+  document.addEventListener('mouseover', (event) => {
+    const target = event.target;
+    const mark = target && target.closest ? target.closest('[data-dash-mark]') : null;
+    if (mark) applyHover(mark);
+  });
+  document.addEventListener('mouseout', (event) => {
+    const target = event.target;
+    const mark = target && target.closest ? target.closest('[data-dash-mark]') : null;
+    if (mark) clearHover();
+  });
+  document.addEventListener('mousedown', (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    const target = event.target;
+    const container = target && target.closest ? target.closest('[data-kind="plot"]') : null;
+    if (!container) return;
+    const componentId = container.dataset.component;
+    const brushDefs = Object.entries(selections).filter(([, def]) => def.from === componentId && def.on === "brush");
+    const data = plotData[componentId];
+    if (brushDefs.length === 0 || !data) return;
+    const startX = event.clientX, startY = event.clientY;
+    const overlay = document.createElement("div");
+    overlay.className = "dash-brush-rect";
+    document.body.appendChild(overlay);
+    const update = (x, y) => {
+      overlay.style.left = Math.min(startX, x) + "px";
+      overlay.style.top = Math.min(startY, y) + "px";
+      overlay.style.width = Math.abs(x - startX) + "px";
+      overlay.style.height = Math.abs(y - startY) + "px";
+    };
+    update(startX, startY);
+    const move = (moveEvent) => update(moveEvent.clientX, moveEvent.clientY);
+    const up = (upEvent) => {
+      document.removeEventListener("mousemove", move);
+      document.removeEventListener("mouseup", up);
+      const left = Math.min(startX, upEvent.clientX), right = Math.max(startX, upEvent.clientX);
+      const top = Math.min(startY, upEvent.clientY), bottom = Math.max(startY, upEvent.clientY);
+      if (right - left < 4 && bottom - top < 4) { overlay.remove(); return; }
+      suppressClickUntil = Date.now() + 300;
+      const selected = [];
+      for (const mark of container.querySelectorAll("[data-dash-mark]")) {
+        const box = mark.getBoundingClientRect();
+        if (box.right >= left && box.left <= right && box.bottom >= top && box.top <= bottom) {
+          selected.push(Number(mark.dataset.dashMark));
+        }
+      }
+      overlay.remove();
+      if (selected.length === 0) return;
+      for (const [name, def] of brushDefs) {
+        const payload = selectionPayload(Object.assign({}, def, { name: name }), data, selected);
+        if (payload) { postSelection(payload); break; }
+      }
+    };
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", up);
+    event.preventDefault();
+  });
   document.addEventListener('click', (event) => {
     const target = event.target;
     if (!target || !target.closest) return;
+    if (Date.now() < suppressClickUntil) return;
     if (target.closest('[data-clear-selections]')) {
       post({ type: 'clear_selections' });
       return;
     }
+    const clearButton = target.closest('[data-clear-selection]');
+    if (clearButton) {
+      post({ type: 'clear_selection', name: clearButton.dataset.clearSelection });
+      return;
+    }
+    const mark = target.closest('[data-dash-mark]');
+    if (mark) { activateMark(mark); return; }
     const cell = target.closest('td');
     const table = cell && cell.closest('table');
     if (!cell || !table) return;
@@ -286,12 +799,15 @@ const INTERACTIVE_JS: &str = r#"
     if (!column) return;
     const value = cell.textContent.trim();
     for (const [name, selection] of Object.entries(selections)) {
+      if (selection.on === "brush" || selection.on === "hover") continue;
       if (Array.isArray(selection.dimensions) && selection.dimensions.includes(column)) {
         post({ type: 'set_selection', name, columns: [column], rows: [[value]] });
         return;
       }
     }
   });
+  renderChips();
+  applyHighlight();
 })();
 "#;
 
@@ -387,36 +903,26 @@ fn component_key_for_block(dashboard: &Dashboard, target: &GgsqlBlock) -> Option
 }
 
 fn render_node<R: Reader>(
-    dashboard: &Dashboard,
-    runtime: &Runtime,
-    executor: &Executor<R>,
+    ctx: &RenderCtx<'_, R>,
     node: &LayoutNode,
     in_card: bool,
-    options: &RenderOptions,
 ) -> Result<String, RenderError> {
     match node {
-        LayoutNode::Section(section) => {
-            render_section(dashboard, runtime, executor, section, options)
-        }
-        LayoutNode::Card(card) => render_card(dashboard, runtime, executor, card, options),
-        LayoutNode::Group(group) => render_group(dashboard, runtime, executor, group, options),
-        LayoutNode::Component(component) => {
-            render_component(dashboard, runtime, executor, component, in_card, options)
-        }
+        LayoutNode::Section(section) => render_section(ctx, section),
+        LayoutNode::Card(card) => render_card(ctx, card),
+        LayoutNode::Group(group) => render_group(ctx, group),
+        LayoutNode::Component(component) => render_component(ctx, component, in_card),
     }
 }
 
 fn render_section<R: Reader>(
-    dashboard: &Dashboard,
-    runtime: &Runtime,
-    executor: &Executor<R>,
+    ctx: &RenderCtx<'_, R>,
     section: &SectionNode,
-    options: &RenderOptions,
 ) -> Result<String, RenderError> {
     let children = section
         .children
         .iter()
-        .map(|child| render_node(dashboard, runtime, executor, child, false, options))
+        .map(|child| render_node(ctx, child, false))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
 
@@ -459,16 +965,13 @@ fn render_section<R: Reader>(
 }
 
 fn render_group<R: Reader>(
-    dashboard: &Dashboard,
-    runtime: &Runtime,
-    executor: &Executor<R>,
+    ctx: &RenderCtx<'_, R>,
     group: &GroupNode,
-    options: &RenderOptions,
 ) -> Result<String, RenderError> {
     let children = group
         .children
         .iter()
-        .map(|child| render_node(dashboard, runtime, executor, child, false, options))
+        .map(|child| render_node(ctx, child, false))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
     let classes = group.classes.join(" ");
@@ -478,17 +981,11 @@ fn render_group<R: Reader>(
     ))
 }
 
-fn render_card<R: Reader>(
-    dashboard: &Dashboard,
-    runtime: &Runtime,
-    executor: &Executor<R>,
-    card: &CardNode,
-    options: &RenderOptions,
-) -> Result<String, RenderError> {
+fn render_card<R: Reader>(ctx: &RenderCtx<'_, R>, card: &CardNode) -> Result<String, RenderError> {
     let children = card
         .children
         .iter()
-        .map(|child| render_node(dashboard, runtime, executor, child, true, options))
+        .map(|child| render_node(ctx, child, true))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
     let title = card
@@ -500,18 +997,16 @@ fn render_card<R: Reader>(
 }
 
 fn render_component<R: Reader>(
-    dashboard: &Dashboard,
-    runtime: &Runtime,
-    executor: &Executor<R>,
+    ctx: &RenderCtx<'_, R>,
     component: &Component,
     in_card: bool,
-    options: &RenderOptions,
 ) -> Result<String, RenderError> {
+    let dashboard = ctx.dashboard;
     match component {
-        Component::Plot(block) => render_ggsql_plot(dashboard, runtime, executor, block, in_card),
-        Component::Table(block) => render_ggsql_table(dashboard, runtime, executor, block, in_card),
+        Component::Plot(block) => render_ggsql_plot(ctx, block, in_card),
+        Component::Table(block) => render_ggsql_table(ctx, block, in_card),
         Component::Metric(card) => {
-            let value = metric_value(dashboard, runtime, executor, &card.metric)?;
+            let value = metric_value(dashboard, ctx.runtime, ctx.executor, &card.metric)?;
             let title = card
                 .title
                 .clone()
@@ -542,7 +1037,7 @@ fn render_component<R: Reader>(
                 Ok(format!("<div class=\"card kpi-card\">{inner}</div>"))
             }
         }
-        Component::Input(input) => render_input(dashboard, executor, input, options),
+        Component::Input(input) => render_input(dashboard, ctx.executor, input, ctx.options),
         Component::Text(text) => {
             let inner = format!("<p>{}</p>", escape_html(&text.text));
             if in_card {
@@ -567,25 +1062,47 @@ fn render_component<R: Reader>(
 }
 
 fn render_ggsql_plot<R: Reader>(
-    dashboard: &Dashboard,
-    runtime: &Runtime,
-    executor: &Executor<R>,
+    ctx: &RenderCtx<'_, R>,
     block: &GgsqlBlock,
     in_card: bool,
 ) -> Result<String, RenderError> {
+    let dashboard = ctx.dashboard;
     let id = block
         .id
         .clone()
         .or_else(|| component_key_for_block(dashboard, block))
         .unwrap_or_else(|| "plot".to_string());
-    let query = executor.component_query(runtime, &id)?;
-    let spec = executor.execute_resolved(&query)?;
+    let query = ctx.executor.component_query(ctx.runtime, &id)?;
+    let spec = ctx.executor.execute_resolved(&query)?;
+    let plot_data = plot_data_from_spec(&spec);
     let width = attr_dimension(&block.attrs, "width", 900);
     let height = attr_dimension(&block.attrs, "height", 420);
     let svg = SvgWriter::new(width, height, 96.0)
         .id_prefix(format!("{id}-"))
         .render(&spec)
         .map_err(|err| RenderError::Ggsql(err.to_string()))?;
+    let svg = if let Some(data) = &plot_data {
+        let label_columns: Vec<String> = dashboard
+            .frontmatter
+            .selections
+            .values()
+            .filter(|selection| {
+                selection.from == id
+                    && matches!(
+                        selection.on,
+                        SelectionGesture::Click | SelectionGesture::Brush
+                    )
+            })
+            .flat_map(|selection| selection.dimensions.clone())
+            .collect();
+        let (annotated, interactive) = annotate_svg_marks(&svg, data, &label_columns);
+        if interactive {
+            ctx.plot_data.borrow_mut().insert(id.clone(), data.clone());
+        }
+        annotated
+    } else {
+        svg
+    };
     let title = block
         .title
         .as_ref()
@@ -607,19 +1124,18 @@ fn render_ggsql_plot<R: Reader>(
 }
 
 fn render_ggsql_table<R: Reader>(
-    dashboard: &Dashboard,
-    runtime: &Runtime,
-    executor: &Executor<R>,
+    ctx: &RenderCtx<'_, R>,
     block: &GgsqlBlock,
     in_card: bool,
 ) -> Result<String, RenderError> {
+    let dashboard = ctx.dashboard;
     let id = block
         .id
         .clone()
         .or_else(|| component_key_for_block(dashboard, block))
         .unwrap_or_else(|| "table".to_string());
-    let query = executor.component_query(runtime, &id)?;
-    let spec = executor.execute_resolved(&query)?;
+    let query = ctx.executor.component_query(ctx.runtime, &id)?;
+    let spec = ctx.executor.execute_resolved(&query)?;
     let html = HtmlWriter::new()
         .render(&spec)
         .map_err(|err| RenderError::Ggsql(err.to_string()))?;
@@ -1400,5 +1916,176 @@ FORMAT revenue LABEL * => '{:num %.0f}'
         assert_eq!(format_metric("0.123", Some("percent")), "12.3%");
         assert_eq!(format_metric("abc", None), "abc");
         assert_eq!(format_metric("NULL", Some("usd")), "—");
+    }
+
+    #[test]
+    fn interactive_plots_annotate_marks_and_embed_state_and_plot_data() {
+        let qmd = r#"---
+title: Interactive
+dimensions:
+  week: { from: "week" }
+  region: { from: "region" }
+selections:
+  region_pick:
+    from: trend
+    on: click
+    dimensions: [region]
+    mode: toggle
+    self: highlight
+  week_brush:
+    from: trend
+    on: brush
+    dimensions: [week]
+models:
+  sales:
+    sql: "SELECT week, region, revenue FROM fct_orders"
+    filter_by: [region_pick, week_brush]
+---
+
+```{ggsql}
+#| id: trend
+SELECT week, region, SUM(revenue) AS revenue FROM {{models.sales}}
+GROUP BY week, region
+VISUALISE week AS x, revenue AS y, region AS fill
+DRAW bar
+```
+"#;
+        let dashboard = parse_dashboard(qmd).expect("qmd parses");
+        let report = validate(&dashboard);
+        assert!(report.is_valid(), "invalid: {:#?}", report.diagnostics);
+        let reader = SqliteReader::from_connection_string("sqlite://:memory:").unwrap();
+        reader
+            .execute_sql("CREATE TABLE fct_orders (week TEXT, region TEXT, revenue REAL)")
+            .unwrap();
+        reader
+            .execute_sql(
+                "INSERT INTO fct_orders VALUES
+                 ('W1','North',10),('W2','North',20),('W1','South',15),('W2','South',5)",
+            )
+            .unwrap();
+        let runtime = Runtime::new(dashboard.clone());
+        let html = render_dashboard_with_options(
+            &dashboard,
+            &runtime,
+            &reader,
+            &RenderOptions {
+                interactive: true,
+                ..Default::default()
+            },
+        )
+        .expect("render works");
+
+        assert_eq!(html.matches("data-dash-mark=").count(), 4, "html: {html}");
+        assert!(
+            html.contains("role=\"button\" tabindex=\"0\""),
+            "html: {html}"
+        );
+        assert!(
+            html.contains("aria-label=\"region: North, week: W1\""),
+            "selection dimensions become aria label: {html}"
+        );
+        assert!(html.contains("id=\"dash-state\""), "state embedded");
+        assert!(html.contains("id=\"dash-plot-data\""), "plot data embedded");
+        assert!(
+            html.contains("data-selection-chips"),
+            "chips container present"
+        );
+        assert!(
+            html.contains("set_selection_range"),
+            "interactive script supports range selections"
+        );
+
+        // Prepared plot rows follow mark draw order (sorted by x, then fill)
+        // rather than the original SQL insertion order.
+        let start = html.find("id=\"dash-plot-data\">").unwrap() + "id=\"dash-plot-data\">".len();
+        let end = html[start..].find("</script>").unwrap() + start;
+        let plot_data: Value = serde_json::from_str(&html[start..end]).unwrap();
+        let rows = plot_data["trend"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0][0], "North");
+        assert_eq!(rows[0][1], "W1");
+        assert_eq!(rows[1][0], "South");
+        assert_eq!(rows[1][1], "W1");
+        let columns = plot_data["trend"]["columns"].as_array().unwrap();
+        assert!(columns.iter().any(|column| column == "region"));
+        assert!(columns.iter().any(|column| column == "week"));
+
+        // Shiny fragments also carry annotated marks and plot data for the
+        // client-side selection bridge.
+        let fragment = render_dashboard_fragment(
+            &dashboard,
+            &runtime,
+            &Executor::new(&dashboard, &reader).unwrap(),
+            &RenderOptions::default(),
+        )
+        .unwrap();
+        assert!(fragment.contains("data-dash-mark="), "fragment: {fragment}");
+        assert!(
+            fragment.contains("id=\"dash-plot-data\""),
+            "fragment: {fragment}"
+        );
+    }
+
+    #[test]
+    fn selection_state_is_embedded_for_highlighting_and_chips() {
+        let dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let reader = memory_reader();
+        let mut runtime = Runtime::new(dashboard.clone());
+        let relation = dash_pred::Relation::new(
+            vec!["region".into()],
+            vec![vec![dash_pred::Literal::String("South".into())]],
+        )
+        .unwrap();
+        runtime
+            .set_selection("region_pick", dash_pred::SelectionValue::Tuples(relation))
+            .unwrap();
+        let html = render_dashboard_with_options(
+            &dashboard,
+            &runtime,
+            &reader,
+            &RenderOptions {
+                interactive: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let start = html.find("id=\"dash-state\">").unwrap() + "id=\"dash-state\">".len();
+        let end = html[start..].find("</script>").unwrap() + start;
+        let state: Value = serde_json::from_str(&html[start..end]).unwrap();
+        assert_eq!(state["selections"]["region_pick"]["kind"], "tuples");
+        assert_eq!(
+            state["selections"]["region_pick"]["rows"],
+            serde_json::json!([["South"]])
+        );
+        assert_eq!(state["params"]["region"], "North");
+    }
+
+    #[test]
+    fn plot_data_annotation_skips_non_matching_mark_counts() {
+        let data = PlotData {
+            columns: vec!["region".into(), "week".into()],
+            rows: vec![vec![
+                Value::String("North".into()),
+                Value::String("W1".into()),
+            ]],
+        };
+        // A grid-only group has no mark candidates.
+        let svg = r##"<svg><g clip-path="url(#c)"><path d="M0 0" fill="none" stroke="#ffffff"/></g></svg>"##;
+        let (annotated, ok) = annotate_svg_marks(svg, &data, &["region".to_string()]);
+        assert!(!ok);
+        assert_eq!(annotated, svg);
+
+        // Two marks for one row are ambiguous and stay unannotated.
+        let svg = r##"<svg><g clip-path="url(#c)"><path d="M0 0" fill="#0067a5"/><path d="M1 0" fill="#f38400"/></g></svg>"##;
+        let (annotated, ok) = annotate_svg_marks(svg, &data, &["region".to_string()]);
+        assert!(!ok);
+        assert_eq!(annotated, svg);
+
+        // Grid group is ignored; the single non-grid mark is annotated.
+        let svg = r##"<svg><g clip-path="url(#c)"><path d="M0 0" fill="none" stroke="#ffffff"/></g><g clip-path="url(#c)"><path d="M0 0" fill="#0067a5"/></g></svg>"##;
+        let (annotated, ok) = annotate_svg_marks(svg, &data, &["region".to_string()]);
+        assert!(ok, "only non-grid groups count as marks: {annotated}");
+        assert_eq!(annotated.matches("data-dash-mark=").count(), 1);
+        assert!(annotated.contains("aria-label=\"region: North\""));
     }
 }

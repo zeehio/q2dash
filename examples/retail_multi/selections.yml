@@ -3,4 +3,9 @@ region_pick:
   on: click
   dimensions: [region]
   mode: toggle
+  self: highlight
+week_brush:
+  from: trend
+  on: brush
+  dimensions: [week]
   self: keep

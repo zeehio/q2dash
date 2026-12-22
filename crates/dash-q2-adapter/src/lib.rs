@@ -766,7 +766,7 @@ params:
         );
         let sales = &dashboard.frontmatter.models["sales"];
         assert!(sales.sql.contains("FROM fct_orders"));
-        assert_eq!(sales.filter_by, vec!["region_pick"]);
+        assert_eq!(sales.filter_by, vec!["region_pick", "week_brush"]);
         let execution = sales.execution.as_ref().expect("sidecar execution");
         assert_eq!(execution.ttl.as_deref(), Some("15m"));
         assert_eq!(execution.extract.as_ref().unwrap().max_rows, Some(100));
@@ -777,6 +777,10 @@ params:
         assert_eq!(
             dashboard.frontmatter.selections["region_pick"].dimensions,
             vec!["region"]
+        );
+        assert_eq!(
+            dashboard.frontmatter.selections["week_brush"].on,
+            dash_ir::SelectionGesture::Brush
         );
         assert_eq!(dashboard.layout.len(), 4);
     }

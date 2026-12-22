@@ -1,6 +1,6 @@
 dimensions:
   week:
-    from: "week"
+    from: "replace(week, '-', '/')"
   region:
     from: "region"
   category:

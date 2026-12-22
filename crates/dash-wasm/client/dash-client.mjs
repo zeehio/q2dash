@@ -97,6 +97,10 @@ export class ClientDashboard {
     this.call({ op: "set_selection", name, columns, rows });
   }
 
+  setSelectionRange(name, dimension, min, max) {
+    this.call({ op: "set_selection_range", name, dimension, min, max });
+  }
+
   clearSelection(name) {
     this.call({ op: "clear_selection", name });
   }
@@ -105,12 +109,30 @@ export class ClientDashboard {
     this.call({ op: "clear_selections" });
   }
 
-  sqlForComponent(componentId) {
+  /** Current parameters and selections (`{params, selections}`). */
+  getState() {
+    const response = this.call({ op: "state" });
+    return { params: response.params || {}, selections: response.selections || {} };
+  }
+
+  componentQuery(componentId) {
     return this.call({
       op: "component_query",
       component_id: componentId,
       cache_tables: this.cacheTables,
-    }).sql;
+    });
+  }
+
+  sqlForComponent(componentId) {
+    return this.componentQuery(componentId).sql;
+  }
+
+  /** Rows behind a component query, using the query's SQL part. */
+  plotData(componentId) {
+    const query = this.componentQuery(componentId);
+    if (!query.data_sql) return null;
+    const raw = JSON.parse(this.ctx.execute_sql(query.data_sql));
+    return { columns: raw.columns || [], rows: raw.rows || [] };
   }
 
   sqlForMetric(metricName) {
@@ -121,13 +143,29 @@ export class ClientDashboard {
     }).sql;
   }
 
-  renderPlot(componentId, width = 900, height = 420) {
-    const spec = this.ctx.execute(this.sqlForComponent(componentId));
+  renderPlotWithData(componentId, width = 900, height = 420) {
+    const query = this.componentQuery(componentId);
+    const spec = this.ctx.execute(query.sql);
+    let svg;
     try {
-      return spec.toSvg(width, height, `${componentId}-`).svg;
+      svg = spec.toSvg(width, height, `${componentId}-`).svg;
     } finally {
       spec.free?.();
     }
+    let data = null;
+    if (query.data_sql) {
+      try {
+        const raw = JSON.parse(this.ctx.execute_sql(query.data_sql));
+        data = { columns: raw.columns || [], rows: raw.rows || [] };
+      } catch (error) {
+        console.error("could not read plot data", error);
+      }
+    }
+    return { svg, data };
+  }
+
+  renderPlot(componentId, width = 900, height = 420) {
+    return this.renderPlotWithData(componentId, width, height).svg;
   }
 
   renderTable(componentId) {
@@ -146,33 +184,308 @@ export class ClientDashboard {
   }
 }
 
-function readJsonScript(doc, id) {
+function readJsonScript(doc, id, fallback = {}) {
   const element = doc.getElementById(id);
-  if (!element) return {};
+  if (!element) return fallback;
   try {
     return JSON.parse(element.textContent || "{}");
   } catch {
-    return {};
+    return fallback;
   }
+}
+
+function valueText(value) {
+  return value == null ? "" : String(value);
+}
+
+function toNumber(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) {
+    return Number(value);
+  }
+  return null;
+}
+
+function compareValues(a, b) {
+  const na = toNumber(a);
+  const nb = toNumber(b);
+  if (na !== null && nb !== null) return na - nb;
+  const sa = valueText(a);
+  const sb = valueText(b);
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+function rowMatchesState(state, row, columns) {
+  if (!state || state.kind === "none") return false;
+  if (state.kind === "tuples") {
+    const indices = (state.columns || []).map((column) => columns.indexOf(column));
+    if (indices.some((index) => index < 0)) return false;
+    return (state.rows || []).some((selected) =>
+      selected.every((value, index) => valueText(value) === valueText(row[indices[index]])),
+    );
+  }
+  if (state.kind === "range") {
+    const index = columns.indexOf(state.dimension);
+    if (index < 0) return false;
+    const value = row[index];
+    if (state.min != null && compareValues(value, state.min) < 0) return false;
+    if (state.max != null && compareValues(value, state.max) > 0) return false;
+    return true;
+  }
+  return false;
+}
+
+function selectionStateLabel(name, state) {
+  if (!state || state.kind === "none") return "";
+  if (state.kind === "tuples") {
+    const rows = (state.rows || []).map((row) => row.map(valueText).join(" / "));
+    return `${name}: ${rows.join(", ")}`;
+  }
+  if (state.kind === "range") {
+    const min = state.min == null ? "…" : valueText(state.min);
+    const max = state.max == null ? "…" : valueText(state.max);
+    return `${name}: ${min} – ${max}`;
+  }
+  return name;
+}
+
+function renderChips(doc, state, onClear) {
+  const host = doc.querySelector("[data-selection-chips]");
+  if (!host) return;
+  host.textContent = "";
+  for (const [name, value] of Object.entries(state?.selections || {})) {
+    if (!value || value.kind === "none") continue;
+    const chip = doc.createElement("span");
+    chip.className = "dash-chip";
+    chip.dataset.selectionChip = name;
+    chip.appendChild(doc.createTextNode(selectionStateLabel(name, value)));
+    const remove = doc.createElement("button");
+    remove.type = "button";
+    remove.dataset.clearSelection = name;
+    remove.setAttribute("aria-label", `Remove ${name} selection`);
+    remove.textContent = "×";
+    chip.appendChild(remove);
+    host.appendChild(chip);
+  }
+}
+
+function selectionPayload(def, data, rowIndices) {
+  const dims = Array.isArray(def.dimensions) ? def.dimensions : [];
+  const columnIndices = dims.map((dimension) => data.columns.indexOf(dimension));
+  if (columnIndices.length === 0 || columnIndices.some((index) => index < 0)) return null;
+  const rows = [];
+  const seen = new Set();
+  for (const rowIndex of rowIndices) {
+    const row = data.rows[rowIndex];
+    if (!row) continue;
+    const values = columnIndices.map((index) => row[index]);
+    const key = JSON.stringify(values.map(valueText));
+    if (!seen.has(key)) {
+      seen.add(key);
+      rows.push(values);
+    }
+  }
+  if (rows.length === 0) return null;
+  if (dims.length === 1) {
+    const numbers = rows.map((row) => toNumber(row[0]));
+    if (numbers.every((value) => value !== null)) {
+      return {
+        kind: "range",
+        name: def.name,
+        dimension: dims[0],
+        min: Math.min(...numbers),
+        max: Math.max(...numbers),
+      };
+    }
+  }
+  return { kind: "tuples", name: def.name, columns: dims, rows };
+}
+
+function ariaLabel(data, row, labelColumns) {
+  const columns = labelColumns.length
+    ? labelColumns
+    : data.columns.slice(0, 3);
+  const parts = [];
+  for (const column of columns) {
+    const index = data.columns.indexOf(column);
+    if (index >= 0 && row) parts.push(`${column}: ${valueText(row[index])}`);
+  }
+  return parts.length ? parts.join(", ") : "mark";
+}
+
+function isGridShape(shape) {
+  const stroke = (shape.getAttribute("stroke") || "").toLowerCase();
+  const fill = (shape.getAttribute("fill") || "").toLowerCase();
+  return stroke === "#ffffff" && (fill === "none" || fill === "");
+}
+
+/** Attach `data-dash-mark` indices to marks when they map 1:1 to data rows. */
+function annotatePlotSvg(container, data, labelColumns) {
+  const svg = container.querySelector("svg");
+  if (!svg || !data || !Array.isArray(data.rows) || data.rows.length === 0) return false;
+  const shapes = [];
+  for (const group of svg.querySelectorAll("g[clip-path]")) {
+    const children = Array.from(group.children).filter((element) =>
+      ["path", "rect", "circle", "polygon", "ellipse", "line"].includes(
+        element.tagName.toLowerCase(),
+      ),
+    );
+    if (children.length === 0 || children.every(isGridShape)) continue;
+    shapes.push(...children);
+  }
+  if (shapes.length !== data.rows.length) return false;
+  shapes.forEach((shape, index) => {
+    shape.setAttribute("data-dash-mark", String(index));
+    shape.setAttribute("role", "button");
+    shape.setAttribute("tabindex", "0");
+    shape.setAttribute("aria-label", ariaLabel(data, data.rows[index], labelColumns));
+  });
+  return true;
+}
+
+function plotLabelColumns(selections, componentId) {
+  const columns = [];
+  for (const selection of Object.values(selections || {})) {
+    if (selection.from !== componentId) continue;
+    if (selection.on !== "click" && selection.on !== "brush") continue;
+    for (const dimension of selection.dimensions || []) {
+      if (!columns.includes(dimension)) columns.push(dimension);
+    }
+  }
+  return columns;
 }
 
 /**
  * Wire a [ClientDashboard] to the rendered HTML DOM.
  *
- * Updates every `[data-kind="plot"|"table"]` output container and every
- * `[data-kind="metric"]` KPI value locally. Table-cell clicks on a column that
- * matches a declared selection dimension set that selection; the clear button
- * clears all selections. Returns an object with `rerender` and `dispose`.
+ * Plot marks are annotated from plot data and support click, brush and hover
+ * selections; table-cell clicks remain supported. Selection highlights,
+ * chips, keyboard activation and the clear button are updated on every
+ * rerender. Returns an object with `rerender` and `dispose`.
  */
 export function bindDashboardDom(client, doc = document, options = {}) {
   const selections = readJsonScript(doc, "dash-selections");
+  const embeddedPlotData = readJsonScript(doc, "dash-plot-data");
+  const embeddedState = readJsonScript(doc, "dash-state", { params: {}, selections: {} });
+  const plotDataById = new Map(Object.entries(embeddedPlotData || {}));
+  let suppressClickUntil = 0;
+
+  function hasClientMethod(name) {
+    return typeof client[name] === "function";
+  }
+
+  function currentState() {
+    if (hasClientMethod("getState")) {
+      try {
+        const state = client.getState();
+        if (state && state.selections) return state;
+      } catch {
+        // fall through to the embedded/initial state
+      }
+    }
+    return embeddedState;
+  }
+
+  function dataFor(componentId) {
+    return plotDataById.get(componentId) || null;
+  }
+
+  function applyHighlight(state) {
+    const defs = Object.entries(selections || {}).filter(
+      ([, def]) => def.self === "highlight" && def.on !== "hover",
+    );
+    for (const container of doc.querySelectorAll('[data-kind="plot"]')) {
+      const componentId = container.dataset.component;
+      const data = dataFor(componentId);
+      if (!data) continue;
+      const marks = Array.from(container.querySelectorAll("[data-dash-mark]"));
+      for (const mark of marks) mark.classList.remove("dash-selected", "dash-dimmed");
+      const active = defs
+        .filter(([, def]) => def.from === componentId)
+        .map(([name]) => state?.selections?.[name])
+        .filter((value) => value && value.kind !== "none");
+      if (active.length === 0) continue;
+      for (const mark of marks) {
+        const row = data.rows[Number(mark.dataset.dashMark)];
+        const matched = row && active.some((value) => rowMatchesState(value, row, data.columns));
+        mark.classList.add(matched ? "dash-selected" : "dash-dimmed");
+      }
+    }
+  }
+
+  function clearHover() {
+    for (const element of doc.querySelectorAll(".dash-hover-match, .dash-hover-dim")) {
+      element.classList.remove("dash-hover-match", "dash-hover-dim");
+    }
+  }
+
+  function applyHover(mark) {
+    clearHover();
+    const container = mark.closest('[data-kind="plot"]');
+    if (!container) return;
+    const componentId = container.dataset.component;
+    const hoverDef = Object.entries(selections || {}).find(
+      ([, def]) => def.from === componentId && def.on === "hover",
+    );
+    if (!hoverDef) return;
+    const [, def] = hoverDef;
+    const data = dataFor(componentId);
+    const row = data?.rows[Number(mark.dataset.dashMark)];
+    if (!data || !row) return;
+    const dims = def.dimensions || [];
+    const indices = dims.map((dimension) => data.columns.indexOf(dimension));
+    if (indices.some((index) => index < 0)) return;
+    const target = indices.map((index) => valueText(row[index]));
+    for (const other of doc.querySelectorAll('[data-kind="plot"]')) {
+      const otherId = other.dataset.component;
+      const otherData = dataFor(otherId);
+      if (!otherData) continue;
+      const otherIndices = dims.map((dimension) => otherData.columns.indexOf(dimension));
+      if (otherIndices.some((index) => index < 0)) continue;
+      for (const otherMark of other.querySelectorAll("[data-dash-mark]")) {
+        const otherRow = otherData.rows[Number(otherMark.dataset.dashMark)];
+        const matched =
+          otherRow &&
+          otherIndices.every((index, k) => valueText(otherRow[index]) === target[k]);
+        otherMark.classList.add(matched ? "dash-hover-match" : "dash-hover-dim");
+      }
+    }
+  }
+
+  function renderChrome() {
+    const state = currentState();
+    renderChips(doc, state, null);
+    applyHighlight(state);
+  }
 
   function rerender() {
     for (const element of doc.querySelectorAll('[data-kind="plot"]')) {
       const id = element.dataset.component;
       const width = Number(element.dataset.width || 900);
       const height = Number(element.dataset.height || 420);
-      element.innerHTML = client.renderPlot(id, width, height);
+      let svg;
+      let data = null;
+      if (hasClientMethod("renderPlotWithData")) {
+        const rendered = client.renderPlotWithData(id, width, height);
+        svg = rendered.svg;
+        data = rendered.data;
+      } else {
+        svg = client.renderPlot(id, width, height);
+        if (hasClientMethod("plotData")) {
+          try {
+            data = client.plotData(id);
+          } catch {
+            data = null;
+          }
+        }
+      }
+      element.innerHTML = svg;
+      if (data) {
+        plotDataById.set(id, data);
+        annotatePlotSvg(element, data, plotLabelColumns(selections, id));
+      } else {
+        plotDataById.delete(id);
+      }
     }
     for (const element of doc.querySelectorAll('[data-kind="table"]')) {
       element.innerHTML = client.renderTable(element.dataset.component);
@@ -186,6 +499,7 @@ export function bindDashboardDom(client, doc = document, options = {}) {
         );
       }
     }
+    renderChrome();
   }
 
   function paramValue(target) {
@@ -227,12 +541,60 @@ export function bindDashboardDom(client, doc = document, options = {}) {
     }
   }
 
+  function dispatchSelection(payload) {
+    if (payload.kind === "range") {
+      if (hasClientMethod("setSelectionRange")) {
+        client.setSelectionRange(payload.name, payload.dimension, payload.min, payload.max);
+      } else {
+        client.setSelection(payload.name, [payload.dimension], [[payload.min], [payload.max]]);
+      }
+    } else {
+      client.setSelection(payload.name, payload.columns, payload.rows);
+    }
+    rerender();
+  }
+
+  function handleMarkActivation(mark) {
+    const container = mark.closest('[data-kind="plot"]');
+    if (!container) return;
+    const componentId = container.dataset.component;
+    const data = dataFor(componentId);
+    const rowIndex = Number(mark.dataset.dashMark);
+    if (!data || !data.rows[rowIndex]) return;
+    for (const [name, def] of Object.entries(selections || {})) {
+      if (def.from !== componentId) continue;
+      if (def.on !== "click" && def.on !== "brush") continue;
+      const payload = selectionPayload({ ...def, name }, data, [rowIndex]);
+      if (payload) {
+        dispatchSelection(payload);
+        return;
+      }
+    }
+  }
+
   function onClick(event) {
     const target = event.target;
     if (!target || !target.closest) return;
+    if (Date.now() < suppressClickUntil) return;
     if (target.closest("[data-clear-selections]")) {
       client.clearSelections();
       rerender();
+      return;
+    }
+    const clearButton = target.closest("[data-clear-selection]");
+    if (clearButton) {
+      const name = clearButton.dataset.clearSelection;
+      if (hasClientMethod("clearSelection")) {
+        client.clearSelection(name);
+      } else {
+        client.clearSelections();
+      }
+      rerender();
+      return;
+    }
+    const mark = target.closest("[data-dash-mark]");
+    if (mark) {
+      handleMarkActivation(mark);
       return;
     }
     const cell = target.closest("td");
@@ -245,6 +607,7 @@ export function bindDashboardDom(client, doc = document, options = {}) {
     if (!column) return;
     const value = cell.textContent.trim();
     for (const [name, selection] of Object.entries(selections)) {
+      if (selection.on === "brush" || selection.on === "hover") continue;
       if (Array.isArray(selection.dimensions) && selection.dimensions.includes(column)) {
         client.setSelection(name, [column], [[value]]);
         rerender();
@@ -253,13 +616,101 @@ export function bindDashboardDom(client, doc = document, options = {}) {
     }
   }
 
+  function onKeyDown(event) {
+    const target = event.target;
+    if (!target || !target.matches || !target.matches("[data-dash-mark]")) return;
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    handleMarkActivation(target);
+  }
+
+  function onMouseOver(event) {
+    const target = event.target;
+    const mark = target && target.closest ? target.closest("[data-dash-mark]") : null;
+    if (mark) applyHover(mark);
+  }
+
+  function onMouseOut(event) {
+    const target = event.target;
+    const mark = target && target.closest ? target.closest("[data-dash-mark]") : null;
+    if (mark) clearHover();
+  }
+
+  function onMouseDown(event) {
+    if (event.button !== undefined && event.button !== 0) return;
+    const target = event.target;
+    const container = target && target.closest ? target.closest('[data-kind="plot"]') : null;
+    if (!container) return;
+    const componentId = container.dataset.component;
+    const brushDefs = Object.entries(selections || {}).filter(
+      ([, def]) => def.from === componentId && def.on === "brush",
+    );
+    const data = dataFor(componentId);
+    if (brushDefs.length === 0 || !data) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const overlay = doc.createElement("div");
+    overlay.className = "dash-brush-rect";
+    doc.body.appendChild(overlay);
+    const update = (clientX, clientY) => {
+      overlay.style.left = `${Math.min(startX, clientX)}px`;
+      overlay.style.top = `${Math.min(startY, clientY)}px`;
+      overlay.style.width = `${Math.abs(clientX - startX)}px`;
+      overlay.style.height = `${Math.abs(clientY - startY)}px`;
+    };
+    update(startX, startY);
+    const move = (moveEvent) => update(moveEvent.clientX, moveEvent.clientY);
+    const up = (upEvent) => {
+      doc.removeEventListener("mousemove", move);
+      doc.removeEventListener("mouseup", up);
+      const left = Math.min(startX, upEvent.clientX);
+      const right = Math.max(startX, upEvent.clientX);
+      const top = Math.min(startY, upEvent.clientY);
+      const bottom = Math.max(startY, upEvent.clientY);
+      if (right - left < 4 && bottom - top < 4) {
+        overlay.remove();
+        return;
+      }
+      suppressClickUntil = Date.now() + 300;
+      const selected = [];
+      for (const mark of container.querySelectorAll("[data-dash-mark]")) {
+        const box = mark.getBoundingClientRect();
+        if (box.right >= left && box.left <= right && box.bottom >= top && box.top <= bottom) {
+          selected.push(Number(mark.dataset.dashMark));
+        }
+      }
+      overlay.remove();
+      if (selected.length === 0) return;
+      for (const [name, def] of brushDefs) {
+        const payload = selectionPayload({ ...def, name }, data, selected);
+        if (payload) {
+          dispatchSelection(payload);
+          break;
+        }
+      }
+    };
+    doc.addEventListener("mousemove", move);
+    doc.addEventListener("mouseup", up);
+    event.preventDefault?.();
+  }
+
   doc.addEventListener("change", onChange);
   doc.addEventListener("click", onClick);
+  doc.addEventListener("keydown", onKeyDown);
+  doc.addEventListener("mouseover", onMouseOver);
+  doc.addEventListener("mouseout", onMouseOut);
+  doc.addEventListener("mousedown", onMouseDown);
+  renderChrome();
+
   return {
     rerender,
     dispose() {
       doc.removeEventListener("change", onChange);
       doc.removeEventListener("click", onClick);
+      doc.removeEventListener("keydown", onKeyDown);
+      doc.removeEventListener("mouseover", onMouseOver);
+      doc.removeEventListener("mouseout", onMouseOut);
+      doc.removeEventListener("mousedown", onMouseDown);
     },
   };
 }
