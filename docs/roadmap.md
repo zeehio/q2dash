@@ -102,11 +102,18 @@
 
 ## Phase 5 — Selection and cross-filter
 
-- [ ] Declare selections (`click`, `brush`, `row_click`, `hover`) and
+- [x] Declare selections (`click`, `brush`, `row_click`, `hover`) and
   `self: keep | highlight | filter`.
-- [ ] `filter_by` on models and highlighting in components.
-- [ ] AND/OR semantics, empty = no filter, `reset_on`, nulls.
-- [ ] Accessibility: chips, clear selection, keyboard alternative.
+- [x] `filter_by` on models; plot-mark click/brush/hover annotations from
+  prepared plot rows, highlight styling and selection chips in interactive
+  server and WASM clients (table clicks already worked).
+- [x] `mode` semantics (`replace`/`toggle`/`multi`) in the runtime, empty =
+  no filter, range `BETWEEN`, `reset_on` parameter resets.
+- [x] Accessibility: removable chips, clear-all button, keyboard activation
+  (Enter/Space) and ARIA labels on plot marks.
+- [ ] AND/OR selection groups, explicit null-selection policy and
+  highlight/filter for faceted or multi-layer plots (line marks currently stay
+  non-annotated).
 
 ## Phase 6 — Planner and warehouse
 

@@ -184,19 +184,26 @@ selections:
     on: click              # click | brush | row_click | hover
     dimensions: [region]
     mode: toggle           # replace | toggle | multi
-    self: keep             # keep | highlight | filter
+    self: highlight        # keep | highlight | filter
+    reset_on: [region]     # optional params that clear the selection
 ```
 
 Consume it from a model with `filter_by: [region_pick]`. Semantics:
 
 - Multiple selections combine with AND; multi-valued selections become `IN`.
 - A range/brush selection becomes `BETWEEN`/`>=`/`<=`.
-- The source component ignores its own selection with `self: keep` (default),
-  so it keeps showing context; `self: filter` also filters the source.
+- `mode`: `replace` (default), `toggle` (click again to remove) or `multi`
+  (accumulate unique rows).
+- `self: keep` (default) leaves the source unfiltered; `self: highlight`
+  keeps all marks but dims unselected ones; `self: filter` also filters the
+  source.
+- `reset_on: [region]` clears the selection when that parameter changes.
 - Every dimension must exist in `dimensions`; the compiler checks this.
-- In the current UI, clicking a table cell whose column matches a selection
-  dimension emits a tuple selection; richer plot-click/brush gestures are on
-  the roadmap.
+- Interactions: click a plot mark, drag across a plot (`on: brush`), click a
+  table cell, or hover marks (`on: hover`, highlight only). Active selections
+  appear as removable chips with a clear-all button; marks are keyboard
+  focusable (Enter/Space). Plot mark interactions apply to single-layer,
+  non-faceted plots with one mark per rendered row.
 
 ### Components and layout
 
@@ -378,7 +385,7 @@ cargo run -p dash-render --example render_qmd -- my_dashboard.qmd my_dashboard.h
 # optional readers (DuckDB / Parquet) when needed
 cargo run -p dash-render --features duckdb --example render_qmd -- my_dashboard.qmd out.html
 
-# server-backed interactive version (parameter + table-cell selection)
+# server-backed interactive version (params, plot clicks/brush/hover, table clicks)
 cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080
 
 # hybrid WASM version (needs browser assets: see README)
@@ -425,8 +432,10 @@ Rscript -e 'shiny::runApp("target/shiny-retail", port = 8080, launch.browser = F
   live warehouse paths (Databricks/Postgres/Snowflake/...) are not yet covered
   by integration tests in this repo, and per-viewer credentials/RLS in Shiny
   still need hardening.
-- Selection gestures currently implemented: table-cell click tuple selections;
-  plot mark clicks and brush ranges are planned.
+- Selection gestures implemented: plot-mark click, brush (range/tuples), hover
+  highlight, table-cell click, toggle/multi modes, highlight styling, chips and
+  keyboard activation. Faceted/multi-layer plots and isolated line marks are
+  not yet mark-annotated.
 - Parameter controls are disabled in snapshot WASM mode; use server/hybrid
   mode for scope-changing parameters.
 - Shiny target currently emits Shiny for R using a worker subprocess per

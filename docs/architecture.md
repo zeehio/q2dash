@@ -100,7 +100,8 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
   Serves the rendered page with `RenderOptions { interactive: true }` and
   handles `POST /api/state` by applying events to the runtime, re-evaluating
   executor/cache/extracts and reloading the page. The client script enables
-  parameter selects, table-cell selection clicks and clearing selections.
+  parameter selects, plot-mark clicks/brush/hover, table-cell selection
+  clicks, highlight styling, selection chips and clearing selections.
 
 - **`dash-wasm` (Rust + JS client, browser DOM wiring done).**
   Raw WASM JSON ABI (`dash_alloc`/`dash_call`) around `dash-runtime` state and

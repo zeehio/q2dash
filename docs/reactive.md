@@ -4,13 +4,14 @@
 > `dash-plan`, `dash-exec` (session cache/extracts), the static renderer,
 > `dash-serve` (server-backed events and `/assets` hosting) and `dash-wasm`
 > (client-side state/SQL + `ggsql-wasm` rendering over embedded extracts;
-> browser DOM binding for selection clicks/cross-filter verified in Node and
-> jsdom; hybrid parameter changes bridged to `/api/state`; all parameter
+> browser DOM binding for plot-mark click/brush/hover, highlight styling,
+> selection chips and table-cell cross-filter verified in Node and jsdom;
+> hybrid parameter changes bridged to `/api/state`; all parameter
 > control types rendered and parsed into typed event values; Shiny for R
 > target with per-session Rust worker and native Shiny inputs/outputs) implement the
-> core of this spec. Direct R/Python bindings, Shiny for Python, richer
-> selection gestures, TTL expiry enforcement, debounce/cancellation and
-> Databricks ADBC wiring are still pending.
+> core of this spec. Direct R/Python bindings, Shiny for Python, TTL expiry
+> enforcement, debounce/cancellation and Databricks ADBC wiring are still
+> pending.
 
 ## Reactive graph
 
@@ -49,6 +50,7 @@ selections:
     dimensions: [region]
     mode: toggle           # replace | toggle | multi
     self: keep             # keep | highlight | filter
+    reset_on: [region]     # optional: clear when these params change
 ```
 
 Consumption:
@@ -71,9 +73,15 @@ Semantics:
   filters.
 - A target must be able to resolve every dimension; otherwise it is a
   compile error (no implicit JOIN).
-- `reset_on` (future design): when a parameter changes, decide whether
-  dependent selections are cleared or kept. Nulls: explicit policy (`null`
-  selectable or excluded).
+- `mode` (`replace`, `toggle`, `multi`) is enforced in `Runtime::set_selection`
+  so server, WASM and Shiny behave identically; `reset_on: [param]` clears a
+  selection from `Runtime::set_param`. Nulls: explicit policy is still pending
+  (`null` selectable or excluded).
+- Plot interactions work on single-layer, non-faceted plots with one mark per
+  row (bars, points, tiles); the renderer annotates SVG marks from ggsql's
+  prepared plot rows (`data-dash-mark`, ARIA label) and the client handles
+  click, brush, hover and highlight classes. Faceted/multi-layer plots and
+  grouped line paths are not mark-annotated yet.
 
 ## Planner: Databricks, cache or browser?
 
@@ -149,5 +157,6 @@ consistent.
 - Consistent snapshot across cards; per-card loading/error states.
 - Never serve a selection over an expired snapshot without warning.
 - The plan can be forced (`warehouse`) for debugging.
-- Accessibility: selection chips with "clear", keyboard alternative and a
-  `select` equivalent for non-accessible marks.
+- Accessibility: removable selection chips, clear-all, keyboard activation of
+  marked plot elements (Enter/Space) and ARIA labels are implemented; a
+  `select` equivalent for non-mark/non-accessible charts is still pending.

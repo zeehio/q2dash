@@ -61,9 +61,10 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   `duckdb`/`parquet` crate features). **Done.**
 - `crates/dash-serve`: minimal interactive HTTP runtime: serves the page with
   `RenderOptions { interactive: true }`, accepts `POST /api/state` events
-  (`set_param`, `set_selection`, `clear_selection`, `clear_selections`),
-  updates runtime/executor state and reloads; inputs are real controls and
-  table cells trigger selection/cross-filter clicks. `DashboardApp` runs
+  (`set_param`, `set_selection`, `set_selection_range`, `clear_selection`,
+  `clear_selections`), updates runtime/executor state and reloads; inputs are
+  real controls and plot-mark clicks/brush/hover plus table cells trigger
+  selection/cross-filter with highlight styling, chips and keyboard support. `DashboardApp` runs
   schema validation at startup (via `dash-schema`) and rejects invalid
   dashboards early. **Server-backed interactivity done.**
 - `crates/dash-schema`: schema-aware validation against the live reader:
@@ -88,8 +89,9 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   `checkboxInput`, `textInput`) and `uiOutput` content; a persistent Rust
   worker per session speaks JSON lines (`metadata`, `event`, `render`) and
   owns runtime/planner/cache/fragments; the worker opens any ggsql reader URI
-  through `open_dashboard_reader`. Selection clicks in tables become
-  Shiny inputs and clear-selections is a Shiny action button. Verified with
+  through `open_dashboard_reader`. Selection clicks on plot marks/tables and
+  brush ranges become Shiny inputs; clear-selections is a Shiny action
+  button. Verified with
   `shiny::testServer` and a Rust worker-protocol integration test.
 - Remaining stages (live database integration tests/credentials per viewer,
   direct R/Python bindings, Shiny for Python): **designed, not implemented
@@ -160,7 +162,7 @@ cargo run -p dash-render --example render_retail -- \
 cargo run -p dash-render --example render_qmd -- path/to/dashboard.qmd out.html
 ```
 
-Serve it interactively (inputs + table-cell selection clicks):
+Serve it interactively (inputs, plot-mark clicks/brush/hover and table clicks):
 
 ```sh
 cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080

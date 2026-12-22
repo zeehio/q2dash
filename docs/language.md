@@ -116,13 +116,28 @@ selections:
     on: click              # click | brush | row_click | hover
     dimensions: [region]
     mode: toggle           # replace (default) | toggle | multi
-    self: keep             # keep (default) | highlight | filter
+    self: highlight        # keep (default) | highlight | filter
+    reset_on: [region]     # optional params that clear the selection
   week_brush:
     from: trend
     on: brush
     dimensions: [week]
     mode: replace
 ```
+
+Gestures: `click` activates a plot mark (or table cell); `row_click` targets
+table rows/cells; `brush` drags a rectangle over a plot and selects the
+intersecting marks (a numeric single dimension becomes a range predicate,
+discrete dimensions become a tuple `IN`); `hover` highlights matching marks
+across plots without changing model filters.
+
+`mode` merges new tuples with the existing selection: `replace` swaps it,
+`toggle` adds/removes the clicked row (an identical range toggles off), and
+`multi` accumulates unique rows. `self` controls the source component: `keep`
+leaves it unfiltered, `highlight` keeps all marks but dims those not selected,
+and `filter` also filters the source. `reset_on` clears the selection when
+one of the named parameters changes. Plot mark interaction requires a
+single-layer, non-faceted plot with one mark per rendered row.
 
 ### `metrics`
 
