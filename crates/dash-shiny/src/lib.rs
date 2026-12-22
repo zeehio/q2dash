@@ -83,6 +83,7 @@ fn write_common_app_files(
         serde_json::to_string(&dashboard.frontmatter.selections)?.replace('<', "\\u003c");
     let selection_js = SELECTION_JS.replace("__SELECTIONS__", &selections);
     fs::write(app_dir.join("www/dash-selection.js"), selection_js)?;
+    fs::write(app_dir.join("www/dash-search-select.js"), SEARCH_SELECT_JS)?;
     Ok(())
 }
 
@@ -276,7 +277,32 @@ build_control <- function(name, p) {
     ),
     toggle = checkboxInput(id, label, value = isTRUE(default)),
     search = textInput(id, label, value = as.character(default %||% "")),
-    search_select = textInput(id, label, value = as.character(default %||% "")),
+    search_select = {
+      initial <- as.character(default %||% "")
+      initial_choices <- if (nzchar(initial)) stats::setNames(initial, initial) else character(0)
+      limit <- as.integer(p$limit %||% 50)
+      min_chars <- as.integer(p$min_chars %||% 1)
+      load_js <- sprintf(
+        "function(query, callback) { dashSearchSelectLoad('%s', query, callback, %d); }",
+        id, min_chars
+      )
+      selectizeInput(
+        id, label,
+        choices = initial_choices,
+        selected = if (nzchar(initial)) initial else NULL,
+        options = list(
+          valueField = "value",
+          labelField = "label",
+          searchField = "label",
+          loadThrottle = 200,
+          maxOptions = limit,
+          placeholder = "Type to search...",
+          create = FALSE,
+          persist = FALSE,
+          load = I(load_js)
+        )
+      )
+    },
     text = textInput(id, label, value = as.character(default %||% "")),
     date_range = {
       values <- unlist(default)
@@ -334,7 +360,8 @@ layout_ui <- function(nodes, in_card = FALSE) {
 ui <- fluidPage(
   tags$head(
     tags$link(rel = "stylesheet", type = "text/css", href = "dash.css"),
-    tags$script(src = "dash-selection.js")
+    tags$script(src = "dash-selection.js"),
+    tags$script(src = "dash-search-select.js")
   ),
   titlePanel(app_title),
   sidebarLayout(
@@ -424,6 +451,33 @@ server <- function(input, output, session) {
         }
         send_event(list(type = "set_param", name = name, value = value))
       }, ignoreInit = TRUE, ignoreNULL = FALSE)
+    })
+  }
+
+  # Server-side search_select choices: debounced selectize loading calls
+  # dash_choices(handle, param, query) and returns only matching rows.
+  for (param_name in names(meta$params)) {
+    local({
+      name <- param_name
+      param <- meta$params[[name]]
+      if (!identical(param$kind, "search_select")) return(invisible(NULL))
+      id <- paste0("param_", name)
+      query_id <- paste0(id, "_query")
+      observeEvent(input[[query_id]], {
+        payload <- input[[query_id]]
+        if (is.null(payload)) return()
+        query <- as.character(payload$query %||% "")
+        nonce <- payload$nonce %||% 0
+        choices <- list()
+        if (nzchar(trimws(query))) {
+          res <- tryCatch(
+            dash_call("wrap__dash_choices", handle, name, query),
+            error = function(e) list(ok = FALSE)
+          )
+          if (isTRUE(res$ok)) choices <- as.list(res$choices %||% list())
+        }
+        session$sendCustomMessage(paste0(id, "_choices"), list(nonce = nonce, choices = choices))
+      }, ignoreInit = TRUE)
     })
   }
 
@@ -539,6 +593,35 @@ def build_control(name, p):
         )
     if kind == "toggle":
         return ui.input_checkbox(input_id, label, value=bool(default))
+    if kind == "search_select":
+        initial = "" if default is None else str(default)
+        initial_choices = {initial: initial} if initial else []
+        limit = int(p.get("limit") or 50)
+        min_chars = int(p.get("min_chars") or 1)
+        load_js = ui.js_eval(
+            "function(query, callback) { dashSearchSelectLoad('"
+            + input_id
+            + "', query, callback, "
+            + str(min_chars)
+            + "); }"
+        )
+        return ui.input_selectize(
+            input_id,
+            label,
+            choices=initial_choices,
+            selected=initial if initial else None,
+            options={
+                "valueField": "value",
+                "labelField": "label",
+                "searchField": "label",
+                "loadThrottle": 200,
+                "maxOptions": limit,
+                "placeholder": "Type to search...",
+                "create": False,
+                "persist": False,
+                "load": load_js,
+            },
+        )
     if kind == "date_range":
         values = default if isinstance(default, list) else []
         start = values[0] if len(values) >= 1 and values[0] else "2026-01-01"
@@ -636,6 +719,7 @@ app_ui = ui.page_fluid(
     ui.tags.head(
         ui.tags.link(rel="stylesheet", type="text/css", href="dash.css"),
         ui.tags.script(src="dash-selection.js"),
+        ui.tags.script(src="dash-search-select.js"),
     ),
     ui.tags.h1(TITLE),
     ui.layout_sidebar(
@@ -736,6 +820,33 @@ def server(input, output, session):
     for param_name, param in meta["params"].items():
         effects.append(make_param_observer(param_name, param))
 
+    def make_choice_observer(name, param):
+        input_id = "param_" + name
+        query_id = input_id + "_query"
+        min_chars = int(param.get("min_chars") or 1)
+
+        @reactive.effect
+        def _observer():
+            payload = input[query_id]()
+            if not isinstance(payload, dict):
+                return
+            query = str(payload.get("query") or "").strip()
+            nonce = payload.get("nonce")
+            choices = []
+            if len(query) >= min_chars:
+                response = json.loads(native.dash_choices(handle, name, query))
+                if response.get("ok"):
+                    choices = list(response.get("choices") or [])
+            session.send_custom_message(
+                input_id + "_choices", {"nonce": nonce, "choices": choices}
+            )
+
+        return _observer
+
+    for param_name, param in meta["params"].items():
+        if param.get("kind") == "search_select":
+            effects.append(make_choice_observer(param_name, param))
+
     @reactive.effect
     def _clear_selections():
         value = input["clear_selections"]()
@@ -777,6 +888,49 @@ def server(input, output, session):
 
 
 app = App(app_ui, server)
+"#;
+
+const SEARCH_SELECT_JS: &str = r#"(function () {
+  const pending = {};
+  const latestNonce = {};
+  const registered = {};
+
+  function ensureHandler(id) {
+    if (registered[id]) return;
+    registered[id] = true;
+    Shiny.addCustomMessageHandler(id + "_choices", function (message) {
+      if (!message) return;
+      if (message.nonce !== undefined && latestNonce[id] !== undefined && message.nonce !== latestNonce[id]) {
+        return;
+      }
+      const callback = pending[id];
+      if (!callback) return;
+      delete pending[id];
+      const choices = Array.isArray(message.choices) ? message.choices : [];
+      callback(choices.map(function (choice) {
+        return { value: choice, label: choice };
+      }));
+    });
+  }
+
+  window.dashSearchSelectLoad = function (id, query, callback, minChars) {
+    ensureHandler(id);
+    const text = (query || "").trim();
+    const minimum = minChars || 1;
+    if (text.length < minimum) {
+      callback();
+      return;
+    }
+    const nonce = (latestNonce[id] || 0) + 1;
+    latestNonce[id] = nonce;
+    pending[id] = callback;
+    Shiny.setInputValue(
+      id + "_query",
+      { query: text, nonce: nonce },
+      { priority: "event" }
+    );
+  };
+})();
 "#;
 
 const SELECTION_JS: &str = r#"const dashSelections = __SELECTIONS__;
@@ -1046,6 +1200,85 @@ mod tests {
             fs::read_to_string(app_dir.join("www/dash.css")).unwrap(),
             dashboard_css()
         );
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn generates_selectize_search_select_wiring_for_r_and_python() {
+        let temp = temp_dir("search-select");
+        let library = temp.join("fake-native.so");
+        fs::write(&library, b"fake").unwrap();
+        let qmd = r#"---
+title: Genes
+dimensions:
+  gene: { from: "gene" }
+params:
+  gene:
+    type: search_select
+    label: Gene
+    from: "SELECT gene FROM genes WHERE lower(gene) LIKE '%' || lower({{search.q}}) || '%' ORDER BY gene LIMIT {{search.limit}}"
+    default: TP53
+    limit: 5
+    min_chars: 1
+---
+::: {.input param="gene"}
+:::
+"#;
+        let dashboard = dash_q2_adapter::parse_dashboard(qmd).unwrap();
+        let r_dir = temp.join("r");
+        generate_shiny_app(
+            &dashboard,
+            &ShinyTargetOptions {
+                native_library: library.clone(),
+                init_sql: None,
+                title: None,
+            },
+            &r_dir,
+        )
+        .unwrap();
+        let app_r = fs::read_to_string(r_dir.join("app.R")).unwrap();
+        assert!(app_r.contains("selectizeInput"), "R control: {app_r}");
+        assert!(app_r.contains("dashSearchSelectLoad"), "R load callback");
+        assert!(
+            app_r.contains("wrap__dash_choices"),
+            "R native choices call"
+        );
+        assert!(app_r.contains("paste0(id, \"_query\")"), "R query input");
+        assert!(
+            app_r.contains("paste0(id, \"_choices\")"),
+            "R choices message"
+        );
+        assert!(
+            app_r.contains("loadThrottle = 200"),
+            "debounced selectize load"
+        );
+
+        let py_dir = temp.join("py");
+        generate_shiny_python_app(
+            &dashboard,
+            &ShinyPythonTargetOptions {
+                native_library: library,
+                init_sql: None,
+                title: None,
+            },
+            &py_dir,
+        )
+        .unwrap();
+        let app_py = fs::read_to_string(py_dir.join("app.py")).unwrap();
+        assert!(app_py.contains("ui.input_selectize"), "Python control");
+        assert!(app_py.contains("ui.js_eval"), "Python load callback");
+        assert!(
+            app_py.contains("native.dash_choices"),
+            "Python native choices call"
+        );
+        assert!(app_py.contains("_choices"), "Python choices message");
+        assert!(app_py.contains("\"loadThrottle\": 200"), "Python debounce");
+        for dir in [&r_dir, &py_dir] {
+            let js = fs::read_to_string(dir.join("www/dash-search-select.js")).unwrap();
+            assert!(js.contains("addCustomMessageHandler"));
+            assert!(js.contains("Shiny.setInputValue"));
+            assert!(js.contains("latestNonce"));
+        }
         let _ = fs::remove_dir_all(&temp);
     }
 

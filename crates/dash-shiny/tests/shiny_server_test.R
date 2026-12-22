@@ -29,6 +29,16 @@ bearer_creds <- viewer_credentials(list(
 ))
 check(identical(bearer_creds$DATABRICKS_TOKEN, "viewer-token"), "Bearer token becomes DATABRICKS_TOKEN")
 
+# Async search_select uses selectize with server-side choice loading.
+gene_control <- paste(as.character(build_control("gene", list(
+  kind = "search_select", label = "Gene", default = "TP53", limit = 5, min_chars = 1
+))), collapse = "")
+check(grepl("param_gene", gene_control, fixed = TRUE), "search_select control id")
+check(grepl("selectize", gene_control, fixed = TRUE), "search_select is a selectize control")
+search_js <- paste(readLines(file.path("www", "dash-search-select.js"), warn = FALSE), collapse = "\n")
+check(grepl("dashSearchSelectLoad", search_js, fixed = TRUE), "search select JS helper present")
+check(grepl("addCustomMessageHandler", search_js, fixed = TRUE), "search select message handler present")
+
 testServer(server, {
   session$flushReact()
   layout_html <- paste(output$dashboard_content, collapse = "")

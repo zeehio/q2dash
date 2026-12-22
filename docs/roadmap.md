@@ -98,6 +98,9 @@
 - [x] Shiny for Python target (`app.py` generator) with the same layout,
   first-class outputs, `selection_<name>` inputs, chips and direct PyO3
   binding.
+- [x] `search_select` in Shiny for R/Python: server-loaded selectize combobox
+  using native `dash_choices` via custom Shiny messages (debounced, stale
+  nonces ignored, no full option list in HTML/DOM).
 - [x] Non-SQLite readers in Shiny sessions: direct bindings open the declared
   source URI through ggsql's generic reader (`open_dashboard_reader_with_env`)
   and accept per-viewer credentials for `${VAR}` placeholders

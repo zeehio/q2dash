@@ -83,8 +83,11 @@ text as `{{search.q}}` (rendered as a safely escaped SQL string literal for the
 active dialect) and the configured row cap as `{{search.limit}}`. The browser
 debounces requests to `/api/choices`, aborts stale ones and renders only the
 returned page; the initial HTML only embeds the current value, never the full
-choice list. Use this instead of `select` for large dictionaries (e.g. 20k
-gene names).
+choice list. In Shiny for R/Python it is a selectize input with server-side
+loading: selectize calls `dash_choices(handle, param, query)` through a custom
+Shiny message (debounced, latest-nonce-wins) and returns only the matching
+choices. Use this instead of `select` for large dictionaries (e.g. 20k gene
+names).
 
 Controls rendered by `dash-render`: `select` (single select), `multi_select`
 (multiple select), `slider` (range input with `<output>`), `toggle` (checkbox),

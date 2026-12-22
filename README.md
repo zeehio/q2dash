@@ -108,11 +108,14 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
     selection (click/table/brush events), selection chips, and a
     `viewer_credentials(session)` hook (per-viewer `session$userData`
     credentials or a Bearer token mapped to `DATABRICKS_TOKEN`; missing URI
-    placeholders fall back to the process environment). Verified with
+    placeholders fall back to the process environment). `search_select`
+    parameters are server-loaded selectize comboboxes (`dash_choices` through
+    custom Shiny messages, debounced, latest nonce wins). Verified with
     `shiny::testServer`.
   - **Shiny for Python** (`app.py`, same assets, `dash_python.so`): the same
-    layout/first-class outputs and `selection_<name>` inputs using
-    `shiny.ui`/`@reactive.effect`, verified with `shiny.testserver`.
+    layout/first-class outputs, `selection_<name>` inputs and server-loaded
+    selectize `search_select` inputs using `shiny.ui`/`reactive.effect`,
+    verified with `shiny.testserver`.
   The legacy JSON-lines `dash-shiny-worker` binary remains for protocol tests
   and compatibility, but generated apps use the direct bindings.
 - Remaining stages (live warehouse integration tests with per-viewer

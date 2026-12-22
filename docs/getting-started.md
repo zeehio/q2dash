@@ -452,8 +452,9 @@ python3 -m shiny run target/shiny-retail-py/app.py
   API cannot interrupt an in-flight SQL statement yet, so cancelling stops
   remaining model refreshes and discards stale work rather than killing the
   driver query.
-- Shiny for R/Python render `search_select` as a text input (exact value) for
-  now; use the HTML/`dash-serve` or WASM targets for the async combobox.
+- Shiny for R/Python render `search_select` as a server-loaded selectize
+  combobox: search requests call the native `dash_choices` binding with
+  debounce and stale-nonce rejection, returning only `limit` matching rows.
 - The legacy `dash-shiny-worker` JSON-lines binary is still built for
   protocol tests, but generated apps use direct extendr/PyO3 bindings.
 - Parameter controls are disabled in snapshot WASM mode; use server/hybrid

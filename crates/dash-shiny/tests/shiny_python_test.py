@@ -40,6 +40,19 @@ def main():
     creds = generated_app.viewer_credentials(FakeSession())
     check(creds.get("DATABRICKS_HOST") == "viewer-host", "per-viewer credentials hook")
 
+    gene_control = str(
+        generated_app.build_control(
+            "gene",
+            {"kind": "search_select", "label": "Gene", "default": "TP53", "limit": 5, "min_chars": 1},
+        )
+    )
+    check("param_gene" in gene_control, "search_select control id")
+    check("dashSearchSelectLoad" in gene_control, "search_select uses the async selectize loader")
+    check('"loadThrottle": 200' in gene_control, "search_select debounces queries")
+    search_js = (app_dir / "www" / "dash-search-select.js").read_text(encoding="utf-8")
+    check("dashSearchSelectLoad" in search_js, "search select JS helper present")
+    check("addCustomMessageHandler" in search_js, "search select message handler present")
+
     with test_server(app_dir / "app.py", timeout_secs=20) as ts:
         layout = output_html(ts.get_output("dashboard_content"))
         check("out_trend" in layout, "layout has trend output")
