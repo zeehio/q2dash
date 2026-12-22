@@ -86,15 +86,25 @@
   an async `onParam` handler which posts `set_param` to `/api/state`; the
   server refreshes warehouse scope/extracts and reloads. Snapshot client mode
   (no server) keeps parameter controls disabled.
-- [x] Shiny for R target (`dash-shiny`): real Shiny app generator with
-  per-session Rust worker over JSON lines, native Shiny inputs, `uiOutput`
-  content fragments, selection clicks bridged to `selection_event`, clear
-  selections action button; verified with `shiny::testServer` and a worker
-  protocol integration test.
-- [ ] Direct Rust↔R/Python bindings (extendr/PyO3) and Shiny for Python
-  target; currently the Shiny target uses a worker subprocess per session.
-- [ ] Non-SQLite readers in the Shiny worker (Databricks ADBC/ODBC,
-  credentials per viewer).
+- [x] Shiny for R target (`dash-shiny`): generated app with native Shiny
+  inputs, layout-driven first-class outputs (`uiOutput("out_<component>")`)
+  for each plot/table/KPI and first-class `selection_<name>` inputs for
+  click/table/brush events; verified with `shiny::testServer`.
+- [x] Direct Rust↔R/Python bindings: `dash-r` (extendr cdylib) and
+  `dash-python` (PyO3 extension) wrap the shared `dash-bindings` session API;
+  generated apps load the native library directly instead of using the
+  `dash-shiny-worker` subprocess. Both bindings have server tests
+  (`shiny::testServer` and `shiny.testserver`).
+- [x] Shiny for Python target (`app.py` generator) with the same layout,
+  first-class outputs, `selection_<name>` inputs, chips and direct PyO3
+  binding.
+- [x] Non-SQLite readers in Shiny sessions: direct bindings open the declared
+  source URI through ggsql's generic reader (`open_dashboard_reader_with_env`)
+  and accept per-viewer credentials for `${VAR}` placeholders
+  (`session$userData$dash_credentials` / Bearer `DATABRICKS_TOKEN` in the
+  generated R hook, `session.user_data["dash_credentials"]` in Python,
+  process-env fallback). Live Databricks/ADBC integration tests and full RLS
+  handling remain pending.
 - [x] Full input control rendering and event value shapes: `select`,
   `multi_select` (array, SQL tuple rendering), `date_range` (two date inputs →
   `[start, end]`), `slider` (number/range + output), `toggle` (boolean),

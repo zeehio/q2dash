@@ -94,20 +94,30 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
 - **Hybrid mode** (`interactive: true` + `client_assets`): selection clicks
   re-render locally in WASM while parameter changes post to `/api/state` so
   the server refreshes warehouse scope/extracts and reloads.
-- `crates/dash-shiny`: **Shiny for R target**: generator writes a real Shiny
-  app (`app.R`, `dashboard.json`, `init.sql`, `www/dash.css`,
-  `www/dash-selection.js`, copied `dash-shiny-worker`); Shiny owns sessions,
-  native inputs (`selectInput`, `sliderInput`, `dateRangeInput`,
-  `checkboxInput`, `textInput`) and `uiOutput` content; a persistent Rust
-  worker per session speaks JSON lines (`metadata`, `event`, `render`) and
-  owns runtime/planner/cache/fragments; the worker opens any ggsql reader URI
-  through `open_dashboard_reader`. Selection clicks on plot marks/tables and
-  brush ranges become Shiny inputs; clear-selections is a Shiny action
-  button. Verified with
-  `shiny::testServer` and a Rust worker-protocol integration test.
-- Remaining stages (live database integration tests/credentials per viewer,
-  direct R/Python bindings, Shiny for Python): **designed, not implemented
-  yet.**
+- `crates/dash-bindings`: shared native session engine (JSON over integer
+  handles) used by both language bindings: create/destroy, metadata + layout
+  spec + first-class output list, per-component fragments, state events,
+  `search_select` choices and state snapshots.
+- `crates/dash-r` / `crates/dash-python`: **direct extendr and PyO3 bindings**
+  (`libdash_r.so` loaded as `dash_r_extendr.so`, `dash_python.so`) — no
+  worker subprocess or pipe protocol. `crates/dash-shiny` generates:
+  - **Shiny for R** (`app.R`, `dashboard.json`, `init.sql`, `www/*`,
+    `dash_r_extendr.so`): native Shiny parameter controls, layout built from
+    the dashboard structure with a first-class `uiOutput("out_<component>")`
+    per plot/table/KPI, a `selection_<name>` Shiny input per declared
+    selection (click/table/brush events), selection chips, and a
+    `viewer_credentials(session)` hook (per-viewer `session$userData`
+    credentials or a Bearer token mapped to `DATABRICKS_TOKEN`; missing URI
+    placeholders fall back to the process environment). Verified with
+    `shiny::testServer`.
+  - **Shiny for Python** (`app.py`, same assets, `dash_python.so`): the same
+    layout/first-class outputs and `selection_<name>` inputs using
+    `shiny.ui`/`@reactive.effect`, verified with `shiny.testserver`.
+  The legacy JSON-lines `dash-shiny-worker` binary remains for protocol tests
+  and compatibility, but generated apps use the direct bindings.
+- Remaining stages (live warehouse integration tests with per-viewer
+  credentials, Shiny server deployment/RLS): **partially designed, not fully
+  implemented yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
 
@@ -141,7 +151,10 @@ crates/
   dash-exec/          plan executor, session cache and browser extracts
   dash-serve/         interactive HTTP runtime and state events
   dash-wasm/          WASM state/SQL runtime + JS client (ggsql-wasm)
-  dash-shiny/         Shiny for R app generator + session worker
+  dash-shiny/         Shiny for R / Python app generators
+  dash-bindings/      shared native session API for R/Python bindings
+  dash-r/             direct extendr bindings for Shiny for R
+  dash-python/        direct PyO3 bindings for Shiny for Python
   dash-schema/        schema-aware validation against database readers
 ```
 
@@ -221,13 +234,19 @@ npm test   # builds dash_wasm.wasm, runs ggsql-wasm + DOM binding tests
 npm run build:assets   # writes target/dash-assets for the browser
 ```
 
-Generate and test the Shiny for R app:
+Generate and test the direct-binding Shiny apps (R via extendr, Python via
+PyO3):
 
 ```sh
-cargo build -p dash-shiny --bin dash-shiny-worker
+# on Alpine/musl only: RUSTFLAGS='-C target-feature=-crt-static'
+cargo build -p dash-r
+cargo build -p dash-python
 cargo run -p dash-shiny --example generate_retail
+cargo run -p dash-shiny --example generate_retail_python
 Rscript -e 'shiny::runApp("target/shiny-retail", port = 8080, launch.browser = FALSE)'
 Rscript crates/dash-shiny/tests/shiny_server_test.R target/shiny-retail
+python3 -m shiny run target/shiny-retail-py/app.py
+python3 crates/dash-shiny/tests/shiny_python_test.py target/shiny-retail-py
 ```
 
 Serve the browser WASM-client demo (hybrid: selection clicks stay local in

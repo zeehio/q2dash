@@ -395,10 +395,15 @@ cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080
 # hybrid WASM version (needs browser assets: see README)
 cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080 --wasm
 
-# real Shiny for R app
-cargo build -p dash-shiny --bin dash-shiny-worker
+# real Shiny for R app (direct extendr binding, no worker subprocess)
+cargo build -p dash-r
 cargo run -p dash-shiny --example generate_retail
 Rscript -e 'shiny::runApp("target/shiny-retail", port = 8080, launch.browser = FALSE)'
+
+# Shiny for Python app (direct PyO3 binding)
+cargo build -p dash-python
+cargo run -p dash-shiny --example generate_retail_python
+python3 -m shiny run target/shiny-retail-py/app.py
 ```
 
 ## Troubleshooting checklist
@@ -447,11 +452,16 @@ Rscript -e 'shiny::runApp("target/shiny-retail", port = 8080, launch.browser = F
   API cannot interrupt an in-flight SQL statement yet, so cancelling stops
   remaining model refreshes and discards stale work rather than killing the
   driver query.
-- Shiny for R renders `search_select` as a text input (exact value) for now;
-  use the HTML/`dash-serve` or WASM targets for the async combobox.
+- Shiny for R/Python render `search_select` as a text input (exact value) for
+  now; use the HTML/`dash-serve` or WASM targets for the async combobox.
+- The legacy `dash-shiny-worker` JSON-lines binary is still built for
+  protocol tests, but generated apps use direct extendr/PyO3 bindings.
 - Parameter controls are disabled in snapshot WASM mode; use server/hybrid
   mode for scope-changing parameters.
-- Shiny target currently emits Shiny for R using a worker subprocess per
-  session; direct extendr/PyO3 bindings and Shiny for Python are future work.
+- Shiny targets use direct extendr (R) and PyO3 (Python) bindings with
+  per-session handles; per-viewer credentials can be supplied through
+  `session$userData$dash_credentials` (R) / `session.user_data` (Python) or a
+  Bearer token in R, with environment fallback. Live warehouse integration
+  tests and RLS enforcement remain future work.
 - Layout uses a prototype CSS renderer rather than q2's HTML dashboard
   renderer.

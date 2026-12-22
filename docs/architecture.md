@@ -131,18 +131,21 @@ q2 (pampa, AST, LSP, render) ──► dash-q2-adapter ──► dash-ir
   (static `dash-semantics` + schema diagnostics). Used by `render_qmd` and
   `DashboardApp`/Shiny startup.
 
-### Planned
+### Shiny direct bindings (done) and remaining work
 
-- **Live database hardening / direct Shiny bindings / Shiny for Python.**
-  Live integration tests and per-viewer credential/RLS handling for external
-  readers (Databricks, PostgreSQL, ...), replace the worker subprocess with
-  extendr/PyO3 bindings for tighter integration, add a Python Shiny target.
+- **`dash-bindings` + `dash-r` (extendr) + `dash-python` (PyO3).** Shared
+  native session API over JSON/integer handles; generated Shiny for R and
+  Shiny for Python apps load the native library directly (no worker
+  subprocess), build layout-driven first-class component outputs and
+  `selection_<name>` inputs, and pass per-viewer credential overrides for
+  `${VAR}` URI placeholders. Remaining: live integration tests against
+  external readers and per-viewer RLS enforcement.
 
 - **`dash-static` (Rust).** Static HTML target using q2's renderer and the
   embedded Wasm runtime.
 
-- **`dash-shiny` (Rust + R/Python templates).** Generates the Shiny app; the
-  graph and planner remain in native `dash-runtime`, exposed with
+- **`dash-shiny` (Rust + R/Python generated apps).** Generates the Shiny
+  apps; the graph and planner remain in native `dash-runtime`, exposed with
   extendr/PyO3.
 
 - **`dash-wasm` (Rust → Wasm + minimal TS glue).** Exposes the runtime to the
