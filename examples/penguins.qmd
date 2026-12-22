@@ -1,0 +1,182 @@
+---
+title: "Palmer Penguins"
+subtitle: "344 penguins across three islands, 2007–2009 · embedded SQLite demo"
+sources:
+  local:
+    reader: "sqlite://:memory:"
+dimensions:
+  species: { from: "species" }
+  island: { from: "island" }
+  sex: { from: "sex" }
+  year: { from: "year" }
+models:
+  penguins:
+    sql: |
+      SELECT species, island, bill_length_mm, bill_depth_mm,
+             flipper_length_mm, body_mass_g, sex, year
+      FROM penguins_raw
+metrics:
+  penguins:
+    model: penguins
+    expr: "count(*)"
+    format: int
+    label: Penguins
+  species_count:
+    model: penguins
+    expr: "count(distinct species)"
+    format: int
+    label: Species
+  island_count:
+    model: penguins
+    expr: "count(distinct island)"
+    format: int
+    label: Islands
+  avg_mass:
+    model: penguins
+    expr: "round(avg(body_mass_g))"
+    format: int
+    label: Avg. body mass (g)
+  avg_flipper:
+    model: penguins
+    expr: "round(avg(flipper_length_mm))"
+    format: int
+    label: Avg. flipper (mm)
+---
+
+## {.sidebar}
+
+::: {.card title="About this dashboard"}
+
+This page is a **static, self-contained q2dash render** of the Palmer
+Penguins dataset. The 344 observations are embedded in an in-memory SQLite
+database seeded by `examples/penguins_init.sql`; the HTML has no external
+dependencies.
+
+**What to look at**
+
+- KPI cards summarise the whole colony.
+- The scatter plot shows how bill shape separates species.
+- Bar charts compare body mass and island counts.
+- Tables show the summary by species/sex and the heaviest birds.
+
+<small>Data: palmerpenguins (Gorman, Williams &amp; Fraser 2014).</small>
+
+:::
+
+## Row {height=16%}
+
+::: {.kpi metric="penguins" title="Penguins"}
+:::
+
+::: {.kpi metric="species_count" title="Species"}
+:::
+
+::: {.kpi metric="island_count" title="Islands"}
+:::
+
+::: {.kpi metric="avg_mass" title="Avg. body mass (g)"}
+:::
+
+::: {.kpi metric="avg_flipper" title="Avg. flipper (mm)"}
+:::
+
+## Row {height=40%}
+
+### Column {width=50%}
+
+```{ggsql}
+#| id: scatter
+#| title: "Bill length vs. bill depth by species"
+SELECT bill_length_mm, bill_depth_mm, species
+FROM {{models.penguins}}
+WHERE bill_length_mm IS NOT NULL AND bill_depth_mm IS NOT NULL
+VISUALISE bill_length_mm AS x, bill_depth_mm AS y, species AS color
+DRAW point
+```
+
+### Column {width=50%}
+
+```{ggsql}
+#| id: island_bar
+#| title: "Penguins by island and species"
+SELECT island, species, COUNT(*) AS penguins
+FROM {{models.penguins}}
+GROUP BY island, species
+VISUALISE island AS x, penguins AS y, species AS fill
+DRAW bar
+```
+
+## Row {height=38%}
+
+### Column {width=55%}
+
+```{ggsql}
+#| id: summary_table
+#| title: "Measurements by species and sex"
+SELECT species, sex, COUNT(*) AS penguins,
+       ROUND(AVG(body_mass_g), 0) AS avg_mass_g,
+       ROUND(AVG(bill_length_mm), 1) AS avg_bill_mm,
+       ROUND(AVG(flipper_length_mm), 1) AS avg_flipper_mm
+FROM {{models.penguins}}
+WHERE sex IS NOT NULL
+GROUP BY species, sex
+TABULATE species, sex, penguins, avg_mass_g, avg_bill_mm, avg_flipper_mm
+```
+
+### Column {width=45%}
+
+```{ggsql}
+#| id: mass_bar
+#| title: "Average body mass by species (g)"
+SELECT species, ROUND(AVG(body_mass_g), 0) AS avg_mass_g
+FROM {{models.penguins}}
+WHERE body_mass_g IS NOT NULL
+GROUP BY species
+VISUALISE species AS x, avg_mass_g AS y
+DRAW bar
+```
+
+## Row {height=34%}
+
+### Column {width=55%}
+
+```{ggsql}
+#| id: heaviest
+#| title: "Ten heaviest penguins"
+SELECT species, island, sex, year, body_mass_g,
+       flipper_length_mm, bill_length_mm, bill_depth_mm
+FROM {{models.penguins}}
+WHERE body_mass_g IS NOT NULL
+ORDER BY body_mass_g DESC
+LIMIT 10
+TABULATE species, island, sex, year, body_mass_g, flipper_length_mm, bill_length_mm, bill_depth_mm
+```
+
+### Column {width=45%}
+
+```{ggsql}
+#| id: year_trend
+#| title: "Average flipper length by year"
+SELECT year, species, ROUND(AVG(flipper_length_mm), 1) AS avg_flipper_mm
+FROM {{models.penguins}}
+WHERE flipper_length_mm IS NOT NULL
+GROUP BY year, species
+VISUALISE year AS x, avg_flipper_mm AS y, species AS color
+DRAW line
+```
+
+## Row
+
+::: {.card title="Try it yourself"}
+
+```sh
+q2dash render examples/penguins.qmd --init-sql examples/penguins_init.sql \
+  --output examples/penguins.html
+```
+
+Edit the QMD and run `q2dash preview examples/penguins.qmd --init-sql
+examples/penguins_init.sql` for live reload, or use the LSP server
+(`q2dash-lsp --init-sql examples/penguins_init.sql`) for diagnostics and
+schema-aware completion in your editor.
+
+:::

@@ -45,6 +45,10 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
 - `examples/retail.qmd`: end-to-end sample using an in-memory SQLite dataset;
   `cargo run -p dash-render --example render_retail` writes
   `examples/retail.html`.
+- `examples/penguins.qmd` + `examples/penguins_init.sql`: self-contained
+  Palmer Penguins showcase (5 KPI cards, scatter/bar/line plots and two
+  tables) with the 344-row dataset embedded in SQLite seed SQL; render it
+  with `q2dash render examples/penguins.qmd --init-sql examples/penguins_init.sql`.
 - `crates/dash-plan`: deterministic warehouse/cache/browser planner: policy
   parsing (TTL, byte sizes), `ChangeKind`, size/availability signals, extract
   budgets, escalation rules, inspectable plans and `explain()`. **Done.**
@@ -261,6 +265,10 @@ cargo run -p dash-render --example render_retail -- \
 # generic renderer: uses the source URI declared in the QMD frontmatter
 # (any ggsql reader; --init-sql only needed for an empty SQLite demo)
 cargo run -p dash-render --example render_qmd -- path/to/dashboard.qmd out.html
+
+# Palmer Penguins showcase (embedded data, KPIs, plots and tables)
+cargo run -p dash-mcp -- render examples/penguins.qmd \
+  --init-sql examples/penguins_init.sql --output examples/penguins.html
 ```
 
 Serve it interactively (inputs, plot-mark clicks/brush/hover and table clicks):
