@@ -162,6 +162,17 @@ impl PreviewState {
                 ),
             )
         })?;
+        if source.trim().is_empty() {
+            // Editors and fs::write() truncate before writing; never replace
+            // the last good render with an empty document from that window.
+            return Err(plain_build_error(
+                "empty_document",
+                format!(
+                    "{} is empty (or was truncated while saving)",
+                    self.config.dashboard_path.display()
+                ),
+            ));
+        }
         let dashboard = parse_dashboard_file(&self.config.dashboard_path)
             .map_err(|err| plain_build_error("parse_error", err.to_string()))?;
         let reader = open_dashboard_reader_with_env(&dashboard, &self.config.credentials)
@@ -497,14 +508,21 @@ fn watch_loop(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let mut relevant = is_relevant_path(&first);
-        let deadline = Instant::now() + debounce;
+        let mut deadline = Instant::now() + debounce;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
             }
             match receiver.recv_timeout(remaining) {
-                Ok(path) => relevant |= is_relevant_path(&path),
+                Ok(path) => {
+                    if is_relevant_path(&path) {
+                        // Quiet-period debounce: truncate+write (or an editor's
+                        // burst of saves) should produce one reload.
+                        relevant = true;
+                        deadline = Instant::now() + debounce;
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -1085,7 +1103,7 @@ VISUALISE region AS x, revenue AS y DRAW bar
         let addr = listener.local_addr().unwrap();
         let config = PreviewConfig::new(&qmd)
             .with_init_sql(&init)
-            .with_debounce(Duration::from_millis(40));
+            .with_debounce(Duration::from_millis(120));
         let server = PreviewServer::on_listener(config, listener).unwrap();
         let handle = server.handle();
         assert_eq!(handle.status(), PreviewStatus::Ok);
@@ -1131,6 +1149,20 @@ VISUALISE region AS x, revenue AS y DRAW bar
         assert!(
             page.contains("$100") && !page.contains("$175"),
             "state should survive reload: {page}"
+        );
+
+        // A transient truncate (empty file while an editor saves) must not
+        // replace the last good render with an empty dashboard.
+        fs::write(&qmd, "").unwrap();
+        let event = wait_event(&events, PreviewStatus::Error);
+        assert!(
+            event.text.contains("empty") || !event.diagnostics.is_empty(),
+            "empty-document diagnostic: {event:?}"
+        );
+        let page = http_get(addr, "/");
+        assert!(
+            page.contains("Preview v2") && page.contains("$100"),
+            "last good render should survive an empty file: {page}"
         );
 
         // Invalid schema: keep rendering the last good dashboard and report
@@ -1188,7 +1220,7 @@ VISUALISE region AS x, revenue AS y DRAW bar
         let addr = listener.local_addr().unwrap();
         let config = PreviewConfig::new(&qmd)
             .with_init_sql(&init)
-            .with_debounce(Duration::from_millis(40));
+            .with_debounce(Duration::from_millis(120));
         let server = PreviewServer::on_listener(config, listener).unwrap();
         thread::spawn(move || {
             let _ = server.serve();
@@ -1253,7 +1285,7 @@ VISUALISE region AS x, revenue AS y DRAW bar
         .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let config = PreviewConfig::new(&qmd).with_debounce(Duration::from_millis(40));
+        let config = PreviewConfig::new(&qmd).with_debounce(Duration::from_millis(120));
         let server = PreviewServer::on_listener(config, listener).unwrap();
         assert_eq!(server.handle().status(), PreviewStatus::Error);
         assert!(!server.handle().diagnostics().is_empty());
