@@ -200,6 +200,14 @@
   is font-independent) plus existing jsdom DOM/browserless tests and Shiny
   server tests; CI runs fmt, clippy `-D warnings`, workspace tests, WASM/Node,
   Shiny R/Python and coverage.
+- [x] Live preview (`dash-serve::PreviewServer` / `serve_preview` and the
+  `preview`/`preview_retail` examples): debounced `notify`/inotify watcher over
+  the QMD and referenced multi-file declarations, SSE `/api/events` pushing
+  `reload`/`diagnostics`, injected browser client, diagnostic overlay that
+  preserves the last good render on invalid edits, parameter/selection
+  carry-over across rebuilds, polling fallback if inotify is unavailable, and
+  `/api/status` for automation. Tested end-to-end (file write → watcher →
+  reload/SSE, state preserved across reload and error recovery).
 - [ ] Full q2 HTML/bslib renderer/SASS compilation instead of the
   bslib-compatible lightweight CSS layer.
 - [ ] Editor autocomplete/LSP server integration (diagnostics conversion is

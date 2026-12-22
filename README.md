@@ -76,8 +76,13 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   cookie-scoped session (`dash_session`: own parameters, selections,
   cache/extracts and cancellation); connections run concurrently over a
   shared reader, and rapid events cancel superseded evaluations.
-  `DASH_MAX_SESSIONS` caps active sessions. **Server-backed interactivity
-  done.**
+  `DASH_MAX_SESSIONS` caps active sessions. `PreviewServer` / `serve_preview`
+  add a live-reload mode: a debounced `notify`/inotify watcher (with a polling
+  fallback when inotify is unavailable) reloads the dashboard, streams
+  `reload`/`diagnostics` events over `/api/events` (SSE), injects a browser
+  client, keeps the last good render behind a diagnostic overlay on invalid
+  edits, and carries parameters/selections across reloads when they still
+  apply. **Server-backed interactivity done.**
 - `crates/dash-schema`: schema-aware validation against the live reader:
   zero-row probes (`SELECT * FROM (<sql>) alias WHERE 1 = 0`) validate model
   SQL, selection dimension expressions against filtered models, metric
@@ -236,6 +241,18 @@ Serve it interactively (inputs, plot-mark clicks/brush/hover and table clicks):
 ```sh
 cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080
 # open http://127.0.0.1:8080
+```
+
+Live-preview while editing (file watcher with `notify`/inotify, automatic
+browser reload over SSE, diagnostic overlay that keeps the last good render):
+
+```sh
+# retail multi-file example: watches the QMD + examples/shared files
+cargo run -p dash-serve --example preview_retail -- 127.0.0.1:8080
+
+# any dashboard QMD (add --init-sql for in-memory SQLite demos)
+cargo run -p dash-serve --example preview -- path/to/dashboard.qmd 127.0.0.1:8080 \
+  --init-sql target/retail-preview-init.sql
 ```
 
 Test the client-side WASM selection runtime in Node (uses `ggsql-wasm` from

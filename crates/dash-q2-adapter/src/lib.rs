@@ -22,8 +22,8 @@ use yaml_rust2::Yaml;
 
 pub mod diagnostics;
 pub use diagnostics::{
-    DashCatalog, LspDiagnostic, LspRange, format_diagnostics, install_error_catalog,
-    to_lsp_diagnostics, to_quarto_messages,
+    DashCatalog, LspCodeDescription, LspDiagnostic, LspPosition, LspRange, format_diagnostics,
+    install_error_catalog, to_lsp_diagnostics, to_quarto_messages,
 };
 
 /// Convert q2 metadata to plain JSON without markdown escaping.

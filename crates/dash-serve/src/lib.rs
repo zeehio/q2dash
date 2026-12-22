@@ -23,6 +23,11 @@ use ggsql::array_util::value_to_string;
 use ggsql::reader::{DialectRef, Reader, SqlDialect};
 use serde::Deserialize;
 
+mod preview;
+pub use preview::{
+    PreviewConfig, PreviewEvent, PreviewHandle, PreviewServer, PreviewStatus, serve_preview,
+};
+
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
     #[error("runtime error: {0}")]
@@ -66,6 +71,13 @@ pub enum StateEvent {
         name: String,
     },
     ClearSelections,
+}
+
+/// User-chosen parameters and selections captured from a [`DashboardApp`].
+#[derive(Debug, Clone, Default)]
+pub struct AppStateSnapshot {
+    pub params: BTreeMap<String, serde_json::Value>,
+    pub selections: BTreeMap<String, dash_pred::SelectionValue>,
 }
 
 /// A single interactive dashboard session: runtime state + executor (and its
@@ -128,6 +140,31 @@ impl<R: Reader> DashboardApp<R> {
 
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
+    }
+
+    /// Snapshot the user-chosen state (parameters and selections) so a live
+    /// preview can carry it across a rebuild.
+    pub fn state_snapshot(&self) -> AppStateSnapshot {
+        AppStateSnapshot {
+            params: self.runtime.params().clone(),
+            selections: self.runtime.selections().clone(),
+        }
+    }
+
+    /// Re-apply a snapshot from an earlier build. Parameters or selections
+    /// that no longer exist (or no longer accept the old value) are skipped.
+    pub fn restore_state(&mut self, snapshot: &AppStateSnapshot) -> Result<(), ServeError> {
+        for (name, value) in &snapshot.params {
+            let _ = self.runtime.set_param(name, value.clone());
+        }
+        for (name, value) in &snapshot.selections {
+            let _ = self.runtime.set_selection(name, value.clone());
+        }
+        match self.executor.evaluate(&self.runtime, ChangeKind::Initial) {
+            Ok(_) => Ok(()),
+            Err(ExecError::Cancelled) => Err(ServeError::Cancelled),
+            Err(err) => Err(ServeError::Exec(err)),
+        }
     }
 
     pub fn executor(&self) -> &Executor<R> {

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 dash-exec = { path = "../dash-exec" }
 dash-ir = { path = "../dash-ir" }
+dash-q2-adapter = { path = "../dash-q2-adapter" }
 dash-pred = { path = "../dash-pred" }
 dash-render = { path = "../dash-render" }
 dash-runtime = { path = "../dash-runtime" }
@@ -14,7 +15,9 @@ dash-schema = { path = "../dash-schema" }
 ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+serde_yaml.workspace = true
 thiserror.workspace = true
+notify = "9"
 
 [features]
 default = []
@@ -22,5 +25,4 @@ duckdb = ["ggsql/duckdb"]
 parquet = ["ggsql/parquet"]
 
 [dev-dependencies]
-dash-q2-adapter = { path = "../dash-q2-adapter" }
 dash-semantics = { path = "../dash-semantics" }
