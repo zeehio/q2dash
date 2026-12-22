@@ -28,17 +28,17 @@ jobs:
         working-directory: q2-dash
     steps:
       - name: Check out q2-dash
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           path: q2-dash
       - name: Check out pinned ggsql
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: posit-dev/ggsql
           ref: ${{ env.GGSQL_COMMIT }}
           path: ggsql
       - name: Check out pinned q2
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: quarto-dev/q2
           ref: ${{ env.Q2_COMMIT }}
@@ -50,7 +50,7 @@ jobs:
             build-essential clang cmake pkg-config libssl-dev \
             libfontconfig1 fonts-dejavu-core
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
       - name: Install tree-sitter-cli (needed by ggsql build script)
@@ -62,7 +62,7 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: q2-dash -> target
           cache-on-failure: true
@@ -89,17 +89,17 @@ jobs:
         working-directory: q2-dash
     steps:
       - name: Check out q2-dash
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           path: q2-dash
       - name: Check out pinned ggsql
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: posit-dev/ggsql
           ref: ${{ env.GGSQL_COMMIT }}
           path: ggsql
       - name: Check out pinned q2
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: quarto-dev/q2
           ref: ${{ env.Q2_COMMIT }}
@@ -111,13 +111,13 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: q2-dash/crates/dash-wasm/package-lock.json
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: q2-dash -> target
           cache-on-failure: true
@@ -144,17 +144,17 @@ jobs:
         working-directory: q2-dash
     steps:
       - name: Check out q2-dash
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           path: q2-dash
       - name: Check out pinned ggsql
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: posit-dev/ggsql
           ref: ${{ env.GGSQL_COMMIT }}
           path: ggsql
       - name: Check out pinned q2
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: quarto-dev/q2
           ref: ${{ env.Q2_COMMIT }}
@@ -166,7 +166,7 @@ jobs:
             build-essential clang cmake pkg-config libssl-dev \
             libfontconfig1 fonts-dejavu-core
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
       - name: Install tree-sitter-cli (needed by ggsql build script)
@@ -177,12 +177,12 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: q2-dash -> target
           cache-on-failure: true
       - name: Set up R
-        uses: r-lib/actions/setup-r@v2
+        uses: r-lib/actions/setup-r@v2.14.1
         with:
           r-version: release
           use-public-rspm: true
@@ -203,17 +203,17 @@ jobs:
         working-directory: q2-dash
     steps:
       - name: Check out q2-dash
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           path: q2-dash
       - name: Check out pinned ggsql
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: posit-dev/ggsql
           ref: ${{ env.GGSQL_COMMIT }}
           path: ggsql
       - name: Check out pinned q2
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: quarto-dev/q2
           ref: ${{ env.Q2_COMMIT }}
@@ -225,7 +225,7 @@ jobs:
             build-essential clang cmake pkg-config libssl-dev \
             libfontconfig1 fonts-dejavu-core
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
       - name: Install tree-sitter-cli (needed by ggsql build script)
@@ -236,9 +236,11 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy, llvm-tools-preview
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
+        uses: taiki-e/install-action@v2.91.6
+        with:
+          tool: cargo-llvm-cov
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: q2-dash -> target
           cache-on-failure: true
@@ -264,7 +266,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           cat coverage.txt
       - name: Upload coverage report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: coverage-report
           path: |
