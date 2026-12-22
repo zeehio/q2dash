@@ -21,6 +21,7 @@
 
   const SPECIES_ORDER = ["Adelie", "Chinstrap", "Gentoo"];
   const ISLAND_ORDER = ["Biscoe", "Dream", "Torgersen"];
+  const ALL_YEARS = ["2007", "2008", "2009"];
   const COLORS = {
     Adelie: "#0067a5",
     Chinstrap: "#f38400",
@@ -31,7 +32,12 @@
   const AXIS_TEXT = "#4d4d4d";
   const GRID = "#ffffff";
   const PLOT_BG = "#ebebeb";
-  const state = { species: new Set(), island: new Set(), sex: "", year: "" };
+  const state = {
+    species: new Set(),
+    island: new Set(),
+    sex: "",
+    years: new Set(ALL_YEARS),
+  };
 
   const hasValue = (value) =>
     value !== null && value !== undefined && value !== "" && value !== "NA";
@@ -48,7 +54,7 @@
     if (useSpecies && state.species.size && !state.species.has(row.species)) return false;
     if (useIsland && state.island.size && !state.island.has(row.island)) return false;
     if (useSex && state.sex && row.sex !== state.sex) return false;
-    if (useYear && state.year && String(row.year) !== state.year) return false;
+    if (useYear && !state.years.has(String(row.year))) return false;
     return true;
   };
   const toggleValue = (set, value) => {
@@ -66,7 +72,7 @@
     state.species.size > 0 ||
     state.island.size > 0 ||
     state.sex !== "" ||
-    state.year !== "";
+    state.years.size !== ALL_YEARS.length;
   const speciesColor = (species) => COLORS[species] || FALLBACK_COLOR;
   const escapeXml = (value) =>
     String(value)
@@ -247,18 +253,29 @@
   const selectorElements = { sex: null, year: null };
 
   function setupSelectors() {
-    for (const [param, key] of [
-      ["sex_filter", "sex"],
-      ["year_filter", "year"],
-    ]) {
-      const element = document.querySelector(`select[data-param="${param}"]`);
-      if (!element) continue;
-      element.disabled = false;
-      selectorElements[key] = element;
-      const value = element.value || "all";
-      state[key] = value === "all" ? "" : value;
-      element.addEventListener("change", () => {
-        state[key] = element.value === "all" ? "" : element.value;
+    const sex = document.querySelector('select[data-param="sex_filter"]');
+    if (sex) {
+      sex.disabled = false;
+      selectorElements.sex = sex;
+      state.sex = sex.value && sex.value !== "all" ? sex.value : "";
+      sex.addEventListener("change", () => {
+        state.sex = sex.value === "all" ? "" : sex.value;
+        renderAll();
+      });
+    }
+    const year = document.querySelector('select[data-param="year_filter"]');
+    if (year) {
+      year.disabled = false;
+      selectorElements.year = year;
+      const selectedYears = () =>
+        new Set(
+          Array.from(year.options)
+            .filter((option) => option.selected)
+            .map((option) => option.value),
+        );
+      state.years = selectedYears();
+      year.addEventListener("change", () => {
+        state.years = selectedYears();
         renderAll();
       });
     }
@@ -266,7 +283,11 @@
 
   function syncSelectors() {
     if (selectorElements.sex) selectorElements.sex.value = state.sex || "all";
-    if (selectorElements.year) selectorElements.year.value = state.year || "all";
+    if (selectorElements.year) {
+      for (const option of selectorElements.year.options) {
+        option.selected = state.years.has(option.value);
+      }
+    }
   }
 
   function setupToolbar() {
@@ -283,7 +304,7 @@
       state.species.clear();
       state.island.clear();
       state.sex = "";
-      state.year = "";
+      state.years = new Set(ALL_YEARS);
       renderAll();
     });
     hint = document.createElement("span");
@@ -369,15 +390,18 @@
         renderAll();
       });
     }
-    if (state.year) {
-      addChip("year", state.year, () => {
-        state.year = "";
+    if (state.years.size !== ALL_YEARS.length) {
+      const label = state.years.size
+        ? sortedValues(state.years, ALL_YEARS).join(", ")
+        : "none";
+      addChip("year", label, () => {
+        state.years = new Set(ALL_YEARS);
         renderAll();
       });
     }
     clearButton.disabled = !hasSelection();
     hint.textContent = !hasSelection()
-      ? "Click scatter points or island bars to cross-filter; use the Sex and Year selectors in the sidebar."
+      ? "Click scatter points or island bars to cross-filter; use the Sex and Years selectors in the sidebar."
       : `Showing ${formatInt(filteredCount)} of ${formatInt(rows.length)} penguins.`;
   }
 

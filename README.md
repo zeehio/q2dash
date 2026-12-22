@@ -50,7 +50,7 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   tables) with the 344-row dataset embedded in SQLite seed SQL. Two declared
   toggle selections (`species_pick` from scatter clicks, `island_pick` from
   island bar clicks; click several points/bars to combine values) plus Sex and
-  Year sidebar selectors cross-filter the KPIs, plots and tables; for server/WASM
+  multi-year sidebar selectors cross-filter the KPIs, plots and tables; for server/WASM
   interactivity use `q2dash preview`/`q2dash render`, and for the
   self-contained offline HTML `examples/penguins_offline.mjs` injects the
   embedded rows and `examples/penguins_offline.js` (same two selections,
