@@ -18,9 +18,7 @@ cargo llvm-cov --workspace --all-targets \
 cargo llvm-cov report \
   --ignore-filename-regex "$IGNORE" \
   --html --output-dir target/coverage/html
-cargo llvm-cov report \
-  --ignore-filename-regex "$IGNORE" \
-  --text > target/coverage/coverage.txt
+python3 scripts/lcov_summary.py target/coverage/lcov.info > target/coverage/coverage.txt
 cat target/coverage/coverage.txt
 echo
 echo "HTML report: target/coverage/html/index.html"

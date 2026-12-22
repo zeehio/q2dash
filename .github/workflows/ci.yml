@@ -252,9 +252,7 @@ jobs:
           cargo llvm-cov report \
             --ignore-filename-regex "$IGNORE_REGEX" \
             --html --output-dir coverage-html
-          cargo llvm-cov report \
-            --ignore-filename-regex "$IGNORE_REGEX" \
-            --text > coverage.txt
+          python3 scripts/lcov_summary.py lcov.info > coverage.txt
       - name: Add coverage summary
         run: |
           {
