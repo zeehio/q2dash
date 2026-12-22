@@ -23,6 +23,8 @@ jobs:
   rust:
     name: Rust (fmt, clippy, tests, examples)
     runs-on: ubuntu-latest
+    env:
+      LD_LIBRARY_PATH: /usr/lib/R/lib
     defaults:
       run:
         working-directory: q2-dash
@@ -48,7 +50,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential clang cmake pkg-config libssl-dev \
-            libfontconfig1 fonts-dejavu-core
+            libfontconfig1 fonts-dejavu-core r-base-core r-base-dev python3-dev
       - name: Set up Node.js
         uses: actions/setup-node@v7.2.0
         with:
@@ -137,7 +139,7 @@ jobs:
           test -f target/dash-assets/ggsql-wasm/ggsql.js
 
   shiny:
-    name: Shiny for R (worker + testServer)
+    name: Shiny for R and Python (direct bindings + testServer)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -164,7 +166,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential clang cmake pkg-config libssl-dev \
-            libfontconfig1 fonts-dejavu-core
+            libfontconfig1 fonts-dejavu-core r-base-core r-base-dev python3-dev
       - name: Set up Node.js
         uses: actions/setup-node@v7.2.0
         with:
@@ -187,17 +189,31 @@ jobs:
           r-version: release
           use-public-rspm: true
       - name: Install R packages
-        run: Rscript -e 'install.packages(c("shiny", "jsonlite", "processx"))'
-      - name: Build worker and generate Shiny app
+        run: Rscript -e 'install.packages(c("shiny", "jsonlite"))'
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install Shiny for Python
+        run: python3 -m pip install shiny
+      - name: Build direct R/Python binding libraries and generate apps
+        env:
+          PYO3_PYTHON: python3
         run: |
-          cargo build -p dash-shiny --bin dash-shiny-worker
+          cargo build -p dash-r
+          cargo build -p dash-python
           cargo run -p dash-shiny --example generate_retail
-      - name: Run Shiny server test
+          cargo run -p dash-shiny --example generate_retail_python
+      - name: Run Shiny for R server test
         run: Rscript crates/dash-shiny/tests/shiny_server_test.R target/shiny-retail
+      - name: Run Shiny for Python server test
+        run: python3 crates/dash-shiny/tests/shiny_python_test.py target/shiny-retail-py
 
   coverage:
     name: Rust code coverage
     runs-on: ubuntu-latest
+    env:
+      LD_LIBRARY_PATH: /usr/lib/R/lib
     defaults:
       run:
         working-directory: q2-dash
@@ -223,7 +239,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential clang cmake pkg-config libssl-dev \
-            libfontconfig1 fonts-dejavu-core
+            libfontconfig1 fonts-dejavu-core r-base-core r-base-dev python3-dev
       - name: Set up Node.js
         uses: actions/setup-node@v7.2.0
         with:

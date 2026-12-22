@@ -1,9 +1,14 @@
-//! Generate a real Shiny (R) app for the retail example.
+//! Generate a real Shiny for R app using direct extendr bindings for the
+//! retail example.
 //!
-//! Build the worker and generate the app:
-//!   cargo build -p dash-shiny --bin dash-shiny-worker
+//! Build the native binding library and generate the app:
+//!   RUSTFLAGS='-C target-feature=-crt-static' cargo build -p dash-r   # only needed on musl
 //!   cargo run -p dash-shiny --example generate_retail
 //!   Rscript -e 'shiny::runApp("target/shiny-retail", port = 8080, launch.browser = FALSE)'
+//!
+//! The `RUSTFLAGS` workaround is only for the Alpine/musl development phone;
+//! on glibc Linux and macOS `cargo build -p dash-r` produces a loadable cdylib
+//! directly.
 
 use std::path::PathBuf;
 
@@ -36,14 +41,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("dashboard validation failed".into());
     }
 
-    let worker_binary = std::env::args()
+    let native_library = std::env::args()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("target/debug/dash-shiny-worker"));
-    if !worker_binary.is_file() {
+        .unwrap_or_else(|| root.join("target/debug/libdash_r.so"));
+    if !native_library.is_file() {
         return Err(format!(
-            "missing worker binary {}; run `cargo build -p dash-shiny --bin dash-shiny-worker` first",
-            worker_binary.display()
+            "missing native binding library {}; run `cargo build -p dash-r` first (on musl use RUSTFLAGS='-C target-feature=-crt-static')",
+            native_library.display()
         )
         .into());
     }
@@ -57,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_r = generate_shiny_app(
         &dashboard,
         &ShinyTargetOptions {
-            worker_binary,
+            native_library,
             init_sql: Some(init_sql),
             title: None,
         },

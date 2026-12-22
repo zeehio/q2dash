@@ -1,9 +1,10 @@
-# Server-side integration test for the generated Shiny app (run after
+# Server-side integration test for the generated Shiny for R app (run after
 # `cargo run -p dash-shiny --example generate_retail`):
 #   Rscript crates/dash-shiny/tests/shiny_server_test.R target/shiny-retail
 #
-# Uses shiny::testServer so no browser is required. It exercises initial
-# render, native parameter input, table-cell selection event and clear button.
+# Uses shiny::testServer so no browser is required. It exercises direct
+# extendr bindings, first-class plot/table/KPI outputs, native parameter input,
+# first-class selection_<name> input and the clear button.
 
 args <- commandArgs(trailingOnly = TRUE)
 app_dir <- if (length(args) >= 1) args[1] else "target/shiny-retail"
@@ -16,36 +17,66 @@ check <- function(condition, message) {
   if (!isTRUE(condition)) stop(paste("assertion failed:", message))
 }
 
+# Per-viewer credentials hook: session$userData and Bearer token mapping.
+hook_creds <- viewer_credentials(list(
+  userData = list(dash_credentials = list(DATABRICKS_HOST = "viewer-host")),
+  request = list()
+))
+check(identical(hook_creds$DATABRICKS_HOST, "viewer-host"), "userData credentials hook")
+bearer_creds <- viewer_credentials(list(
+  userData = list(),
+  request = list(HTTP_AUTHORIZATION = "Bearer viewer-token")
+))
+check(identical(bearer_creds$DATABRICKS_TOKEN, "viewer-token"), "Bearer token becomes DATABRICKS_TOKEN")
+
 testServer(server, {
   session$flushReact()
-  html <- paste(output$dashboard_content, collapse = "")
-  check(grepl("$550", html, fixed = TRUE), "initial revenue KPI")
+  layout_html <- paste(output$dashboard_content, collapse = "")
+  check(grepl("out_trend", layout_html, fixed = TRUE), "layout has trend output")
+  check(grepl("out_detail", layout_html, fixed = TRUE), "layout has detail output")
+  check(grepl("out_layout_1_children_0", layout_html, fixed = TRUE), "layout has KPI output")
 
+  plot_html <- paste(output$out_trend, collapse = "")
+  check(grepl("<svg", plot_html, fixed = TRUE), "plot is a first-class Shiny output")
+  check(grepl("data-dash-mark", plot_html, fixed = TRUE), "plot marks annotated")
+  table_html <- paste(output$out_detail, collapse = "")
+  check(grepl("<table", table_html, fixed = TRUE), "table is a first-class Shiny output")
+  kpi_html <- paste(output$out_layout_1_children_0, collapse = "")
+  check(grepl("$550", kpi_html, fixed = TRUE), "KPI output renders revenue")
+
+  # Native parameter input updates component outputs separately.
   session$setInputs(param_region = "South")
   session$flushReact()
-  html <- paste(output$dashboard_content, collapse = "")
-  check(grepl("$200", html, fixed = TRUE), "South parameter revenue KPI")
-  check(!grepl(">300<", html, fixed = TRUE), "North rows filtered by parameter")
+  table_html <- paste(output$out_detail, collapse = "")
+  kpi_html <- paste(output$out_layout_1_children_0, collapse = "")
+  check(grepl("$200", kpi_html, fixed = TRUE), "South parameter revenue KPI")
+  check(grepl(">75</td>", table_html, fixed = TRUE), "South rows rendered")
+  check(!grepl(">300</td>", table_html, fixed = TRUE), "North rows filtered by parameter")
 
+  # First-class selection_region_pick input updates outputs and chips.
   session$setInputs(param_region = "all")
   session$flushReact()
-  session$setInputs(selection_event = list(
-    name = "region_pick",
+  session$setInputs(selection_region_pick = list(
+    kind = "tuples",
     columns = list("region"),
     rows = list(list("North")),
     nonce = 1
   ))
   session$flushReact()
-  html <- paste(output$dashboard_content, collapse = "")
-  check(grepl("$350", html, fixed = TRUE), "North selection revenue KPI")
-  check(grepl(">300<", html, fixed = TRUE), "North rows shown after selection")
-  check(!grepl(">75<", html, fixed = TRUE), "South rows filtered by selection")
+  kpi_html <- paste(output$out_layout_1_children_0, collapse = "")
+  table_html <- paste(output$out_detail, collapse = "")
+  chips_html <- paste(output$selection_chips, collapse = "")
+  check(grepl("$350", kpi_html, fixed = TRUE), "North selection revenue KPI")
+  check(grepl(">300</td>", table_html, fixed = TRUE), "North rows shown after selection")
+  check(!grepl(">75</td>", table_html, fixed = TRUE), "South rows filtered by selection")
+  check(grepl("region_pick", chips_html, fixed = TRUE), "selection chip output shown")
 
   session$setInputs(clear_selections = 1)
   session$flushReact()
-  html <- paste(output$dashboard_content, collapse = "")
-  check(grepl("$550", html, fixed = TRUE), "cleared selection restores total")
-  check(grepl(">75<", html, fixed = TRUE), "cleared selection restores South rows")
+  kpi_html <- paste(output$out_layout_1_children_0, collapse = "")
+  table_html <- paste(output$out_detail, collapse = "")
+  check(grepl("$550", kpi_html, fixed = TRUE), "cleared selection restores total")
+  check(grepl(">75</td>", table_html, fixed = TRUE), "cleared selection restores South rows")
 })
 
 cat("Shiny app server test passed\n")
