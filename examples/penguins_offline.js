@@ -69,6 +69,99 @@
   const component = (id) =>
     document.querySelector(`.component-output[data-component="${id}"]`);
 
+  // Source downloads: plain files plus a tiny stored-ZIP writer (no server or
+  // third-party library needed to hand the audience the QMD/SQL/JS sources).
+  const sourcePayloadElement = document.getElementById("dash-penguins-sources");
+  const sourceFiles = sourcePayloadElement
+    ? JSON.parse(sourcePayloadElement.textContent || "{}").files || []
+    : [];
+  const CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let value = n;
+      for (let k = 0; k < 8; k += 1) {
+        value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+      }
+      table[n] = value >>> 0;
+    }
+    return table;
+  })();
+  function crc32(bytes) {
+    let crc = 0xffffffff;
+    for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+  function createZip(files) {
+    const encoder = new TextEncoder();
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const file of files) {
+      const nameBytes = encoder.encode(file.name);
+      const dataBytes = encoder.encode(file.content);
+      const checksum = crc32(dataBytes);
+      const local = new Uint8Array(30 + nameBytes.length);
+      const localView = new DataView(local.buffer);
+      localView.setUint32(0, 0x04034b50, true);
+      localView.setUint16(4, 20, true);
+      localView.setUint16(6, 0x0800, true); // UTF-8 names
+      localView.setUint16(10, 0, true); // stored (no compression)
+      localView.setUint16(12, 0x21, true); // 1980-01-01
+      localView.setUint32(14, checksum, true);
+      localView.setUint32(18, dataBytes.length, true);
+      localView.setUint32(22, dataBytes.length, true);
+      localView.setUint16(26, nameBytes.length, true);
+      local.set(nameBytes, 30);
+      localParts.push(local, dataBytes);
+
+      const central = new Uint8Array(46 + nameBytes.length);
+      const centralView = new DataView(central.buffer);
+      centralView.setUint32(0, 0x02014b50, true);
+      centralView.setUint16(4, 20, true);
+      centralView.setUint16(6, 20, true);
+      centralView.setUint16(8, 0x0800, true);
+      centralView.setUint16(12, 0, true);
+      centralView.setUint16(14, 0x21, true);
+      centralView.setUint32(16, checksum, true);
+      centralView.setUint32(20, dataBytes.length, true);
+      centralView.setUint32(24, dataBytes.length, true);
+      centralView.setUint16(28, nameBytes.length, true);
+      centralView.setUint32(42, offset, true);
+      central.set(nameBytes, 46);
+      centralParts.push(central);
+      offset += local.length + dataBytes.length;
+    }
+    let centralSize = 0;
+    for (const part of centralParts) centralSize += part.length;
+    const end = new Uint8Array(22);
+    const endView = new DataView(end.buffer);
+    endView.setUint32(0, 0x06054b50, true);
+    endView.setUint16(8, files.length, true);
+    endView.setUint16(10, files.length, true);
+    endView.setUint32(12, centralSize, true);
+    endView.setUint32(16, offset, true);
+    const out = new Uint8Array(offset + centralSize + end.length);
+    let position = 0;
+    for (const part of [...localParts, ...centralParts, end]) {
+      out.set(part, position);
+      position += part.length;
+    }
+    return out;
+  }
+  function downloadBytes(filename, content, type) {
+    const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
+    const blob = new Blob([bytes], { type });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
   function formatInt(value) {
     if (value === null || !Number.isFinite(value)) return "—";
     return Math.round(value).toLocaleString("en-US");
@@ -163,6 +256,36 @@
     hint.className = "dash-offline-hint";
     hint.setAttribute("aria-live", "polite");
     toolbar.append(chipHost, clearButton, hint);
+
+    if (sourceFiles.length) {
+      const downloads = document.createElement("span");
+      downloads.className = "dash-offline-downloads";
+      const addDownload = (label, filename, payload, type) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.addEventListener("click", () => {
+          const content = typeof payload === "function" ? payload() : payload;
+          downloadBytes(filename, content, type);
+        });
+        downloads.appendChild(button);
+      };
+      const qmd = sourceFiles.find((file) => file.name.endsWith(".qmd"));
+      const sql = sourceFiles.find((file) => file.name.endsWith(".sql"));
+      if (qmd) {
+        addDownload("Download .qmd", qmd.name.split("/").pop(), qmd.content, "text/markdown");
+      }
+      if (sql) {
+        addDownload("Download .sql", sql.name.split("/").pop(), sql.content, "application/sql");
+      }
+      addDownload(
+        "Download source .zip",
+        "penguins-dashboard-source.zip",
+        () => createZip(sourceFiles),
+        "application/zip",
+      );
+      toolbar.appendChild(downloads);
+    }
     const layout = document.querySelector(".layout");
     if (layout && layout.parentNode) {
       layout.parentNode.insertBefore(toolbar, layout);

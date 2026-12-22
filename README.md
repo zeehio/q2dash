@@ -54,7 +54,8 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   interactivity use `q2dash preview`/`q2dash render`, and for the
   self-contained offline HTML `examples/penguins_offline.mjs` injects the
   embedded rows and `examples/penguins_offline.js` (same two selections,
-  client-side, no server or WASM needed).
+  client-side, no server or WASM needed), plus download buttons for the QMD,
+  SQL seed and a source `.zip`.
 - `crates/dash-plan`: deterministic warehouse/cache/browser planner: policy
   parsing (TTL, byte sizes), `ChangeKind`, size/availability signals, extract
   budgets, escalation rules, inspectable plans and `explain()`. **Done.**

@@ -77,6 +77,9 @@ dependencies.
   and outliers); the stacked bars compare island counts.
 - Tables show the summary by species/sex and the heaviest birds.
 
+Use the **Download .qmd**, **Download .sql** and **Download source .zip**
+buttons above the dashboard to take the source with you.
+
 <small>Data: palmerpenguins (Gorman, Williams &amp; Fraser 2014).</small>
 
 :::

@@ -107,6 +107,31 @@ if (rows.length !== 344) {
   throw new Error(`expected 344 penguin rows, parsed ${rows.length}`);
 }
 const script = fs.readFileSync(scriptPath, "utf8");
+const qmdPath = path.join(here, "penguins.qmd");
+const mjsPath = fileURLToPath(import.meta.url);
+const readme = `Palmer Penguins q2dash dashboard source
+========================================
+
+Files:
+  examples/penguins.qmd          declarative dashboard (models, selections, layout, ggsql plots/tables)
+  examples/penguins_init.sql     embedded Palmer Penguins rows (344 observations)
+  examples/penguins_offline.js   offline cross-filter layer (no server/WASM needed)
+  examples/penguins_offline.mjs  injects the rows + offline layer into the static render
+
+Render the static HTML:
+  q2dash render examples/penguins.qmd --init-sql examples/penguins_init.sql --output examples/penguins.html
+  node examples/penguins_offline.mjs
+
+Or serve it with live reload / server-backed selections:
+  q2dash preview examples/penguins.qmd --init-sql examples/penguins_init.sql
+`;
+const sourceFiles = [
+  { name: "examples/penguins.qmd", content: fs.readFileSync(qmdPath, "utf8") },
+  { name: "examples/penguins_init.sql", content: fs.readFileSync(sqlPath, "utf8") },
+  { name: "examples/penguins_offline.js", content: script },
+  { name: "examples/penguins_offline.mjs", content: fs.readFileSync(mjsPath, "utf8") },
+  { name: "README.txt", content: readme },
+];
 let html = fs.readFileSync(htmlPath, "utf8");
 
 // Make reruns idempotent: replace a previously injected block if present.
@@ -118,6 +143,7 @@ if (html.includes(START)) {
 }
 
 const payload = JSON.stringify({ columns: COLUMNS, rows }).replaceAll("<", "\\u003c");
+const sourcesJson = JSON.stringify({ files: sourceFiles }).replaceAll("<", "\\u003c");
 const injection = `
 ${START}
 <style>
@@ -128,8 +154,11 @@ ${START}
 .dash-offline-point:focus, .dash-offline-bar:focus { outline: none; }
 .dash-offline-point:focus-visible, .dash-offline-bar:focus-visible { stroke: #111111; stroke-width: 3; }
 .dash-offline-selected { filter: drop-shadow(0 0 3px rgba(0, 103, 165, 0.9)); }
+.dash-offline-downloads { display: inline-flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.dash-offline-downloads a, .dash-offline-downloads button { text-decoration: none; }
 </style>
 <script type="application/json" id="dash-penguins-data">${payload}</script>
+<script type="application/json" id="dash-penguins-sources">${sourcesJson}</script>
 <script>${script}</script>
 ${END}
 `;
