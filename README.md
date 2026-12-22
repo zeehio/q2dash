@@ -140,7 +140,9 @@ crates/
 - Alpine Linux aarch64 locally (`clang`, `lld`, `mold`, `cmake`, `pkgconf`,
   `openssl-dev`, `sqlite-dev`, Node 24); CI runs on `ubuntu-latest` with
   `build-essential`, `clang`, `cmake`, `pkg-config`, `libssl-dev`,
-  `libfontconfig1` and `fonts-dejavu-core`.
+  `libfontconfig1` and `fonts-dejavu-core`, plus Node 22 and `tree-sitter-cli`
+  (`npm install -g tree-sitter-cli`) because ggsql's `tree-sitter-ggsql` build
+  script regenerates its parser.
 
 ## CI and coverage
 
