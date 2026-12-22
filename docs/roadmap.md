@@ -152,8 +152,17 @@
   expressions against filtered models, metric expressions, parameter choice
   queries and component ggsql/SQL; `validate_all` merges static + schema
   diagnostics; used in `render_qmd` and `DashboardApp`/Shiny startup.
-- [ ] Schema-aware editor integration (q2 LSP diagnostics/autocomplete) and
-  explicit column/type checks for ggsql mapping aesthetics beyond SQL probing.
+- [x] Schema-aware editor integration via the standalone stdio LSP server
+  (`crates/dash-lsp`, binary `q2dash-lsp`): push diagnostics with q2 source
+  spans and catalog codes, debounced background live/snapshot validation,
+  parse/frontmatter diagnostics, and completion for frontmatter keys/reference
+  values, `{{...}}` templates, SQL tables/columns/aliases/model outputs,
+  ggsql marks/aesthetics/keywords and SQL keywords/functions. Supports
+  full document sync, `didSave`, `didClose` clearing and
+  `workspace/didChangeWatchedFiles` refresh. Documented in `docs/lsp.md` and
+  tested at unit and process level (`tests/lsp_stdio.rs`).
+- [ ] Explicit column/type checks for ggsql mapping aesthetics beyond SQL
+  probing.
 - [ ] Live integration tests against non-SQLite readers.
 - [x] TTL expiry enforcement in the executor loop (`dash-exec` purges expired
   cache entries and their extracts; stale cache is never used even before
@@ -236,9 +245,10 @@
 - [ ] Graphical webapp authoring UI (lower priority than MCP/Skill).
 - [ ] Full q2 HTML/bslib renderer/SASS compilation instead of the
   bslib-compatible lightweight CSS layer.
-- [ ] Editor autocomplete/LSP server integration (diagnostics conversion is
-  ready), collaboration (CRDT document state), static serverless export and
-  deployment (Posit Connect), benchmarks.
+- [ ] Editor LSP extras beyond diagnostics/completion (hover, go-to-definition,
+  rename, formatting, document symbols, incremental sync), collaboration
+  (CRDT document state), static serverless export and deployment (Posit
+  Connect), benchmarks.
 
 ## Risks
 

@@ -17,6 +17,7 @@ members = [
     "crates/dash-r",
     "crates/dash-python",
     "crates/dash-mcp",
+    "crates/dash-lsp",
 ]
 resolver = "2"
 

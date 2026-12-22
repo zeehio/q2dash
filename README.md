@@ -101,6 +101,15 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   [docs/mcp.md](docs/mcp.md) and the bundled thin authoring Skill
   (`skills/q2dash-dashboard/SKILL.md`, `q2dash skill`). **MCP + CLI + Skill
   done.**
+- `crates/dash-lsp`: standalone stdio **LSP server** (`q2dash-lsp`) for
+  editors: push diagnostics with q2 source spans and catalog codes
+  (`qmd_parse_error`, `frontmatter_error`, `model_schema_error`, ...) plus
+  schema-aware completion for frontmatter keys/references, `{{...}}`
+  templates, SQL tables/columns/aliases/model outputs and ggsql
+  clauses/aesthetics/marks. Validation/completion share the live-first,
+  schema-snapshot-fallback data plane with the MCP tools; typing is debounced
+  and analysis runs on a background worker; `--init-sql` seeds in-memory
+  SQLite demos. See [docs/lsp.md](docs/lsp.md). **LSP done.**
 - `crates/dash-wasm`: client-side WASM runtime: raw JSON ABI over
   `dash_alloc`/`dash_call` exposing state, selections and SQL generation
   (cache-table overrides), plus a JS `ClientDashboard` and
@@ -147,9 +156,9 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   golden HTML test and the jsdom/Shiny server suites run in CI alongside fmt,
   clippy `-D warnings` and coverage.
 - Remaining stages (live warehouse integration tests with per-viewer
-  credentials, Shiny server deployment/RLS, full q2 SASS compilation, LSP
-  server and graphical webapp authoring): **partially designed, not fully
-  implemented yet.**
+  credentials, Shiny server deployment/RLS, full q2 SASS compilation and
+  graphical webapp authoring): **partially designed, not fully implemented
+  yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
 
@@ -160,6 +169,7 @@ See [docs/roadmap.md](docs/roadmap.md).
 - [Architecture: components, dependencies and languages](docs/architecture.md)
 - [Reactivity, selection/cross-filter and planner](docs/reactive.md)
 - [AI authoring: MCP server, CLI and Skill](docs/mcp.md)
+- [Editor integration: LSP server](docs/lsp.md)
 - [Roadmap and status](docs/roadmap.md)
 - [Error codes](docs/errors.md)
 
@@ -191,6 +201,7 @@ crates/
   dash-python/        direct PyO3 bindings for Shiny for Python
   dash-schema/        schema-aware validation against database readers
   dash-mcp/           q2dash CLI, stdio MCP server and schema snapshots
+  dash-lsp/           q2dash-lsp stdio LSP server (diagnostics + completion)
 ```
 
 ## Toolchain
@@ -280,6 +291,8 @@ cargo run -p dash-mcp -- snapshot path/to/dashboard.qmd --init-sql seed.sql
 cargo run -p dash-mcp -- preview path/to/dashboard.qmd 127.0.0.1:8080 --init-sql seed.sql
 cargo run -p dash-mcp -- mcp        # stdio MCP server for AI clients
 cargo run -p dash-mcp -- skill      # print the bundled authoring Skill
+
+cargo run -p dash-lsp -- --help     # LSP server for editors (q2dash-lsp)
 ```
 
 See [docs/mcp.md](docs/mcp.md) for MCP client configuration, tool reference,

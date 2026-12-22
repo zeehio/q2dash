@@ -399,6 +399,9 @@ cargo run -p dash-serve --example preview -- path/to/dashboard.qmd 127.0.0.1:808
 cargo run -p dash-mcp -- preview path/to/dashboard.qmd 127.0.0.1:8080 --init-sql seed.sql
 cargo run -p dash-mcp -- validate path/to/dashboard.qmd --init-sql seed.sql
 
+# LSP server for editors (diagnostics + schema-aware completion)
+cargo run -p dash-lsp -- --init-sql seed.sql
+
 # hybrid WASM version (needs browser assets: see README)
 cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080 --wasm
 

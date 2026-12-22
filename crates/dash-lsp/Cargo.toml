@@ -1,0 +1,21 @@
+[package]
+name = "dash-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "q2dash-lsp"
+path = "src/main.rs"
+
+[dependencies]
+dash-exec = { path = "../dash-exec" }
+dash-ir = { path = "../dash-ir" }
+dash-mcp = { path = "../dash-mcp" }
+dash-q2-adapter = { path = "../dash-q2-adapter" }
+dash-runtime = { path = "../dash-runtime" }
+dash-schema = { path = "../dash-schema" }
+dash-semantics = { path = "../dash-semantics" }
+ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true

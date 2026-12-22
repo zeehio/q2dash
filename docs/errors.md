@@ -38,3 +38,11 @@ diagnostics carry a `codeDescription.href` pointing at the anchors below.
 | `selection_dimension_schema_error` | A selection dimension does not resolve against its filtered model. |
 | `component_ggsql_error` / `component_sql_schema_error` | A component ggsql/SQL query is invalid against the schema. |
 | `component_ggsql_warning` | A component ggsql query produced a validation warning. |
+
+The LSP server additionally reports document-level parsing failures at the
+start of the file with `qmd_parse_error` (QMD/pampa parse failure),
+`frontmatter_error` (frontmatter does not deserialize into dashboard fields),
+`yaml_error` (invalid YAML in a referenced declaration file), `io_error`
+(unreadable path or `--init-sql` file) and `declaration_error` (invalid
+multi-file declaration). These come from `dash-q2-adapter` and are documented
+in [lsp.md](lsp.md#protocol-behaviour).
