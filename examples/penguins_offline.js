@@ -507,51 +507,94 @@
   }
 
   // ---------------------------------------------------------------------
-  // Average body mass by species (filtered by both selections)
+  // Body mass by species boxplot (filtered by both selections)
   // ---------------------------------------------------------------------
-  function renderMassBar(filtered) {
-    const host = component("mass_bar");
+  function quantile(sorted, fraction) {
+    const position = fraction * (sorted.length - 1);
+    const lower = Math.floor(position);
+    const upper = Math.ceil(position);
+    if (lower === upper) return sorted[lower];
+    return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower);
+  }
+  function boxStats(values) {
+    const sorted = [...values].sort((left, right) => left - right);
+    const count = sorted.length;
+    const q1 = quantile(sorted, 0.25);
+    const median = quantile(sorted, 0.5);
+    const q3 = quantile(sorted, 0.75);
+    const iqr = q3 - q1;
+    const lower = Math.max(sorted[0], q1 - 1.5 * iqr);
+    const upper = Math.min(sorted[count - 1], q3 + 1.5 * iqr);
+    const outliers = sorted.filter((value) => value < lower || value > upper);
+    return { count, q1, median, q3, lower, upper, outliers };
+  }
+  function renderMassBox(filtered) {
+    const host = component("mass_box");
     if (!host) return;
-    const data = filtered.filter((row) => toNumber(row.body_mass_g) !== null);
-    const groups = SPECIES_ORDER.map((species) => ({
-      species,
-      value: averageOf(
-        data.filter((row) => row.species === species),
-        "body_mass_g",
-      ),
-    })).filter((group) => group.value !== null);
+    const groups = SPECIES_ORDER.map((species) => {
+      const values = filtered
+        .filter((row) => row.species === species)
+        .map((row) => toNumber(row.body_mass_g))
+        .filter((value) => value !== null);
+      return { species, values };
+    }).filter((group) => group.values.length > 0);
     if (!groups.length) {
       emptyChart(host, "No penguins match these filters.");
       return;
     }
-    const axis = niceAxis(Math.max(...groups.map((group) => group.value)), 4);
     const width = 900;
     const height = 420;
-    const margin = { left: 78, right: 28, top: 28, bottom: 56 };
+    const margin = { left: 86, right: 32, top: 24, bottom: 62 };
     const plotWidth = width - margin.left - margin.right;
     const plotHeight = height - margin.top - margin.bottom;
+    const yMin = 2500;
+    const yMax = 6500;
+    const yTicks = [2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500];
+    const sy = (value) =>
+      margin.top + plotHeight - ((value - yMin) / (yMax - yMin)) * plotHeight;
     const band = plotWidth / groups.length;
-    const barWidth = Math.min(150, band * 0.58);
-    const yFor = (value) => margin.top + plotHeight - (value / axis.max) * plotHeight;
+    const boxWidth = Math.min(120, band * 0.42);
+    const stroke = "#333333";
 
     let out = svgOpen(width, height);
     out += `<rect width="${width}" height="${height}" fill="#ffffff"/>`;
     out += `<rect x="${margin.left}" y="${margin.top}" width="${plotWidth}" height="${plotHeight}" fill="${PLOT_BG}"/>`;
-    for (const tick of axis.ticks) {
-      const y = yFor(tick);
+    for (const tick of yTicks) {
+      const y = sy(tick);
       out += `<line x1="${margin.left}" y1="${y.toFixed(1)}" x2="${margin.left + plotWidth}" y2="${y.toFixed(1)}" stroke="${GRID}" stroke-width="0.6"/>`;
       out += axisText(margin.left - 8, y + 4, formatInt(tick), ' text-anchor="end"');
     }
     out += axisText(margin.left + plotWidth / 2, height - 14, "species", ' text-anchor="middle"');
-    out += `<text x="16" y="${(margin.top + plotHeight / 2).toFixed(1)}" fill="${AXIS_TEXT}" text-anchor="middle" transform="rotate(-90 16 ${(margin.top + plotHeight / 2).toFixed(1)})">avg body mass (g)</text>`;
+    out += `<text x="16" y="${(margin.top + plotHeight / 2).toFixed(1)}" fill="${AXIS_TEXT}" text-anchor="middle" transform="rotate(-90 16 ${(margin.top + plotHeight / 2).toFixed(1)})">body_mass_g</text>`;
 
     groups.forEach((group, index) => {
+      const stats = boxStats(group.values);
       const center = margin.left + band * (index + 0.5);
-      const x = center - barWidth / 2;
-      const y = yFor(group.value);
-      out += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${(margin.top + plotHeight - y).toFixed(1)}" fill="${speciesColor(group.species)}" fill-opacity="0.9"/>`;
-      out += axisText(center, y - 6, formatInt(group.value), ' text-anchor="middle"');
-      out += axisText(center, margin.top + plotHeight + 20, group.species, ' text-anchor="middle"');
+      const color = speciesColor(group.species);
+      const boxLeft = center - boxWidth / 2;
+      const yQ1 = sy(stats.q1);
+      const yQ3 = sy(stats.q3);
+      const yLower = sy(stats.lower);
+      const yUpper = sy(stats.upper);
+      const yMedian = sy(stats.median);
+      const summary = `${group.species}: n=${stats.count}, min=${formatInt(group.values.reduce((a, b) => Math.min(a, b)))}, Q1=${formatInt(stats.q1)}, median=${formatInt(stats.median)}, Q3=${formatInt(stats.q3)}, max=${formatInt(group.values.reduce((a, b) => Math.max(a, b)))}`;
+
+      // Whisker stem and caps.
+      out += `<line x1="${center.toFixed(1)}" y1="${yLower.toFixed(1)}" x2="${center.toFixed(1)}" y2="${yUpper.toFixed(1)}" stroke="${stroke}" stroke-width="1.6"/>`;
+      const cap = boxWidth * 0.26;
+      out += `<line x1="${(center - cap).toFixed(1)}" y1="${yLower.toFixed(1)}" x2="${(center + cap).toFixed(1)}" y2="${yLower.toFixed(1)}" stroke="${stroke}" stroke-width="1.6"/>`;
+      out += `<line x1="${(center - cap).toFixed(1)}" y1="${yUpper.toFixed(1)}" x2="${(center + cap).toFixed(1)}" y2="${yUpper.toFixed(1)}" stroke="${stroke}" stroke-width="1.6"/>`;
+      // Interquartile box.
+      out += `<rect x="${boxLeft.toFixed(1)}" y="${yQ3.toFixed(1)}" width="${boxWidth.toFixed(1)}" height="${Math.max(1, yQ1 - yQ3).toFixed(1)}" fill="${color}" fill-opacity="0.65" stroke="${stroke}" stroke-width="1.3"><title>${escapeXml(summary)}</title></rect>`;
+      // Median.
+      out += `<line x1="${boxLeft.toFixed(1)}" y1="${yMedian.toFixed(1)}" x2="${(boxLeft + boxWidth).toFixed(1)}" y2="${yMedian.toFixed(1)}" stroke="${stroke}" stroke-width="2.8"/>`;
+      // Outliers.
+      for (const value of stats.outliers) {
+        const label = `${group.species} outlier: ${formatInt(value)} g`;
+        out += `<circle cx="${center.toFixed(1)}" cy="${sy(value).toFixed(1)}" r="4.2" fill="${color}" fill-opacity="0.85" stroke="${stroke}" stroke-width="0.9"><title>${escapeXml(label)}</title></circle>`;
+      }
+      out += axisText(center, margin.top + plotHeight + 22, group.species, ' text-anchor="middle"');
+      out += axisText(center, margin.top + plotHeight + 40, `n = ${stats.count}`, ' text-anchor="middle" fill-opacity="0.75"');
     });
     out += "</svg>";
     host.innerHTML = out;
@@ -650,7 +693,7 @@
     renderKpis(filtered);
     renderScatter();
     renderIslandBar();
-    renderMassBar(filtered);
+    renderMassBox(filtered);
     renderYearTrend(filtered);
     renderSummaryTable(filtered);
     renderHeaviestTable(filtered);

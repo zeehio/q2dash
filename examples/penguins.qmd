@@ -73,7 +73,8 @@ dependencies.
   (`mode: toggle`); pick **two species** to compare them side by side.
   **Click island bars** to add islands too. Click a selected mark again (or
   the × chip / Clear filters) to remove it.
-- Bar charts compare body mass and island counts.
+- The boxplot compares body-mass distributions by species (median, quartiles
+  and outliers); the stacked bars compare island counts.
 - Tables show the summary by species/sex and the heaviest birds.
 
 <small>Data: palmerpenguins (Gorman, Williams &amp; Fraser 2014).</small>
@@ -143,14 +144,13 @@ TABULATE species, sex, penguins, avg_mass_g, avg_bill_mm, avg_flipper_mm
 ### Column {width=45%}
 
 ```{ggsql}
-#| id: mass_bar
-#| title: "Average body mass by species (g)"
-SELECT species, ROUND(AVG(body_mass_g), 0) AS avg_mass_g
+#| id: mass_box
+#| title: "Body mass by species (g)"
+SELECT species, body_mass_g
 FROM {{models.penguins}}
 WHERE body_mass_g IS NOT NULL
-GROUP BY species
-VISUALISE species AS x, avg_mass_g AS y
-DRAW bar
+VISUALISE species AS x, body_mass_g AS y
+DRAW boxplot
 ```
 
 ## Row {height=34%}

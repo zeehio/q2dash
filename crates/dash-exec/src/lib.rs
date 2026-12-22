@@ -26,6 +26,8 @@ use ggsql::reader::{
 };
 use serde::Serialize;
 
+mod sqlite_compat;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ExecError {
     #[error("planning error: {0}")]
@@ -428,6 +430,7 @@ pub fn dialect_for_reader<R: Reader + ?Sized>(reader: &R) -> GgsqlDialect {
 pub struct UriReader {
     inner: Box<dyn Reader + Send>,
     dialect: GgsqlDialect,
+    dialect_override: Option<DialectRef>,
 }
 
 impl UriReader {
@@ -451,8 +454,20 @@ impl UriReader {
                 .or_else(|| std::env::var(name).ok())
         })?;
         let inner = reader_from_uri(&expanded).map_err(|err| ExecError::Reader(err.to_string()))?;
-        let dialect = dialect_from_sql_dialect(inner.dialect());
-        Ok(Self { inner, dialect })
+        let sqlite = same_rendering(inner.dialect(), &ggsql::reader::dialects::SqliteDialect);
+        let (dialect, dialect_override) = if sqlite {
+            (
+                GgsqlDialect(sqlite_compat::dialect_ref()),
+                Some(sqlite_compat::dialect_ref()),
+            )
+        } else {
+            (dialect_from_sql_dialect(inner.dialect()), None)
+        };
+        Ok(Self {
+            inner,
+            dialect,
+            dialect_override,
+        })
     }
 
     /// The ggsql dialect reported by the underlying reader.
@@ -533,11 +548,16 @@ impl Reader for UriReader {
     }
 
     fn execute(&self, query: &str) -> ggsql::Result<ResolvedSpec> {
-        self.inner.execute(query)
+        // Run through this wrapper so ggsql sees `self.dialect()` (including
+        // the SQLite compatibility shim) instead of the inner reader's dialect.
+        ggsql::reader::execute_with_reader(self, query)
     }
 
     fn dialect(&self) -> &dyn SqlDialect {
-        self.inner.dialect()
+        match self.dialect_override {
+            Some(dialect) => dialect,
+            None => self.inner.dialect(),
+        }
     }
 
     fn materialize_table(
