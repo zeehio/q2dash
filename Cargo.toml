@@ -13,6 +13,9 @@ members = [
     "crates/dash-wasm",
     "crates/dash-shiny",
     "crates/dash-schema",
+    "crates/dash-bindings",
+    "crates/dash-r",
+    "crates/dash-python",
 ]
 resolver = "2"
 

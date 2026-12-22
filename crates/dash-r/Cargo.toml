@@ -1,0 +1,13 @@
+[package]
+name = "dash-r"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dash_r"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dash-bindings = { path = "../dash-bindings" }
+extendr-api = "0.9"

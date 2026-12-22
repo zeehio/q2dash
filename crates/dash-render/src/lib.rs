@@ -405,6 +405,77 @@ pub fn render_dashboard_fragment<R: Reader>(
     ))
 }
 
+/// Render the inner HTML of one Plot/Table/Metric/Text/Code component (the
+/// content that belongs inside its card) plus any plot-data script needed for
+/// mark interactions. Used by targets with first-class per-component outputs
+/// (Shiny for R/Python).
+pub fn render_component_fragment<R: Reader>(
+    dashboard: &Dashboard,
+    runtime: &Runtime,
+    executor: &Executor<R>,
+    component_id: &str,
+    options: &RenderOptions,
+) -> Result<String, RenderError> {
+    let ctx = RenderCtx::new(dashboard, runtime, executor, options);
+    let Some(component) = find_component_by_id(dashboard, component_id) else {
+        return Err(RenderError::Runtime(RuntimeError::UnknownComponent(
+            component_id.to_string(),
+        )));
+    };
+    let mut html = render_component(&ctx, component, true)?;
+    if let Some(data) = ctx.plot_data.borrow().get(component_id) {
+        let payload = serde_json::to_string(data)?.replace('<', "\\u003c");
+        html.push_str(&format!(
+            "\n<script type=\"application/json\" data-dash-plot-data=\"{}\">{payload}</script>",
+            escape_attr(component_id)
+        ));
+    }
+    Ok(html)
+}
+
+fn find_component_by_id<'a>(dashboard: &'a Dashboard, target: &str) -> Option<&'a Component> {
+    fn walk<'a>(nodes: &'a [LayoutNode], prefix: &str, target: &str) -> Option<&'a Component> {
+        for (index, node) in nodes.iter().enumerate() {
+            let path = format!("{prefix}[{index}]");
+            match node {
+                LayoutNode::Section(section) => {
+                    if let Some(found) =
+                        walk(&section.children, &format!("{path}.children"), target)
+                    {
+                        return Some(found);
+                    }
+                }
+                LayoutNode::Card(card) => {
+                    if let Some(found) = walk(&card.children, &format!("{path}.children"), target) {
+                        return Some(found);
+                    }
+                }
+                LayoutNode::Group(group) => {
+                    if let Some(found) = walk(&group.children, &format!("{path}.children"), target)
+                    {
+                        return Some(found);
+                    }
+                }
+                LayoutNode::Component(component) => {
+                    let key = match component {
+                        Component::Plot(block) | Component::Table(block) => {
+                            block.id.clone().unwrap_or_else(|| path.clone())
+                        }
+                        Component::Metric(card) => card.id.clone().unwrap_or_else(|| path.clone()),
+                        Component::Input(input) => input.param.clone(),
+                        Component::Text(_) | Component::Code(_) => path.clone(),
+                    };
+                    if key == target {
+                        return Some(component);
+                    }
+                }
+            }
+        }
+        None
+    }
+    walk(&dashboard.layout, "layout", target)
+}
+
 /// Stylesheet used by the renderer (also embedded in generated Shiny apps).
 pub fn dashboard_css() -> &'static str {
     CSS
@@ -2324,5 +2395,74 @@ params:
             html.contains("AbortController"),
             "cancellation in client script: {html}"
         );
+    }
+
+    #[test]
+    fn component_fragment_renders_single_plot_with_plot_data_script() {
+        let qmd = r#"---
+title: Fragment
+dimensions:
+  week: { from: "week" }
+  region: { from: "region" }
+selections:
+  region_pick:
+    from: trend
+    on: click
+    dimensions: [region]
+models:
+  sales:
+    sql: "SELECT week, region, revenue FROM fct_orders"
+---
+
+```{ggsql}
+#| id: trend
+SELECT week, region, SUM(revenue) AS revenue FROM {{models.sales}}
+GROUP BY week, region
+VISUALISE week AS x, revenue AS y, region AS fill
+DRAW bar
+```
+"#;
+        let dashboard = parse_dashboard(qmd).unwrap();
+        let reader = SqliteReader::from_connection_string("sqlite://:memory:").unwrap();
+        reader
+            .execute_sql("CREATE TABLE fct_orders (week TEXT, region TEXT, revenue REAL)")
+            .unwrap();
+        reader
+            .execute_sql("INSERT INTO fct_orders VALUES ('W1','North',10),('W1','South',15)")
+            .unwrap();
+        let runtime = Runtime::new(dashboard.clone());
+        let mut executor = Executor::new(&dashboard, &reader).unwrap();
+        executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+        let fragment = render_component_fragment(
+            &dashboard,
+            &runtime,
+            &executor,
+            "trend",
+            &RenderOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            fragment.contains("data-kind=\"plot\""),
+            "fragment: {fragment}"
+        );
+        assert!(fragment.contains("data-dash-mark="), "fragment: {fragment}");
+        assert!(
+            fragment.contains("data-dash-plot-data=\"trend\""),
+            "fragment: {fragment}"
+        );
+        assert!(
+            !fragment.contains("<div class=\"card plot-card\">"),
+            "no outer card wrapper: {fragment}"
+        );
+        assert!(matches!(
+            render_component_fragment(
+                &dashboard,
+                &runtime,
+                &executor,
+                "missing",
+                &RenderOptions::default()
+            ),
+            Err(RenderError::Runtime(RuntimeError::UnknownComponent(_)))
+        ));
     }
 }

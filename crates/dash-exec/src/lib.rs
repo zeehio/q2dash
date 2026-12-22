@@ -432,7 +432,22 @@ impl UriReader {
     /// Open a reader from a ggsql connection string. `${VAR}` placeholders are
     /// expanded from the process environment.
     pub fn open(uri: &str) -> Result<Self, ExecError> {
-        let expanded = expand_env_placeholders(uri)?;
+        Self::open_with_env(uri, &BTreeMap::new())
+    }
+
+    /// Open a reader expanding `${VAR}` placeholders from `credentials` first
+    /// and the process environment second. Used by per-viewer targets (Shiny)
+    /// so each session can use its own warehouse token.
+    pub fn open_with_env(
+        uri: &str,
+        credentials: &BTreeMap<String, String>,
+    ) -> Result<Self, ExecError> {
+        let expanded = expand_env_with(uri, |name| {
+            credentials
+                .get(name)
+                .cloned()
+                .or_else(|| std::env::var(name).ok())
+        })?;
         let inner = reader_from_uri(&expanded).map_err(|err| ExecError::Reader(err.to_string()))?;
         let dialect = dialect_from_sql_dialect(inner.dialect());
         Ok(Self { inner, dialect })
@@ -452,6 +467,14 @@ pub fn open_uri_reader(uri: &str) -> Result<UriReader, ExecError> {
 /// Open the first declared source of `dashboard` (defaults to an in-memory
 /// SQLite database when the dashboard has no `sources`).
 pub fn open_dashboard_reader(dashboard: &Dashboard) -> Result<UriReader, ExecError> {
+    open_dashboard_reader_with_env(dashboard, &BTreeMap::new())
+}
+
+/// Open the first declared source with per-viewer credential placeholders.
+pub fn open_dashboard_reader_with_env(
+    dashboard: &Dashboard,
+    credentials: &BTreeMap<String, String>,
+) -> Result<UriReader, ExecError> {
     let uri = dashboard
         .frontmatter
         .sources
@@ -459,11 +482,7 @@ pub fn open_dashboard_reader(dashboard: &Dashboard) -> Result<UriReader, ExecErr
         .next()
         .map(|source| source.reader.as_str())
         .unwrap_or("sqlite://:memory:");
-    UriReader::open(uri)
-}
-
-fn expand_env_placeholders(uri: &str) -> Result<String, ExecError> {
-    expand_env_with(uri, |name| std::env::var(name).ok())
+    UriReader::open_with_env(uri, credentials)
 }
 
 fn expand_env_with<F>(uri: &str, lookup: F) -> Result<String, ExecError>
@@ -1448,5 +1467,21 @@ TABULATE region, category, revenue
         assert!(!executor.cache().has("sales"));
         assert!(executor.extracts().is_empty());
         assert!(executor.last_plan().is_none());
+    }
+
+    #[test]
+    fn credentials_override_uri_placeholders_per_session() {
+        let mut credentials = BTreeMap::new();
+        credentials.insert("DB_PATH".to_string(), ":memory:".to_string());
+        let reader = UriReader::open_with_env("sqlite://${DB_PATH}", &credentials).unwrap();
+        reader.execute_sql("CREATE TABLE t (x INTEGER)").unwrap();
+        reader.execute_sql("INSERT INTO t VALUES (42)").unwrap();
+        let frame = reader.execute_sql("SELECT x FROM t").unwrap();
+        assert_eq!(
+            ggsql::array_util::value_to_string(&frame.get_columns()[0], 0),
+            "42"
+        );
+        // Missing placeholder is still an explicit error.
+        assert!(UriReader::open_with_env("sqlite://${MISSING_CRED}", &credentials).is_err());
     }
 }

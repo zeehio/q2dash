@@ -1,0 +1,13 @@
+[package]
+name = "dash-python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dash_python"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dash-bindings = { path = "../dash-bindings" }
+pyo3 = { version = "0.30", features = ["extension-module"] }
