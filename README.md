@@ -47,8 +47,13 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   `examples/retail.html`.
 - `examples/penguins.qmd` + `examples/penguins_init.sql`: self-contained
   Palmer Penguins showcase (5 KPI cards, scatter/bar/line plots and two
-  tables) with the 344-row dataset embedded in SQLite seed SQL; render it
-  with `q2dash render examples/penguins.qmd --init-sql examples/penguins_init.sql`.
+  tables) with the 344-row dataset embedded in SQLite seed SQL. Two declared
+  selections (`species_pick` from scatter clicks, `island_pick` from island
+  bar clicks) cross-filter the KPIs, plots and tables; for server/WASM
+  interactivity use `q2dash preview`/`q2dash render`, and for the
+  self-contained offline HTML `examples/penguins_offline.mjs` injects the
+  embedded rows and `examples/penguins_offline.js` (same two selections,
+  client-side, no server or WASM needed).
 - `crates/dash-plan`: deterministic warehouse/cache/browser planner: policy
   parsing (TTL, byte sizes), `ChangeKind`, size/availability signals, extract
   budgets, escalation rules, inspectable plans and `explain()`. **Done.**
@@ -266,9 +271,10 @@ cargo run -p dash-render --example render_retail -- \
 # (any ggsql reader; --init-sql only needed for an empty SQLite demo)
 cargo run -p dash-render --example render_qmd -- path/to/dashboard.qmd out.html
 
-# Palmer Penguins showcase (embedded data, KPIs, plots and tables)
+# Palmer Penguins showcase (embedded data, KPIs, plots, tables)
 cargo run -p dash-mcp -- render examples/penguins.qmd \
   --init-sql examples/penguins_init.sql --output examples/penguins.html
+node examples/penguins_offline.mjs   # offline click-to-cross-filter layer
 ```
 
 Plot text (axis/legend labels) is shaped natively with ggsql's font stack. If

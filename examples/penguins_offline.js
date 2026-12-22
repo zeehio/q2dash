@@ -1,0 +1,637 @@
+// Offline cross-filter layer for the Palmer Penguins showcase.
+//
+// The static q2dash render is complete HTML/SVG with no server. This script
+// embeds the same 344 observations and mirrors the two selections declared in
+// examples/penguins.qmd:
+//   species_pick: click a scatter point (dimensions: [species], self: highlight)
+//   island_pick:  click an island bar  (dimensions: [island],  self: highlight)
+// Source components highlight while other views filter to the selection.
+(function () {
+  "use strict";
+
+  const payloadElement = document.getElementById("dash-penguins-data");
+  if (!payloadElement) return;
+  const payload = JSON.parse(payloadElement.textContent || "{}");
+  const columns = payload.columns || [];
+  const rows = (payload.rows || []).map((values) =>
+    Object.fromEntries(columns.map((column, index) => [column, values[index]])),
+  );
+
+  const SPECIES_ORDER = ["Adelie", "Chinstrap", "Gentoo"];
+  const ISLAND_ORDER = ["Biscoe", "Dream", "Torgersen"];
+  const COLORS = {
+    Adelie: "#0067a5",
+    Chinstrap: "#f38400",
+    Gentoo: "#008856",
+  };
+  const FALLBACK_COLOR = "#6b7280";
+  const FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+  const AXIS_TEXT = "#4d4d4d";
+  const GRID = "#ffffff";
+  const PLOT_BG = "#ebebeb";
+  const state = { species: null, island: null };
+
+  const hasValue = (value) =>
+    value !== null && value !== undefined && value !== "" && value !== "NA";
+  const toNumber = (value) => {
+    if (!hasValue(value)) return null;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+  };
+  const matchesFilters = (row, options = {}) => {
+    const useSpecies = options.species !== false;
+    const useIsland = options.island !== false;
+    if (useSpecies && state.species && row.species !== state.species) return false;
+    if (useIsland && state.island && row.island !== state.island) return false;
+    return true;
+  };
+  const speciesColor = (species) => COLORS[species] || FALLBACK_COLOR;
+  const escapeXml = (value) =>
+    String(value)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  const component = (id) =>
+    document.querySelector(`.component-output[data-component="${id}"]`);
+
+  function formatInt(value) {
+    if (value === null || !Number.isFinite(value)) return "—";
+    return Math.round(value).toLocaleString("en-US");
+  }
+  function formatOne(value) {
+    if (value === null || !Number.isFinite(value)) return "—";
+    return value.toFixed(1);
+  }
+  function setKpi(name, text) {
+    const element = document.querySelector(
+      `[data-metric="${name}"] .kpi-value`,
+    );
+    if (element) element.textContent = text;
+  }
+  function averageOf(data, key) {
+    let total = 0;
+    let count = 0;
+    for (const row of data) {
+      const value = toNumber(row[key]);
+      if (value === null) continue;
+      total += value;
+      count += 1;
+    }
+    return count ? total / count : null;
+  }
+  function niceAxis(maxValue, targetTicks = 4) {
+    if (!Number.isFinite(maxValue) || maxValue <= 0) {
+      return { max: 1, ticks: [0, 1] };
+    }
+    const rawStep = maxValue / targetTicks;
+    const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    const normalized = rawStep / magnitude;
+    const factor = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
+    const step = factor * magnitude;
+    const max = Math.ceil(maxValue / step) * step;
+    const ticks = [];
+    for (let value = 0; value <= max + step * 0.001; value += step) {
+      ticks.push(Math.round(value * 1000) / 1000);
+    }
+    return { max, ticks };
+  }
+
+  function svgOpen(width, height) {
+    return (
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
+      `viewBox="0 0 ${width} ${height}" role="img" font-family="${FONT}" font-size="12">`
+    );
+  }
+  function emptyChart(host, message) {
+    host.innerHTML =
+      svgOpen(900, 300) +
+      `<rect width="900" height="300" fill="#ffffff"/>` +
+      `<text x="450" y="150" text-anchor="middle" fill="${AXIS_TEXT}" font-size="14">${escapeXml(message)}</text></svg>`;
+  }
+  function axisText(x, y, text, extra = "") {
+    return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" fill="${AXIS_TEXT}"${extra}>${escapeXml(text)}</text>`;
+  }
+  function bindActivate(element, handler) {
+    element.addEventListener("click", handler);
+    element.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        handler(event);
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Toolbar + chips
+  // ---------------------------------------------------------------------
+  let toolbar = null;
+  let chipHost = null;
+  let clearButton = null;
+  let hint = null;
+
+  function setupToolbar() {
+    toolbar = document.createElement("div");
+    toolbar.className = "dash-toolbar dash-offline-toolbar";
+    chipHost = document.createElement("span");
+    chipHost.className = "dash-chips";
+    chipHost.setAttribute("data-selection-chips", "");
+    clearButton = document.createElement("button");
+    clearButton.type = "button";
+    clearButton.setAttribute("data-clear-selections", "");
+    clearButton.textContent = "Clear filters";
+    clearButton.addEventListener("click", () => {
+      state.species = null;
+      state.island = null;
+      renderAll();
+    });
+    hint = document.createElement("span");
+    hint.className = "dash-offline-hint";
+    hint.setAttribute("aria-live", "polite");
+    toolbar.append(chipHost, clearButton, hint);
+    const layout = document.querySelector(".layout");
+    if (layout && layout.parentNode) {
+      layout.parentNode.insertBefore(toolbar, layout);
+    } else {
+      document.body.prepend(toolbar);
+    }
+  }
+
+  function addChip(label, value, onRemove) {
+    const chip = document.createElement("span");
+    chip.className = "dash-chip";
+    chip.appendChild(document.createTextNode(`${label}: ${value}`));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", `Remove ${label} filter`);
+    remove.addEventListener("click", onRemove);
+    chip.appendChild(remove);
+    chipHost.appendChild(chip);
+  }
+
+  function renderToolbar(filteredCount) {
+    chipHost.textContent = "";
+    if (state.species) {
+      addChip("species", state.species, () => {
+        state.species = null;
+        renderAll();
+      });
+    }
+    if (state.island) {
+      addChip("island", state.island, () => {
+        state.island = null;
+        renderAll();
+      });
+    }
+    clearButton.disabled = !state.species && !state.island;
+    hint.textContent = !state.species && !state.island
+      ? "Click a scatter point to filter by species, or an island bar to filter by island. Click again to clear."
+      : `Showing ${formatInt(filteredCount)} of ${formatInt(rows.length)} penguins.`;
+  }
+
+  // ---------------------------------------------------------------------
+  // KPIs and tables
+  // ---------------------------------------------------------------------
+  function renderKpis(filtered) {
+    const species = new Set(filtered.map((row) => row.species).filter(hasValue));
+    const islands = new Set(filtered.map((row) => row.island).filter(hasValue));
+    setKpi("penguins", formatInt(filtered.length));
+    setKpi("species_count", formatInt(species.size));
+    setKpi("island_count", formatInt(islands.size));
+    setKpi("avg_mass", formatInt(averageOf(filtered, "body_mass_g")));
+    setKpi("avg_flipper", formatInt(averageOf(filtered, "flipper_length_mm")));
+  }
+
+  function tableHtml(headers, bodyRows) {
+    return (
+      "<table><thead><tr>" +
+      headers.map((header) => `<th>${escapeXml(header)}</th>`).join("") +
+      "</tr></thead><tbody>" +
+      bodyRows
+        .map(
+          (row) =>
+            "<tr>" +
+            row.map((cell) => `<td>${escapeXml(cell)}</td>`).join("") +
+            "</tr>",
+        )
+        .join("") +
+      "</tbody></table>"
+    );
+  }
+
+  function renderSummaryTable(filtered) {
+    const host = component("summary_table");
+    if (!host) return;
+    const groups = new Map();
+    for (const row of filtered) {
+      if (!hasValue(row.species) || !hasValue(row.sex)) continue;
+      const key = `${row.species}\u0000${row.sex}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          species: row.species,
+          sex: row.sex,
+          count: 0,
+          mass: 0,
+          massCount: 0,
+          bill: 0,
+          billCount: 0,
+          flipper: 0,
+          flipperCount: 0,
+        });
+      }
+      const group = groups.get(key);
+      group.count += 1;
+      for (const [property, column] of [
+        ["mass", "body_mass_g"],
+        ["bill", "bill_length_mm"],
+        ["flipper", "flipper_length_mm"],
+      ]) {
+        const value = toNumber(row[column]);
+        if (value !== null) {
+          group[property] += value;
+          group[`${property}Count`] += 1;
+        }
+      }
+    }
+    const speciesRank = (species) => {
+      const index = SPECIES_ORDER.indexOf(species);
+      return index < 0 ? SPECIES_ORDER.length : index;
+    };
+    const entries = [...groups.values()].sort(
+      (left, right) =>
+        speciesRank(left.species) - speciesRank(right.species) ||
+        left.species.localeCompare(right.species) ||
+        left.sex.localeCompare(right.sex),
+    );
+    const bodyRows = entries.map((group) => [
+      group.species,
+      group.sex,
+      String(group.count),
+      group.massCount ? formatInt(group.mass / group.massCount) : "—",
+      group.billCount ? formatOne(group.bill / group.billCount) : "—",
+      group.flipperCount ? formatOne(group.flipper / group.flipperCount) : "—",
+    ]);
+    if (!bodyRows.length) {
+      bodyRows.push(["No penguins match these filters.", "", "", "", "", ""]);
+    }
+    host.innerHTML = tableHtml(
+      ["species", "sex", "penguins", "avg_mass_g", "avg_bill_mm", "avg_flipper_mm"],
+      bodyRows,
+    );
+  }
+
+  function renderHeaviestTable(filtered) {
+    const host = component("heaviest");
+    if (!host) return;
+    const heaviest = filtered
+      .filter((row) => toNumber(row.body_mass_g) !== null)
+      .sort((left, right) => right.body_mass_g - left.body_mass_g)
+      .slice(0, 10);
+    const bodyRows = heaviest.map((row) => [
+      row.species,
+      row.island,
+      hasValue(row.sex) ? row.sex : "—",
+      String(row.year),
+      formatInt(row.body_mass_g),
+      formatInt(row.flipper_length_mm),
+      formatOne(row.bill_length_mm),
+      formatOne(row.bill_depth_mm),
+    ]);
+    if (!bodyRows.length) {
+      bodyRows.push(["No penguins match these filters.", "", "", "", "", "", "", ""]);
+    }
+    host.innerHTML = tableHtml(
+      [
+        "species",
+        "island",
+        "sex",
+        "year",
+        "body_mass_g",
+        "flipper_length_mm",
+        "bill_length_mm",
+        "bill_depth_mm",
+      ],
+      bodyRows,
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Scatter: source of species_pick (self: highlight)
+  // ---------------------------------------------------------------------
+  function renderScatter() {
+    const host = component("scatter");
+    if (!host) return;
+    // Source component: filtered only by the *other* selection (island) and
+    // highlights the selected species instead of removing it.
+    const data = rows
+      .filter((row) => matchesFilters(row, { species: false }))
+      .filter(
+        (row) => toNumber(row.bill_length_mm) !== null && toNumber(row.bill_depth_mm) !== null,
+      );
+    const width = 900;
+    const height = 420;
+    const margin = { left: 66, right: 150, top: 18, bottom: 56 };
+    const plotWidth = width - margin.left - margin.right;
+    const plotHeight = height - margin.top - margin.bottom;
+    const xMin = 32;
+    const xMax = 60;
+    const yMin = 13;
+    const yMax = 21.5;
+    const sx = (value) =>
+      margin.left + ((value - xMin) / (xMax - xMin)) * plotWidth;
+    const sy = (value) =>
+      margin.top + plotHeight - ((value - yMin) / (yMax - yMin)) * plotHeight;
+
+    let out = svgOpen(width, height);
+    out += `<rect width="${width}" height="${height}" fill="#ffffff"/>`;
+    out += `<rect x="${margin.left}" y="${margin.top}" width="${plotWidth}" height="${plotHeight}" fill="${PLOT_BG}"/>`;
+    for (const tick of [35, 40, 45, 50, 55, 60]) {
+      const x = sx(tick);
+      out += `<line x1="${x.toFixed(1)}" y1="${margin.top}" x2="${x.toFixed(1)}" y2="${margin.top + plotHeight}" stroke="${GRID}" stroke-width="0.6"/>`;
+      out += axisText(x, margin.top + plotHeight + 18, String(tick), ' text-anchor="middle"');
+    }
+    for (const tick of [14, 16, 18, 20]) {
+      const y = sy(tick);
+      out += `<line x1="${margin.left}" y1="${y.toFixed(1)}" x2="${margin.left + plotWidth}" y2="${y.toFixed(1)}" stroke="${GRID}" stroke-width="0.6"/>`;
+      out += axisText(margin.left - 8, y + 4, String(tick), ' text-anchor="end"');
+    }
+    out += axisText(
+      margin.left + plotWidth / 2,
+      height - 14,
+      "bill_length_mm",
+      ' text-anchor="middle"',
+    );
+    out += `<text x="16" y="${(margin.top + plotHeight / 2).toFixed(1)}" fill="${AXIS_TEXT}" text-anchor="middle" transform="rotate(-90 16 ${(margin.top + plotHeight / 2).toFixed(1)})">bill_depth_mm</text>`;
+
+    for (const row of data) {
+      const species = row.species;
+      const billLength = row.bill_length_mm;
+      const billDepth = row.bill_depth_mm;
+      const selected = state.species === species;
+      const dimmed = state.species && !selected;
+      const opacity = dimmed ? 0.14 : selected ? 1 : 0.82;
+      const label = `${species}: bill length ${billLength.toFixed(1)} mm, bill depth ${billDepth.toFixed(1)} mm — click to filter by species`;
+      out +=
+        `<circle cx="${sx(billLength).toFixed(1)}" cy="${sy(billDepth).toFixed(1)}" r="4.5" ` +
+        `fill="${speciesColor(species)}" fill-opacity="${opacity}" class="dash-offline-point${selected ? " dash-offline-selected" : ""}" ` +
+        `data-species="${escapeXml(species)}" tabindex="0" role="button" aria-label="${escapeXml(label)}">` +
+        `<title>${escapeXml(label)}</title></circle>`;
+    }
+
+    const legendX = margin.left + plotWidth + 24;
+    out += axisText(legendX, 52, "species");
+    SPECIES_ORDER.forEach((species, index) => {
+      const y = 76 + index * 26;
+      const dim = state.species && state.species !== species;
+      out += `<circle cx="${legendX + 7}" cy="${y - 4}" r="5" fill="${speciesColor(species)}"${dim ? ' fill-opacity="0.25"' : ""}/>`;
+      out += `<text x="${legendX + 20}" y="${y}" fill="${AXIS_TEXT}"${dim ? ' fill-opacity="0.45"' : ""}>${escapeXml(species)}</text>`;
+    });
+    out += "</svg>";
+    host.innerHTML = out;
+
+    for (const point of host.querySelectorAll("circle[data-species]")) {
+      const species = point.getAttribute("data-species");
+      bindActivate(point, () => {
+        state.species = state.species === species ? null : species;
+        renderAll();
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Island stacked bars: source of island_pick (self: highlight)
+  // ---------------------------------------------------------------------
+  function renderIslandBar() {
+    const host = component("island_bar");
+    if (!host) return;
+    // Source component: filtered only by the other selection (species).
+    const data = rows.filter((row) => matchesFilters(row, { island: false }));
+    const counts = new Map(
+      ISLAND_ORDER.map((island) => [island, Object.fromEntries(SPECIES_ORDER.map((species) => [species, 0]))]),
+    );
+    for (const row of data) {
+      const forIsland = counts.get(row.island);
+      if (!forIsland) continue;
+      if (row.species in forIsland) forIsland[row.species] += 1;
+    }
+    const totals = ISLAND_ORDER.map((island) =>
+      SPECIES_ORDER.reduce((sum, species) => sum + counts.get(island)[species], 0),
+    );
+    const axis = niceAxis(Math.max(1, ...totals), 4);
+    const width = 900;
+    const height = 420;
+    const margin = { left: 66, right: 150, top: 18, bottom: 56 };
+    const plotWidth = width - margin.left - margin.right;
+    const plotHeight = height - margin.top - margin.bottom;
+    const band = plotWidth / ISLAND_ORDER.length;
+    const barWidth = Math.min(140, band * 0.6);
+    const yFor = (value) => margin.top + plotHeight - (value / axis.max) * plotHeight;
+
+    let out = svgOpen(width, height);
+    out += `<rect width="${width}" height="${height}" fill="#ffffff"/>`;
+    out += `<rect x="${margin.left}" y="${margin.top}" width="${plotWidth}" height="${plotHeight}" fill="${PLOT_BG}"/>`;
+    for (const tick of axis.ticks) {
+      const y = yFor(tick);
+      out += `<line x1="${margin.left}" y1="${y.toFixed(1)}" x2="${margin.left + plotWidth}" y2="${y.toFixed(1)}" stroke="${GRID}" stroke-width="0.6"/>`;
+      out += axisText(margin.left - 8, y + 4, formatInt(tick), ' text-anchor="end"');
+    }
+    out += axisText(margin.left + plotWidth / 2, height - 14, "island", ' text-anchor="middle"');
+    out += `<text x="16" y="${(margin.top + plotHeight / 2).toFixed(1)}" fill="${AXIS_TEXT}" text-anchor="middle" transform="rotate(-90 16 ${(margin.top + plotHeight / 2).toFixed(1)})">penguins</text>`;
+
+    ISLAND_ORDER.forEach((island, islandIndex) => {
+      const center = margin.left + band * (islandIndex + 0.5);
+      const x = center - barWidth / 2;
+      let cumulative = 0;
+      const islandSelected = state.island === island;
+      const islandDimmed = state.island && !islandSelected;
+      for (const species of SPECIES_ORDER) {
+        const count = counts.get(island)[species];
+        if (!count) continue;
+        const yTop = yFor(cumulative + count);
+        const yBottom = yFor(cumulative);
+        cumulative += count;
+        const label = `${island} · ${species}: ${count} penguins — click to filter by island`;
+        out +=
+          `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${Math.max(0, yBottom - yTop).toFixed(1)}" ` +
+          `fill="${speciesColor(species)}" fill-opacity="${islandDimmed ? 0.2 : 0.9}" class="dash-offline-bar${islandSelected ? " dash-offline-selected" : ""}" ` +
+          `data-island="${escapeXml(island)}" tabindex="0" role="button" aria-label="${escapeXml(label)}">` +
+          `<title>${escapeXml(label)}</title></rect>`;
+      }
+      out += axisText(center, height - 36, island, ' text-anchor="middle"');
+      out += axisText(center, height - 20, String(totals[islandIndex]), ' text-anchor="middle"');
+    });
+
+    const legendX = margin.left + plotWidth + 24;
+    out += axisText(legendX, 52, "species");
+    SPECIES_ORDER.forEach((species, index) => {
+      const y = 76 + index * 26;
+      const dim = state.species && state.species !== species;
+      out += `<rect x="${legendX}" y="${y - 10}" width="12" height="12" fill="${speciesColor(species)}"${dim ? ' fill-opacity="0.25"' : ""}/>`;
+      out += `<text x="${legendX + 20}" y="${y}" fill="${AXIS_TEXT}"${dim ? ' fill-opacity="0.45"' : ""}>${escapeXml(species)}</text>`;
+    });
+    out += "</svg>";
+    host.innerHTML = out;
+
+    for (const bar of host.querySelectorAll("rect[data-island]")) {
+      const island = bar.getAttribute("data-island");
+      bindActivate(bar, () => {
+        state.island = state.island === island ? null : island;
+        renderAll();
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Average body mass by species (filtered by both selections)
+  // ---------------------------------------------------------------------
+  function renderMassBar(filtered) {
+    const host = component("mass_bar");
+    if (!host) return;
+    const data = filtered.filter((row) => toNumber(row.body_mass_g) !== null);
+    const groups = SPECIES_ORDER.map((species) => ({
+      species,
+      value: averageOf(
+        data.filter((row) => row.species === species),
+        "body_mass_g",
+      ),
+    })).filter((group) => group.value !== null);
+    if (!groups.length) {
+      emptyChart(host, "No penguins match these filters.");
+      return;
+    }
+    const axis = niceAxis(Math.max(...groups.map((group) => group.value)), 4);
+    const width = 900;
+    const height = 420;
+    const margin = { left: 78, right: 28, top: 28, bottom: 56 };
+    const plotWidth = width - margin.left - margin.right;
+    const plotHeight = height - margin.top - margin.bottom;
+    const band = plotWidth / groups.length;
+    const barWidth = Math.min(150, band * 0.58);
+    const yFor = (value) => margin.top + plotHeight - (value / axis.max) * plotHeight;
+
+    let out = svgOpen(width, height);
+    out += `<rect width="${width}" height="${height}" fill="#ffffff"/>`;
+    out += `<rect x="${margin.left}" y="${margin.top}" width="${plotWidth}" height="${plotHeight}" fill="${PLOT_BG}"/>`;
+    for (const tick of axis.ticks) {
+      const y = yFor(tick);
+      out += `<line x1="${margin.left}" y1="${y.toFixed(1)}" x2="${margin.left + plotWidth}" y2="${y.toFixed(1)}" stroke="${GRID}" stroke-width="0.6"/>`;
+      out += axisText(margin.left - 8, y + 4, formatInt(tick), ' text-anchor="end"');
+    }
+    out += axisText(margin.left + plotWidth / 2, height - 14, "species", ' text-anchor="middle"');
+    out += `<text x="16" y="${(margin.top + plotHeight / 2).toFixed(1)}" fill="${AXIS_TEXT}" text-anchor="middle" transform="rotate(-90 16 ${(margin.top + plotHeight / 2).toFixed(1)})">avg body mass (g)</text>`;
+
+    groups.forEach((group, index) => {
+      const center = margin.left + band * (index + 0.5);
+      const x = center - barWidth / 2;
+      const y = yFor(group.value);
+      out += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${(margin.top + plotHeight - y).toFixed(1)}" fill="${speciesColor(group.species)}" fill-opacity="0.9"/>`;
+      out += axisText(center, y - 6, formatInt(group.value), ' text-anchor="middle"');
+      out += axisText(center, margin.top + plotHeight + 20, group.species, ' text-anchor="middle"');
+    });
+    out += "</svg>";
+    host.innerHTML = out;
+  }
+
+  // ---------------------------------------------------------------------
+  // Average flipper length by year and species (filtered by both selections)
+  // ---------------------------------------------------------------------
+  function renderYearTrend(filtered) {
+    const host = component("year_trend");
+    if (!host) return;
+    const years = [2007, 2008, 2009];
+    const data = filtered.filter(
+      (row) => toNumber(row.flipper_length_mm) !== null && years.includes(Number(row.year)),
+    );
+    const series = [];
+    for (const species of SPECIES_ORDER) {
+      const points = [];
+      for (const year of years) {
+        const values = data
+          .filter((row) => row.species === species && Number(row.year) === year)
+          .map((row) => row.flipper_length_mm);
+        if (values.length) {
+          points.push({
+            year,
+            value: values.reduce((sum, value) => sum + value, 0) / values.length,
+          });
+        }
+      }
+      if (points.length) series.push({ species, points });
+    }
+    if (!series.length) {
+      emptyChart(host, "No penguins match these filters.");
+      return;
+    }
+    const yMin = 170;
+    const yMax = 230;
+    const width = 900;
+    const height = 420;
+    const margin = { left: 78, right: 150, top: 22, bottom: 56 };
+    const plotWidth = width - margin.left - margin.right;
+    const plotHeight = height - margin.top - margin.bottom;
+    const sx = (year) =>
+      margin.left + ((year - years[0]) / (years[years.length - 1] - years[0])) * plotWidth;
+    const sy = (value) =>
+      margin.top + plotHeight - ((value - yMin) / (yMax - yMin)) * plotHeight;
+
+    let out = svgOpen(width, height);
+    out += `<rect width="${width}" height="${height}" fill="#ffffff"/>`;
+    out += `<rect x="${margin.left}" y="${margin.top}" width="${plotWidth}" height="${plotHeight}" fill="${PLOT_BG}"/>`;
+    for (const tick of [180, 190, 200, 210, 220]) {
+      const y = sy(tick);
+      out += `<line x1="${margin.left}" y1="${y.toFixed(1)}" x2="${margin.left + plotWidth}" y2="${y.toFixed(1)}" stroke="${GRID}" stroke-width="0.6"/>`;
+      out += axisText(margin.left - 8, y + 4, String(tick), ' text-anchor="end"');
+    }
+    for (const year of years) {
+      const x = sx(year);
+      out += `<line x1="${x.toFixed(1)}" y1="${margin.top}" x2="${x.toFixed(1)}" y2="${margin.top + plotHeight}" stroke="${GRID}" stroke-width="0.6"/>`;
+      out += axisText(x, margin.top + plotHeight + 20, String(year), ' text-anchor="middle"');
+    }
+    out += axisText(margin.left + plotWidth / 2, height - 14, "year", ' text-anchor="middle"');
+    out += `<text x="16" y="${(margin.top + plotHeight / 2).toFixed(1)}" fill="${AXIS_TEXT}" text-anchor="middle" transform="rotate(-90 16 ${(margin.top + plotHeight / 2).toFixed(1)})">avg flipper (mm)</text>`;
+
+    for (const { species, points } of series) {
+      const color = speciesColor(species);
+      const coords = points.map((point) => ({
+        x: sx(point.year),
+        y: sy(point.value),
+        ...point,
+      }));
+      if (coords.length > 1) {
+        out += `<path d="${coords
+          .map((point, index) => `${index ? "L" : "M"}${point.x.toFixed(1)} ${point.y.toFixed(1)}`)
+          .join(" ")}" fill="none" stroke="${color}" stroke-width="2.5"/>`;
+      }
+      for (const point of coords) {
+        const label = `${species} ${point.year}: average flipper length ${point.value.toFixed(1)} mm`;
+        out += `<circle cx="${point.x.toFixed(1)}" cy="${point.y.toFixed(1)}" r="4.5" fill="${color}"><title>${escapeXml(label)}</title></circle>`;
+      }
+    }
+
+    const legendX = margin.left + plotWidth + 24;
+    out += axisText(legendX, 52, "species");
+    series.forEach(({ species }, index) => {
+      const y = 76 + index * 26;
+      out += `<circle cx="${legendX + 7}" cy="${y - 4}" r="5" fill="${speciesColor(species)}"/>`;
+      out += axisText(legendX + 20, y, species);
+    });
+    out += "</svg>";
+    host.innerHTML = out;
+  }
+
+  function renderAll() {
+    const filtered = rows.filter((row) => matchesFilters(row));
+    renderToolbar(filtered.length);
+    renderKpis(filtered);
+    renderScatter();
+    renderIslandBar();
+    renderMassBar(filtered);
+    renderYearTrend(filtered);
+    renderSummaryTable(filtered);
+    renderHeaviestTable(filtered);
+  }
+
+  setupToolbar();
+  renderAll();
+})();

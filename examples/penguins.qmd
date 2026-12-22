@@ -9,12 +9,26 @@ dimensions:
   island: { from: "island" }
   sex: { from: "sex" }
   year: { from: "year" }
+selections:
+  species_pick:
+    from: scatter
+    on: click
+    dimensions: [species]
+    mode: toggle
+    self: highlight
+  island_pick:
+    from: island_bar
+    on: click
+    dimensions: [island]
+    mode: toggle
+    self: highlight
 models:
   penguins:
     sql: |
       SELECT species, island, bill_length_mm, bill_depth_mm,
              flipper_length_mm, body_mass_g, sex, year
       FROM penguins_raw
+    filter_by: [species_pick, island_pick]
 metrics:
   penguins:
     model: penguins
@@ -54,8 +68,9 @@ dependencies.
 
 **What to look at**
 
-- KPI cards summarise the whole colony.
-- The scatter plot shows how bill shape separates species.
+- KPI cards summarise the current filter.
+- **Click a scatter point** to filter by that species; **click an island bar**
+  to filter by island. Click the same mark again (or the × chip) to clear.
 - Bar charts compare body mass and island counts.
 - Tables show the summary by species/sex and the heaviest birds.
 
@@ -172,11 +187,15 @@ DRAW line
 ```sh
 q2dash render examples/penguins.qmd --init-sql examples/penguins_init.sql \
   --output examples/penguins.html
+node examples/penguins_offline.mjs   # injects offline cross-filter script
 ```
 
-Edit the QMD and run `q2dash preview examples/penguins.qmd --init-sql
-examples/penguins_init.sql` for live reload, or use the LSP server
-(`q2dash-lsp --init-sql examples/penguins_init.sql`) for diagnostics and
-schema-aware completion in your editor.
+The offline script (`examples/penguins_offline.js` + `penguins_offline.mjs`)
+makes the static HTML self-contained and interactive without a server: it
+embeds the 344 rows and mirrors the two declared selections (species from
+scatter clicks, island from bar clicks) in the browser. For live server-backed
+interactivity use `q2dash preview examples/penguins.qmd --init-sql
+examples/penguins_init.sql`; for editor diagnostics and completion use
+`q2dash-lsp --init-sql examples/penguins_init.sql`.
 
 :::
