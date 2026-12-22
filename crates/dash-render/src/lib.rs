@@ -525,17 +525,28 @@ const INTERACTIVE_JS: &str = r#"
   const state = readJson("dash-state", { params: {}, selections: {} });
   let suppressClickUntil = 0;
 
+  let pendingPost = null;
   async function post(payload) {
-    const response = await fetch("/api/state", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    if (!response.ok) {
-      console.error(await response.text());
-      return;
+    if (pendingPost) pendingPost.abort();
+    const controller = new AbortController();
+    pendingPost = controller;
+    try {
+      const response = await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        console.error(await response.text());
+        return;
+      }
+      window.location.reload();
+    } catch (error) {
+      if (error && error.name !== "AbortError") console.error(error);
+    } finally {
+      if (pendingPost === controller) pendingPost = null;
     }
-    window.location.reload();
   }
 
   function valueText(value) { return value == null ? "" : String(value); }
@@ -967,19 +978,32 @@ try {
   const ctx = new GgsqlContext();
   const client = new ClientDashboard({ wasm: instance.exports, ggsqlContext: ctx, dashboard, extracts });
   const hybrid = __HYBRID__;
+  let pendingStatePost = null;
   const options = hybrid ? {
     onParam: async (name, value) => {
-      const response = await fetch("/api/state", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "set_param", name, value })
-      });
-      if (!response.ok) {
-        console.error(await response.text());
+      if (pendingStatePost) pendingStatePost.abort();
+      const controller = new AbortController();
+      pendingStatePost = controller;
+      try {
+        const response = await fetch("/api/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: "set_param", name, value }),
+          signal: controller.signal
+        });
+        if (!response.ok) {
+          console.error(await response.text());
+          return false;
+        }
+        window.location.reload();
+        return true;
+      } catch (error) {
+        if (error && error.name === "AbortError") return true;
+        console.error(error);
         return false;
+      } finally {
+        if (pendingStatePost === controller) pendingStatePost = null;
       }
-      window.location.reload();
-      return true;
     }
   } : {};
   bindDashboardDom(client, document, options);

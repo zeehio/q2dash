@@ -6,17 +6,21 @@
 //! (cache and extracts are kept per server session) and the page reloads with
 //! the new state.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use dash_exec::{ChangeKind, ExecError, Executor};
+use dash_exec::{CancelToken, ChangeKind, ExecError, Executor};
 use dash_ir::Dashboard;
 use dash_pred::{Literal, Relation, SelectionValue};
 use dash_render::{RenderError, RenderOptions, render_dashboard_with_executor};
 use dash_runtime::{Runtime, RuntimeError};
 use ggsql::array_util::value_to_string;
-use ggsql::reader::Reader;
+use ggsql::reader::{DialectRef, Reader, SqlDialect};
 use serde::Deserialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +37,8 @@ pub enum ServeError {
     Io(#[from] std::io::Error),
     #[error("schema validation failed: {0}")]
     Validation(String),
+    #[error("request cancelled")]
+    Cancelled,
 }
 
 /// State-change event accepted by `POST /api/state`.
@@ -98,6 +104,16 @@ impl<R: Reader> DashboardApp<R> {
                 .join("; ");
             return Err(ServeError::Validation(messages));
         }
+        Self::from_validated_parts(dashboard, reader, options)
+    }
+
+    /// Build a session app from a dashboard/reader that was already validated
+    /// by an earlier session (avoids repeating schema probes per session).
+    fn from_validated_parts(
+        dashboard: Dashboard,
+        reader: R,
+        options: RenderOptions,
+    ) -> Result<Self, ServeError> {
         let dialect = dash_exec::dialect_for_reader(&reader);
         let runtime = Runtime::new(dashboard.clone()).with_dialect(dialect);
         let mut executor = Executor::from_owned(dashboard, reader)?;
@@ -118,14 +134,23 @@ impl<R: Reader> DashboardApp<R> {
     }
 
     /// Apply a state event and re-evaluate the executor for the affected
-    /// change kind. Parameters force a warehouse refresh; selections use the
-    /// planner/cache/extract path.
+    /// change kind.
     pub fn apply(&mut self, event: StateEvent) -> Result<(), ServeError> {
-        match event {
+        let token = CancelToken::new();
+        self.apply_cancellable(event, &token)
+    }
+
+    /// Like [`apply`](Self::apply), but stops between executor steps when
+    /// `cancel` is set. Used to supersede stale rapid-interaction requests.
+    pub fn apply_cancellable(
+        &mut self,
+        event: StateEvent,
+        cancel: &CancelToken,
+    ) -> Result<(), ServeError> {
+        let change = match event {
             StateEvent::SetParam { name, value } => {
                 self.runtime.set_param(&name, value)?;
-                self.executor
-                    .evaluate(&self.runtime, ChangeKind::Parameter)?;
+                ChangeKind::Parameter
             }
             StateEvent::SetSelection {
                 name,
@@ -145,8 +170,7 @@ impl<R: Reader> DashboardApp<R> {
                     .map_err(|err| ServeError::InvalidEvent(err.to_string()))?;
                 self.runtime
                     .set_selection(&name, SelectionValue::Tuples(relation))?;
-                self.executor
-                    .evaluate(&self.runtime, ChangeKind::Selection)?;
+                ChangeKind::Selection
             }
             StateEvent::SetSelectionRange {
                 name,
@@ -171,21 +195,25 @@ impl<R: Reader> DashboardApp<R> {
                         max,
                     },
                 )?;
-                self.executor
-                    .evaluate(&self.runtime, ChangeKind::Selection)?;
+                ChangeKind::Selection
             }
             StateEvent::ClearSelection { name } => {
                 self.runtime.clear_selection(&name)?;
-                self.executor
-                    .evaluate(&self.runtime, ChangeKind::Selection)?;
+                ChangeKind::Selection
             }
             StateEvent::ClearSelections => {
                 self.runtime.clear_all_selections();
-                self.executor
-                    .evaluate(&self.runtime, ChangeKind::Selection)?;
+                ChangeKind::Selection
             }
+        };
+        match self
+            .executor
+            .evaluate_cancellable(&self.runtime, change, cancel)
+        {
+            Ok(_) => Ok(()),
+            Err(ExecError::Cancelled) => Err(ServeError::Cancelled),
+            Err(err) => Err(ServeError::Exec(err)),
         }
-        Ok(())
     }
 
     /// Choices for a `search_select` parameter, executing its `from` query
@@ -218,14 +246,220 @@ impl<R: Reader> DashboardApp<R> {
     }
 }
 
-/// Bind `addr` and serve the app forever (one shared session per process for
-/// now).
-pub fn serve<R: Reader>(app: DashboardApp<R>, addr: &str) -> Result<(), ServeError> {
+/// Reader shared by all sessions behind a mutex; each session keeps its own
+/// runtime state, session cache and extracts.
+struct SharedReader<R> {
+    inner: Arc<Mutex<R>>,
+    dialect: DialectRef,
+}
+
+impl<R> Clone for SharedReader<R> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            dialect: self.dialect,
+        }
+    }
+}
+
+impl<R: Reader> SharedReader<R> {
+    fn new(reader: R) -> Self {
+        let dialect = dash_exec::dialect_for_reader(&reader).as_ggsql();
+        Self {
+            inner: Arc::new(Mutex::new(reader)),
+            dialect,
+        }
+    }
+}
+
+impl<R: Reader> Reader for SharedReader<R> {
+    fn execute_sql(&self, sql: &str) -> ggsql::Result<ggsql::DataFrame> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .execute_sql(sql)
+    }
+
+    fn execute_sql_cached(&self, sql: &str) -> ggsql::Result<ggsql::DataFrame> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .execute_sql_cached(sql)
+    }
+
+    fn register(&self, name: &str, df: ggsql::DataFrame, replace: bool) -> ggsql::Result<()> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .register(name, df, replace)
+    }
+
+    fn unregister(&self, name: &str) -> ggsql::Result<()> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unregister(name)
+    }
+
+    fn execute(&self, query: &str) -> ggsql::Result<ggsql::reader::ResolvedSpec> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .execute(query)
+    }
+
+    fn dialect(&self) -> &dyn SqlDialect {
+        self.dialect
+    }
+
+    fn materialize_table(
+        &self,
+        name: &str,
+        column_aliases: &[String],
+        body_sql: &str,
+    ) -> ggsql::Result<()> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .materialize_table(name, column_aliases, body_sql)
+    }
+
+    fn caches_sources(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .caches_sources()
+    }
+
+    fn clear_cache(&self) -> ggsql::Result<()> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_cache()
+    }
+}
+
+struct SessionEntry<R: Reader> {
+    app: Mutex<DashboardApp<SharedReader<R>>>,
+    cancel: Mutex<Option<CancelToken>>,
+}
+
+struct ServerState<R: Reader> {
+    dashboard: Dashboard,
+    options: RenderOptions,
+    reader: SharedReader<R>,
+    sessions: Mutex<BTreeMap<String, Arc<SessionEntry<R>>>>,
+    counter: AtomicU64,
+    max_sessions: usize,
+}
+
+impl<R: Reader + Send> ServerState<R> {
+    fn new(app: DashboardApp<R>) -> Result<Self, ServeError> {
+        let DashboardApp {
+            runtime,
+            executor,
+            options,
+        } = app;
+        let dashboard = executor.dashboard().clone();
+        let reader = SharedReader::new(executor.into_warehouse());
+        drop(runtime);
+        let max_sessions = std::env::var("DASH_MAX_SESSIONS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<usize>().ok())
+            .filter(|limit| *limit > 0)
+            .unwrap_or(64);
+        Ok(Self {
+            dashboard,
+            options,
+            reader,
+            sessions: Mutex::new(BTreeMap::new()),
+            counter: AtomicU64::new(0),
+            max_sessions,
+        })
+    }
+
+    fn session(&self, id: &str) -> Option<Arc<SessionEntry<R>>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    fn create_session(&self) -> Result<(String, Arc<SessionEntry<R>>), ServeError> {
+        let sequence = self.counter.fetch_add(1, Ordering::Relaxed);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let id = format!("{now:032x}{sequence:08x}");
+        let app = DashboardApp::from_validated_parts(
+            self.dashboard.clone(),
+            self.reader.clone(),
+            self.options.clone(),
+        )?;
+        let entry = Arc::new(SessionEntry {
+            app: Mutex::new(app),
+            cancel: Mutex::new(None),
+        });
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while sessions.len() >= self.max_sessions {
+            let Some(oldest) = sessions.keys().next().cloned() else {
+                break;
+            };
+            sessions.remove(&oldest);
+        }
+        sessions.insert(id.clone(), entry.clone());
+        Ok((id, entry))
+    }
+
+    fn resolve_or_create(
+        &self,
+        cookie: Option<&str>,
+    ) -> Result<(String, Arc<SessionEntry<R>>, bool), ServeError> {
+        if let Some(id) = cookie
+            && let Some(entry) = self.session(id)
+        {
+            return Ok((id.to_string(), entry, false));
+        }
+        let (id, entry) = self.create_session()?;
+        Ok((id, entry, true))
+    }
+}
+
+fn session_cookie(cookie_header: Option<&str>) -> Option<String> {
+    cookie_header.and_then(|header| {
+        header.split(';').find_map(|part| {
+            let (name, value) = part.trim().split_once('=')?;
+            (name.trim() == "dash_session").then(|| value.trim().to_string())
+        })
+    })
+}
+
+fn set_cookie_header(id: &str, created: bool) -> String {
+    if created {
+        format!("Set-Cookie: dash_session={id}; Path=/; HttpOnly; SameSite=Lax\r\n")
+    } else {
+        String::new()
+    }
+}
+
+/// Bind `addr` and serve the app with an independent session per browser
+/// cookie (`dash_session`). Each session owns its runtime parameters,
+/// selections, planner placements, cache and extracts while sharing the
+/// underlying reader connection.
+pub fn serve<R: Reader + Send + 'static>(
+    app: DashboardApp<R>,
+    addr: &str,
+) -> Result<(), ServeError> {
     serve_with_assets(app, addr, None)
 }
 
 /// Like [`serve`], optionally serving static client assets under `/assets/`.
-pub fn serve_with_assets<R: Reader>(
+pub fn serve_with_assets<R: Reader + Send + 'static>(
     app: DashboardApp<R>,
     addr: &str,
     assets_dir: Option<PathBuf>,
@@ -235,7 +469,7 @@ pub fn serve_with_assets<R: Reader>(
 }
 
 /// Serve on an existing listener (useful for tests and embedding).
-pub fn serve_on_listener<R: Reader>(
+pub fn serve_on_listener<R: Reader + Send + 'static>(
     app: DashboardApp<R>,
     listener: TcpListener,
 ) -> Result<(), ServeError> {
@@ -243,18 +477,24 @@ pub fn serve_on_listener<R: Reader>(
 }
 
 /// Serve on an existing listener with an optional static assets directory
-/// exposed at `/assets/...`.
-pub fn serve_on_listener_with_assets<R: Reader>(
-    mut app: DashboardApp<R>,
+/// exposed at `/assets/...`. Connections are handled concurrently; requests
+/// for the same session are serialized by that session's mutex.
+pub fn serve_on_listener_with_assets<R: Reader + Send + 'static>(
+    app: DashboardApp<R>,
     listener: TcpListener,
     assets_dir: Option<PathBuf>,
 ) -> Result<(), ServeError> {
+    let state = Arc::new(ServerState::new(app)?);
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                if let Err(err) = handle_connection(&mut app, stream, assets_dir.as_deref()) {
-                    eprintln!("q2-dash server connection error: {err}");
-                }
+                let state = state.clone();
+                let assets_dir = assets_dir.clone();
+                std::thread::spawn(move || {
+                    if let Err(err) = handle_connection(&state, stream, assets_dir.as_deref()) {
+                        eprintln!("q2-dash server connection error: {err}");
+                    }
+                });
             }
             Err(err) => eprintln!("q2-dash server accept error: {err}"),
         }
@@ -262,8 +502,8 @@ pub fn serve_on_listener_with_assets<R: Reader>(
     Ok(())
 }
 
-fn handle_connection<R: Reader>(
-    app: &mut DashboardApp<R>,
+fn handle_connection<R: Reader + Send>(
+    state: &ServerState<R>,
     mut stream: TcpStream,
     assets_dir: Option<&Path>,
 ) -> Result<(), ServeError> {
@@ -300,11 +540,15 @@ fn handle_connection<R: Reader>(
     let target = request_parts.next().unwrap_or("/");
     let (path, query_string) = target.split_once('?').unwrap_or((target, ""));
     let mut content_length = 0usize;
+    let mut cookie_header: Option<String> = None;
     for line in lines {
-        if let Some((key, value)) = line.split_once(':')
-            && key.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().unwrap_or(0);
+        if let Some((key, value)) = line.split_once(':') {
+            let key = key.trim();
+            if key.eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().unwrap_or(0);
+            } else if key.eq_ignore_ascii_case("cookie") {
+                cookie_header = Some(value.trim().to_string());
+            }
         }
     }
 
@@ -326,18 +570,61 @@ fn handle_connection<R: Reader>(
         return Ok(());
     }
 
+    let cookie_id = session_cookie(cookie_header.as_deref());
     match (method, path) {
-        ("GET", "/") | ("GET", "/index.html") => match app.render_page() {
-            Ok(html) => write_response(&mut stream, 200, "OK", "text/html; charset=utf-8", &html)?,
-            Err(err) => write_response(
-                &mut stream,
-                500,
-                "Internal Server Error",
-                "text/plain; charset=utf-8",
-                &err.to_string(),
-            )?,
-        },
+        ("GET", "/") | ("GET", "/index.html") => {
+            let (id, entry, created) = match state.resolve_or_create(cookie_id.as_deref()) {
+                Ok(value) => value,
+                Err(err) => {
+                    write_response(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        "text/plain; charset=utf-8",
+                        &err.to_string(),
+                    )?;
+                    return Ok(());
+                }
+            };
+            let headers = set_cookie_header(&id, created);
+            let app = entry
+                .app
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match app.render_page() {
+                Ok(html) => write_bytes_response_with_headers(
+                    &mut stream,
+                    200,
+                    "OK",
+                    "text/html; charset=utf-8",
+                    html.as_bytes(),
+                    &headers,
+                )?,
+                Err(err) => write_bytes_response_with_headers(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    "text/plain; charset=utf-8",
+                    err.to_string().as_bytes(),
+                    &headers,
+                )?,
+            }
+        }
         ("GET", "/api/choices") => {
+            let (id, entry, created) = match state.resolve_or_create(cookie_id.as_deref()) {
+                Ok(value) => value,
+                Err(err) => {
+                    write_response(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        "text/plain; charset=utf-8",
+                        &err.to_string(),
+                    )?;
+                    return Ok(());
+                }
+            };
+            let headers = set_cookie_header(&id, created);
             let params = parse_query(query_string);
             let param_value = |wanted: &str| {
                 params
@@ -348,31 +635,40 @@ fn handle_connection<R: Reader>(
             };
             let param = param_value("param");
             let query = param_value("q");
+            let app = entry
+                .app
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             match app.choices(param, query) {
-                Ok(choices) => write_response(
+                Ok(choices) => write_bytes_response_with_headers(
                     &mut stream,
                     200,
                     "OK",
                     "application/json; charset=utf-8",
-                    &serde_json::json!({ "choices": choices }).to_string(),
+                    serde_json::json!({ "choices": choices })
+                        .to_string()
+                        .as_bytes(),
+                    &headers,
                 )?,
                 Err(
                     ServeError::Runtime(RuntimeError::UnknownParam(_))
                     | ServeError::Runtime(RuntimeError::ParamNotSearchSelect(_))
                     | ServeError::Runtime(RuntimeError::ParamMissingChoices(_)),
-                ) => write_response(
+                ) => write_bytes_response_with_headers(
                     &mut stream,
                     400,
                     "Bad Request",
                     "text/plain; charset=utf-8",
-                    &format!("parameter {param:?} is not a search_select parameter"),
+                    format!("parameter {param:?} is not a search_select parameter").as_bytes(),
+                    &headers,
                 )?,
-                Err(err) => write_response(
+                Err(err) => write_bytes_response_with_headers(
                     &mut stream,
                     500,
                     "Internal Server Error",
                     "text/plain; charset=utf-8",
-                    &err.to_string(),
+                    err.to_string().as_bytes(),
+                    &headers,
                 )?,
             }
         }
@@ -390,14 +686,58 @@ fn handle_connection<R: Reader>(
                     return Ok(());
                 }
             };
-            match app.apply(event) {
-                Ok(()) => write_response(&mut stream, 204, "No Content", "text/plain", "")?,
-                Err(err) => write_response(
+            let (id, entry, created) = match state.resolve_or_create(cookie_id.as_deref()) {
+                Ok(value) => value,
+                Err(err) => {
+                    write_response(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        "text/plain; charset=utf-8",
+                        &err.to_string(),
+                    )?;
+                    return Ok(());
+                }
+            };
+            let headers = set_cookie_header(&id, created);
+            let token = CancelToken::new();
+            if let Ok(mut current) = entry.cancel.lock() {
+                if let Some(previous) = current.take() {
+                    previous.cancel();
+                }
+                *current = Some(token.clone());
+            }
+            let mut app = entry
+                .app
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if token.is_cancelled() {
+                write_bytes_response_with_headers(
+                    &mut stream,
+                    204,
+                    "No Content",
+                    "text/plain",
+                    b"",
+                    &headers,
+                )?;
+                return Ok(());
+            }
+            match app.apply_cancellable(event, &token) {
+                Ok(()) | Err(ServeError::Cancelled) => write_bytes_response_with_headers(
+                    &mut stream,
+                    204,
+                    "No Content",
+                    "text/plain",
+                    b"",
+                    &headers,
+                )?,
+                Err(err) => write_bytes_response_with_headers(
                     &mut stream,
                     500,
                     "Internal Server Error",
                     "text/plain; charset=utf-8",
-                    &err.to_string(),
+                    err.to_string().as_bytes(),
+                    &headers,
                 )?,
             }
         }
@@ -520,8 +860,19 @@ fn write_bytes_response(
     content_type: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
+    write_bytes_response_with_headers(stream, status, reason, content_type, body, "")
+}
+
+fn write_bytes_response_with_headers(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &[u8],
+    extra_headers: &str,
+) -> std::io::Result<()> {
     let headers = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(headers.as_bytes())?;
@@ -878,6 +1229,36 @@ TABULATE region, category, revenue
         response
     }
 
+    fn response_cookie(response: &str) -> String {
+        response
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("Set-Cookie: dash_session=")
+                    .map(|rest| rest.split(';').next().unwrap_or("").to_string())
+            })
+            .unwrap_or_default()
+    }
+
+    fn http_get_with_cookie(addr: std::net::SocketAddr, path: &str, cookie: &str) -> String {
+        http_request(
+            addr,
+            &format!(
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: dash_session={cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+    }
+
+    fn http_post_state(addr: std::net::SocketAddr, body: &str, cookie: &str) -> String {
+        http_request(
+            addr,
+            &format!(
+                "POST /api/state HTTP/1.1\r\nHost: localhost\r\nCookie: dash_session={cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            ),
+        )
+    }
+
     #[test]
     fn http_server_serves_static_client_assets_safely() {
         let assets = std::env::temp_dir().join(format!(
@@ -952,23 +1333,17 @@ TABULATE region, category, revenue
         assert!(page.starts_with("HTTP/1.1 200 OK"), "page: {page}");
         assert!(page.contains("<!DOCTYPE html>"), "page: {page}");
         assert!(page.contains("$550"), "page: {page}");
+        let cookie = response_cookie(&page);
+        assert!(!cookie.is_empty(), "session cookie should be set: {page}");
 
         let body = r#"{"type":"set_param","name":"region","value":"South"}"#;
-        let request = format!(
-            "POST /api/state HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        let response = http_request(addr, &request);
+        let response = http_post_state(addr, body, &cookie);
         assert!(
             response.starts_with("HTTP/1.1 204 No Content"),
             "response: {response}"
         );
 
-        let page_after = http_request(
-            addr,
-            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        );
+        let page_after = http_get_with_cookie(addr, "/", &cookie);
         assert!(page_after.contains("$200"), "updated page: {page_after}");
         assert!(
             page_after.contains(">75</td>"),
@@ -985,6 +1360,62 @@ TABULATE region, category, revenue
         assert!(
             bad_response.starts_with("HTTP/1.1 400 Bad Request"),
             "bad: {bad_response}"
+        );
+    }
+
+    #[test]
+    fn http_server_keeps_sessions_independent() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = app();
+        thread::spawn(move || {
+            let _ = serve_on_listener(app, listener);
+        });
+
+        let page_a = http_request(
+            addr,
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        let page_b = http_request(
+            addr,
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        let cookie_a = response_cookie(&page_a);
+        let cookie_b = response_cookie(&page_b);
+        assert!(!cookie_a.is_empty() && !cookie_b.is_empty());
+        assert_ne!(cookie_a, cookie_b, "each client gets its own session");
+
+        let body = r#"{"type":"set_param","name":"region","value":"South"}"#;
+        let response = http_post_state(addr, body, &cookie_a);
+        assert!(
+            response.starts_with("HTTP/1.1 204 No Content"),
+            "{response}"
+        );
+
+        let page_a_after = http_get_with_cookie(addr, "/", &cookie_a);
+        assert!(
+            page_a_after.contains("$200"),
+            "session A updated: {page_a_after}"
+        );
+        let page_b_after = http_get_with_cookie(addr, "/", &cookie_b);
+        assert!(
+            page_b_after.contains("$550"),
+            "session B must stay unfiltered: {page_b_after}"
+        );
+        assert!(
+            !page_b_after.contains("$200"),
+            "session B must not see session A's parameter: {page_b_after}"
+        );
+        // An unknown/stale cookie starts a fresh session.
+        let page_stale = http_get_with_cookie(addr, "/", "deadbeef");
+        assert!(page_stale.contains("$550"), "stale cookie: {page_stale}");
+        assert!(!response_cookie(&page_stale).is_empty());
+
+        // Choices endpoint works per session with the same cookie.
+        let choices = http_get_with_cookie(addr, "/api/choices?param=gene&q=KR", &cookie_b);
+        assert!(
+            choices.contains("\"choices\":[\"KRAS\"]"),
+            "session choices: {choices}"
         );
     }
 }
