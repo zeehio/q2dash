@@ -844,6 +844,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dash-mcp"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dash-exec",
+ "dash-ir",
+ "dash-q2-adapter",
+ "dash-render",
+ "dash-runtime",
+ "dash-schema",
+ "dash-semantics",
+ "dash-serve",
+ "ggsql",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dash-plan"
 version = "0.1.0"
 dependencies = [

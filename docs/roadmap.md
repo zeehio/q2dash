@@ -24,7 +24,7 @@
 - [x] Component ids from `#| id:` or the block attr, referenceable by
   `selections.from`.
 - [ ] Shortcodes/`::input(...)::` if we want syntactic sugar.
-- [ ] Span-aware diagnostics (use q2's catalog/LSP instead of generic errors).
+- [x] Span-aware diagnostics (use q2's catalog/LSP instead of generic errors).
 
 ## Phase 2 — Semantics and predicates (done, MVP)
 
@@ -208,6 +208,32 @@
   carry-over across rebuilds, polling fallback if inotify is unavailable, and
   `/api/status` for automation. Tested end-to-end (file write → watcher →
   reload/SSE, state preserved across reload and error recovery).
+- [x] Shared AI authoring core + CLI (`crates/dash-mcp`, binary `q2-dash`):
+  `describe`, `validate`, `render`, `plan`, `sources`, `describe-table`,
+  `snapshot`, `choices`, `preview` and `skill` over one shared tool core used
+  by both the CLI and the MCP server.
+- [x] Local stdio MCP server (`q2-dash mcp`): newline-delimited JSON-RPC 2.0
+  `initialize` (protocol negotiation), `ping`, `tools/list` and `tools/call`
+  with input schemas, tool annotations and pretty-JSON `content` +
+  `structuredContent` results. Eight tools: `describe_dashboard`,
+  `validate_dashboard`, `render_dashboard`, `plan_dashboard`,
+  `describe_source`, `describe_table`, `capture_schema_snapshot` and
+  `search_choices`. No arbitrary SQL tool; no credential arguments.
+- [x] Schema snapshots (`.q2dash/schema/<source>.json`, `format: 1`) with
+  redacted connection URIs and no secrets; live-first with snapshot fallback
+  and explicit `reachable`/`cached`/`unavailable` statuses. Offline validation
+  probes an in-memory SQLite schema built from the snapshot and reports only
+  trustworthy missing-table/column errors (`complete: false`, with
+  `unverified_probes`). `describe_source`/`describe_table` work from the
+  snapshot; `render_dashboard`/`plan_dashboard`/`search_choices` require live
+  data. `UriReader` forwards metadata (`list_catalogs`/`list_schemas`/
+  `list_tables`/`list_columns`) to the underlying ggsql reader.
+- [x] Thin authoring Skill (`skills/q2-dash-dashboard/SKILL.md`, printed or
+  installed with `q2-dash skill [--install DIR]`) documenting the inspect →
+  edit → validate → render/preview workflow, statuses, language essentials
+  and common diagnostic fixes. Unit, tool-integration and process-level
+  CLI/MCP tests in `crates/dash-mcp`; docs in `docs/mcp.md`.
+- [ ] Graphical webapp authoring UI (lower priority than MCP/Skill).
 - [ ] Full q2 HTML/bslib renderer/SASS compilation instead of the
   bslib-compatible lightweight CSS layer.
 - [ ] Editor autocomplete/LSP server integration (diagnostics conversion is

@@ -395,6 +395,10 @@ cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080
 # live preview: watches dashboard files and reloads the browser on change
 cargo run -p dash-serve --example preview -- path/to/dashboard.qmd 127.0.0.1:8080 --init-sql seed.sql
 
+# same preview + validate/render/snapshot/MCP from the q2-dash binary
+cargo run -p dash-mcp -- preview path/to/dashboard.qmd 127.0.0.1:8080 --init-sql seed.sql
+cargo run -p dash-mcp -- validate path/to/dashboard.qmd --init-sql seed.sql
+
 # hybrid WASM version (needs browser assets: see README)
 cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080 --wasm
 

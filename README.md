@@ -88,6 +88,19 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   SQL, selection dimension expressions against filtered models, metric
   expressions, parameter choice queries, and component ggsql/SQL queries
   (syntax via `ggsql::validate` + schema probe). **Done.**
+- `crates/dash-mcp`: shared AI authoring core + `q2-dash` CLI (`describe`,
+  `validate`, `render`, `plan`, `sources`, `describe-table`, `snapshot`,
+  `choices`, `preview`, `skill`) and a local stdio **MCP server**
+  (`q2-dash mcp`: `initialize`, `ping`, `tools/list`, `tools/call`) exposing
+  eight authoring tools. Data-plane tools report explicit
+  `reachable`/`cached`/`unavailable` statuses: live database first, then
+  `.q2dash/schema/<source>.json` schema snapshots (redacted URIs, no secrets)
+  for offline metadata and best-effort validation; rendering/planning/
+  `search_choices` require live data. `UriReader` now forwards catalog/table/
+  column metadata calls to the underlying ggsql reader. See
+  [docs/mcp.md](docs/mcp.md) and the bundled thin authoring Skill
+  (`skills/q2-dash-dashboard/SKILL.md`, `q2-dash skill`). **MCP + CLI + Skill
+  done.**
 - `crates/dash-wasm`: client-side WASM runtime: raw JSON ABI over
   `dash_alloc`/`dash_call` exposing state, selections and SQL generation
   (cache-table overrides), plus a JS `ClientDashboard` and
@@ -134,8 +147,9 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   golden HTML test and the jsdom/Shiny server suites run in CI alongside fmt,
   clippy `-D warnings` and coverage.
 - Remaining stages (live warehouse integration tests with per-viewer
-  credentials, Shiny server deployment/RLS, full q2 SASS compilation and LSP
-  server): **partially designed, not fully implemented yet.**
+  credentials, Shiny server deployment/RLS, full q2 SASS compilation, LSP
+  server and graphical webapp authoring): **partially designed, not fully
+  implemented yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
 
@@ -145,6 +159,7 @@ See [docs/roadmap.md](docs/roadmap.md).
 - [Language: syntax and semantics](docs/language.md)
 - [Architecture: components, dependencies and languages](docs/architecture.md)
 - [Reactivity, selection/cross-filter and planner](docs/reactive.md)
+- [AI authoring: MCP server, CLI and Skill](docs/mcp.md)
 - [Roadmap and status](docs/roadmap.md)
 - [Error codes](docs/errors.md)
 
@@ -175,6 +190,7 @@ crates/
   dash-r/             direct extendr bindings for Shiny for R
   dash-python/        direct PyO3 bindings for Shiny for Python
   dash-schema/        schema-aware validation against database readers
+  dash-mcp/           q2-dash CLI, stdio MCP server and schema snapshots
 ```
 
 ## Toolchain
@@ -254,6 +270,20 @@ cargo run -p dash-serve --example preview_retail -- 127.0.0.1:8080
 cargo run -p dash-serve --example preview -- path/to/dashboard.qmd 127.0.0.1:8080 \
   --init-sql target/retail-preview-init.sql
 ```
+
+The same preview, plus validation, rendering, schema snapshots and the local
+stdio MCP server for AI authoring, live in one binary (`crates/dash-mcp`):
+
+```sh
+cargo run -p dash-mcp -- validate path/to/dashboard.qmd --init-sql seed.sql
+cargo run -p dash-mcp -- snapshot path/to/dashboard.qmd --init-sql seed.sql
+cargo run -p dash-mcp -- preview path/to/dashboard.qmd 127.0.0.1:8080 --init-sql seed.sql
+cargo run -p dash-mcp -- mcp        # stdio MCP server for AI clients
+cargo run -p dash-mcp -- skill      # print the bundled authoring Skill
+```
+
+See [docs/mcp.md](docs/mcp.md) for MCP client configuration, tool reference,
+schema snapshots and the authoring workflow.
 
 Test the client-side WASM selection runtime in Node (uses `ggsql-wasm` from
 npm):
