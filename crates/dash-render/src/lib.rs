@@ -17,6 +17,9 @@ use ggsql::writer::{HtmlWriter, SvgWriter, Writer};
 use serde::Serialize;
 use serde_json::Value;
 
+mod fonts;
+pub use fonts::ensure_render_fonts;
+
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
     #[error("execution error: {0}")]
@@ -1415,6 +1418,7 @@ fn render_ggsql_plot<R: Reader>(
         .clone()
         .or_else(|| component_key_for_block(dashboard, block))
         .unwrap_or_else(|| "plot".to_string());
+    ensure_render_fonts();
     let query = ctx.executor.component_query(ctx.runtime, &id)?;
     let spec = ctx.executor.execute_resolved(&query)?;
     let plot_data = plot_data_from_spec(&spec);

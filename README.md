@@ -271,6 +271,13 @@ cargo run -p dash-mcp -- render examples/penguins.qmd \
   --init-sql examples/penguins_init.sql --output examples/penguins.html
 ```
 
+Plot text (axis/legend labels) is shaped natively with ggsql's font stack. If
+the OS font database enumerates no families (minimal containers or chroots),
+`dash-render` registers the first usable system font (DejaVu Sans, Droid Sans,
+Liberation Sans, Noto Sans, Arial, ...) and maps the CSS generic families to
+it; otherwise ggsql would silently draw the plot chrome without text. Set
+`Q2DASH_FONT=/path/to/font.ttf` to force a specific font.
+
 Serve it interactively (inputs, plot-mark clicks/brush/hover and table clicks):
 
 ```sh
