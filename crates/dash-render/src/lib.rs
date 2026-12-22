@@ -639,6 +639,8 @@ a { color: var(--dash-link); }
 .content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
 .bslib-grid { display: flex; gap: 18px; align-items: stretch; flex-wrap: wrap; }
 .row { display: flex; gap: 18px; align-items: stretch; flex-wrap: wrap; }
+.row.kpi-row { flex-wrap: nowrap; }
+.row.kpi-row > .kpi-card { flex: 1 1 0; min-width: 0; }
 .col, .bslib-grid-item { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .card, .bslib-card { background: var(--dash-surface); border: 1px solid var(--dash-border); border-radius: 10px; padding: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); overflow: auto; flex: 1; min-width: 0; }
 .card h3 { margin: 0 0 12px; font-size: 1rem; font-family: var(--dash-heading-font); }
@@ -683,7 +685,7 @@ table tbody tr:nth-child(even) { background: #fafcfd; }
 .dash-brush-rect { position: fixed; border: 1px dashed var(--dash-primary); background: rgba(0, 103, 165, 0.12); pointer-events: none; z-index: 9999; }
 .plan-debug { margin-top: 20px; background: var(--dash-surface); border: 1px solid var(--dash-border); border-radius: 10px; padding: 12px 16px; }
 .plan-debug pre { margin: 8px 0 0; white-space: pre-wrap; font-size: 0.85rem; }
-@media (max-width: 900px) { .layout, .bslib-sidebar-layout { flex-direction: column; } .sidebar { flex: 1 1 auto; width: 100%; } .row, .bslib-grid { flex-direction: column; } }
+@media (max-width: 900px) { .layout, .bslib-sidebar-layout { flex-direction: column; } .sidebar { flex: 1 1 auto; width: 100%; } .row:not(.kpi-row), .bslib-grid:not(.kpi-row) { flex-direction: column; } .row.kpi-row { flex-direction: row; flex-wrap: nowrap; gap: 6px; } .row.kpi-row > .kpi-card { padding: 6px 4px; min-height: 0; border-radius: 8px; } .row.kpi-row .kpi-label { font-size: clamp(0.5rem, 1.9vw, 0.7rem); letter-spacing: 0.01em; line-height: 1.15; overflow-wrap: anywhere; } .row.kpi-row .kpi-value { font-size: clamp(0.95rem, 3.2vw, 1.25rem); margin-top: 3px; } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; animation: none !important; } }
 "#;
 
@@ -1281,16 +1283,24 @@ fn render_section<R: Reader>(
                 "<section class=\"page\">{title}{children}</section>"
             ))
         }
-        2 => Ok(format!(
-            "<div class=\"row bslib-grid\" data-height=\"{}\">{children}</div>",
-            escape_attr(
-                section
-                    .attrs
-                    .get("height")
-                    .map(String::as_str)
-                    .unwrap_or("")
-            )
-        )),
+        2 => {
+            let kpi_row = !section.children.is_empty()
+                && section
+                    .children
+                    .iter()
+                    .all(|child| matches!(child, LayoutNode::Component(Component::Metric(_))));
+            Ok(format!(
+                "<div class=\"row bslib-grid{}\" data-height=\"{}\">{children}</div>",
+                if kpi_row { " kpi-row" } else { "" },
+                escape_attr(
+                    section
+                        .attrs
+                        .get("height")
+                        .map(String::as_str)
+                        .unwrap_or("")
+                )
+            ))
+        }
         3 => Ok(format!(
             "<div class=\"col bslib-grid-item\"{style}>{children}</div>"
         )),
