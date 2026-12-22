@@ -461,7 +461,7 @@ pub fn parse_byte_size(raw: &str) -> Result<u64, PlanError> {
     Ok((number * multiplier).round() as u64)
 }
 
-/// Parse a TTL like `30s`, `15m`, `2h`, `1d`.
+/// Parse a TTL like `250ms`, `30s`, `15m`, `2h`, `1d`.
 pub fn parse_duration(raw: &str) -> Result<Duration, PlanError> {
     let trimmed = raw.trim();
     let split = trimmed
@@ -475,6 +475,7 @@ pub fn parse_duration(raw: &str) -> Result<Duration, PlanError> {
         return Err(PlanError::InvalidTtl(raw.to_string()));
     }
     let seconds = match unit.trim().to_ascii_lowercase().as_str() {
+        "ms" | "msec" | "msecs" | "millisecond" | "milliseconds" => 0.001,
         "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
         "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
         "h" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
@@ -707,5 +708,12 @@ mod tests {
             text.contains("fresh extract within budget"),
             "explain: {text}"
         );
+    }
+
+    #[test]
+    fn parses_millisecond_ttls() {
+        assert_eq!(parse_duration("250ms").unwrap(), Duration::from_millis(250));
+        assert_eq!(parse_duration("15m").unwrap(), Duration::from_secs(900));
+        assert!(parse_duration("bogus").is_err());
     }
 }

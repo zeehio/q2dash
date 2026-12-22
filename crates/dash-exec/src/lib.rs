@@ -3,8 +3,11 @@
 //! and browser extracts, and routes component/metric queries to the selected
 //! engine.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use dash_ir::{Dashboard, Engine};
@@ -33,6 +36,8 @@ pub enum ExecError {
     Cache(String),
     #[error("reader error: {0}")]
     Reader(String),
+    #[error("operation cancelled")]
+    Cancelled,
 }
 
 impl From<ggsql::GgsqlError> for ExecError {
@@ -41,12 +46,16 @@ impl From<ggsql::GgsqlError> for ExecError {
     }
 }
 
+/// Default byte budget for materialized model cache tables (256 MiB).
+pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct CacheEntry {
     pub table: String,
     pub stats: ModelStats,
     pub inserted_at: Instant,
     pub ttl: Option<Duration>,
+    last_used: Cell<Instant>,
 }
 
 impl CacheEntry {
@@ -55,51 +64,141 @@ impl CacheEntry {
             .map(|ttl| self.inserted_at.elapsed() <= ttl)
             .unwrap_or(true)
     }
+
+    fn touch(&self) {
+        self.last_used.set(Instant::now());
+    }
+
+    fn last_used(&self) -> Instant {
+        self.last_used.get()
+    }
 }
 
-/// In-memory SQLite session cache. Cached model results are stored as tables
-/// so filtered queries can be answered locally without hitting the warehouse.
+fn cache_budget_from_env() -> u64 {
+    std::env::var("DASH_CACHE_MAX_BYTES")
+        .ok()
+        .and_then(|raw| {
+            let trimmed = raw.trim();
+            trimmed
+                .parse::<u64>()
+                .ok()
+                .or_else(|| dash_plan::parse_byte_size(trimmed).ok())
+        })
+        .filter(|bytes| *bytes > 0)
+        .unwrap_or(DEFAULT_CACHE_MAX_BYTES)
+}
+
+/// In-memory SQLite session cache with TTL expiry and an LRU byte budget.
+/// Cached model results are stored as tables so filtered queries can be
+/// answered locally without hitting the warehouse.
 pub struct SessionCache {
     reader: SqliteReader,
     entries: BTreeMap<String, CacheEntry>,
+    max_bytes: u64,
+    evictions: u64,
+    skipped_stores: u64,
 }
 
 impl SessionCache {
     pub fn new() -> Result<Self, ExecError> {
+        Self::with_budget(cache_budget_from_env())
+    }
+
+    /// Create a cache with an explicit byte budget.
+    pub fn with_budget(max_bytes: u64) -> Result<Self, ExecError> {
         let reader = SqliteReader::from_connection_string("sqlite://:memory:")
             .map_err(|err| ExecError::Cache(err.to_string()))?;
         Ok(Self {
             reader,
             entries: BTreeMap::new(),
+            max_bytes,
+            evictions: 0,
+            skipped_stores: 0,
         })
     }
 
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.entries.values().map(|entry| entry.stats.bytes).sum()
+    }
+
+    pub fn evictions(&self) -> u64 {
+        self.evictions
+    }
+
+    pub fn skipped_stores(&self) -> u64 {
+        self.skipped_stores
+    }
+
+    /// Store `frame` for `model`. Expired entries are purged and least
+    /// recently used entries are evicted until the frame fits the byte
+    /// budget. Returns `Ok(false)` when the frame alone exceeds the budget
+    /// (the model is left uncached).
     pub fn store(
         &mut self,
         model: &str,
         frame: &DataFrame,
         ttl: Option<Duration>,
-    ) -> Result<(), ExecError> {
+    ) -> Result<bool, ExecError> {
+        self.purge_expired();
+        let bytes = frame.inner().get_array_memory_size() as u64;
+        self.invalidate(model);
+        if bytes > self.max_bytes {
+            self.skipped_stores += 1;
+            return Ok(false);
+        }
+        while self.total_bytes().saturating_add(bytes) > self.max_bytes {
+            let Some(victim) = self
+                .entries
+                .iter()
+                .min_by(|(_, left), (_, right)| left.last_used().cmp(&right.last_used()))
+                .map(|(name, _)| name.clone())
+            else {
+                break;
+            };
+            self.invalidate(&victim);
+            self.evictions += 1;
+        }
         let table = format!("dash_cache_{}", sanitize_table_name(model));
         self.reader
             .register(&table, frame.clone(), true)
             .map_err(|err| ExecError::Cache(err.to_string()))?;
         let rows = frame.height() as u64;
-        let bytes = frame.inner().get_array_memory_size() as u64;
+        let now = Instant::now();
         self.entries.insert(
             model.to_string(),
             CacheEntry {
                 table,
                 stats: ModelStats { rows, bytes },
-                inserted_at: Instant::now(),
+                inserted_at: now,
                 ttl,
+                last_used: Cell::new(now),
             },
         );
-        Ok(())
+        Ok(true)
     }
 
     pub fn invalidate(&mut self, model: &str) {
-        self.entries.remove(model);
+        if let Some(entry) = self.entries.remove(model) {
+            let _ = self.reader.unregister(&entry.table);
+        }
+    }
+
+    /// Remove every expired entry and return the removed model names.
+    pub fn purge_expired(&mut self) -> Vec<String> {
+        let expired: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| !entry.is_fresh())
+            .map(|(name, _)| name.clone())
+            .collect();
+        for model in &expired {
+            self.invalidate(model);
+        }
+        expired
     }
 
     pub fn entry(&self, model: &str) -> Option<&CacheEntry> {
@@ -110,8 +209,14 @@ impl SessionCache {
         self.entries.contains_key(model)
     }
 
+    /// The fresh cache table for `model`, touching its LRU timestamp.
     pub fn table(&self, model: &str) -> Option<&str> {
-        self.entries.get(model).map(|entry| entry.table.as_str())
+        let entry = self.entries.get(model)?;
+        if !entry.is_fresh() {
+            return None;
+        }
+        entry.touch();
+        Some(entry.table.as_str())
     }
 
     pub fn stats(&self, model: &str) -> Option<ModelStats> {
@@ -133,6 +238,29 @@ impl SessionCache {
             cache_fresh: self.is_fresh(model),
             extracted,
         }
+    }
+}
+
+/// Cooperative cancellation token checked by the executor between query
+/// steps. ggsql readers do not expose driver-side cancellation yet, so an
+/// in-flight query cannot be interrupted mid-call; completed work after the
+/// token is set is discarded.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
     }
 }
 
@@ -469,6 +597,12 @@ impl<R: Reader> Executor<R> {
         &self.warehouse
     }
 
+    /// Consume the executor and return the underlying warehouse reader (used
+    /// to share a reader across independent server sessions).
+    pub fn into_warehouse(self) -> R {
+        self.warehouse
+    }
+
     pub fn cache(&self) -> &SessionCache {
         &self.cache
     }
@@ -504,6 +638,88 @@ impl<R: Reader> Executor<R> {
             .collect()
     }
 
+    /// Probe `COUNT(*)` plus a zero-row schema query to estimate a model's
+    /// result size before the first full load, so the planner can decide
+    /// whether a browser extract fits its budget. Returns `None` when the
+    /// count query fails or returns no numeric value.
+    pub fn probe_model_stats(
+        &self,
+        runtime: &Runtime,
+        model: &str,
+    ) -> Result<Option<ModelStats>, ExecError> {
+        let base_sql = runtime.render_model_base_sql(model)?;
+        let base_sql = base_sql.trim().trim_end_matches(';').trim();
+        let dialect = runtime.dialect();
+        let stats_alias = dialect.quote_ident("__dash_stats");
+        let count_sql = format!(
+            "SELECT COUNT(*) AS {} FROM ({base_sql}) AS {stats_alias}",
+            dialect.quote_ident("__dash_rows")
+        );
+        let count_frame = match self.warehouse.execute_sql(&count_sql) {
+            Ok(frame) => frame,
+            Err(_) => return Ok(None),
+        };
+        let column_names = count_frame.get_column_names();
+        let Some(first) = column_names.first() else {
+            return Ok(None);
+        };
+        let Ok(column) = count_frame.column(first) else {
+            return Ok(None);
+        };
+        let Ok(rows) = value_to_string(column, 0).trim().parse::<u64>() else {
+            return Ok(None);
+        };
+        let probe_sql = format!("SELECT * FROM ({base_sql}) AS {stats_alias} WHERE 1 = 0");
+        let columns = self
+            .warehouse
+            .execute_sql(&probe_sql)
+            .map(|frame| frame.width().max(1) as u64)
+            .unwrap_or(1);
+        // Cheap row-width estimate; actual memory is verified again when the
+        // frame is materialized/published.
+        const ESTIMATED_BYTES_PER_COLUMN: u64 = 64;
+        Ok(Some(ModelStats {
+            rows,
+            bytes: rows
+                .saturating_mul(columns)
+                .saturating_mul(ESTIMATED_BYTES_PER_COLUMN),
+        }))
+    }
+
+    fn probe_missing_stats(
+        &self,
+        runtime: &Runtime,
+        signals: &mut BTreeMap<String, ModelSignals>,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(), ExecError> {
+        let names: Vec<String> = self.dashboard.frontmatter.models.keys().cloned().collect();
+        for name in names {
+            let Some(model) = self.dashboard.frontmatter.models.get(&name) else {
+                continue;
+            };
+            let policy = ModelPolicy::from_execution(model.execution.as_ref())?;
+            if !policy.extract_allowed() {
+                continue;
+            }
+            let needs_stats = signals
+                .get(&name)
+                .map(|signal| signal.stats.is_none())
+                .unwrap_or(true);
+            if !needs_stats {
+                continue;
+            }
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return Err(ExecError::Cancelled);
+            }
+            if let Some(stats) = self.probe_model_stats(runtime, &name)?
+                && let Some(signal) = signals.get_mut(&name)
+            {
+                signal.stats = Some(stats);
+            }
+        }
+        Ok(())
+    }
+
     /// Evaluate the planner for `change`, execute warehouse refreshes needed by
     /// the plan, materialize/publish cache+extracts and record placements.
     pub fn evaluate(
@@ -511,13 +727,38 @@ impl<R: Reader> Executor<R> {
         runtime: &Runtime,
         change: ChangeKind,
     ) -> Result<&DashboardPlan, ExecError> {
-        let request = PlanRequest {
-            change,
-            signals: self.signals(),
-        };
+        self.evaluate_with_cancel(runtime, change, None)
+    }
+
+    /// Like [`evaluate`](Self::evaluate), but stops between query steps when
+    /// `cancel` is set.
+    pub fn evaluate_cancellable(
+        &mut self,
+        runtime: &Runtime,
+        change: ChangeKind,
+        cancel: &CancelToken,
+    ) -> Result<&DashboardPlan, ExecError> {
+        self.evaluate_with_cancel(runtime, change, Some(cancel))
+    }
+
+    fn evaluate_with_cancel(
+        &mut self,
+        runtime: &Runtime,
+        change: ChangeKind,
+        cancel: Option<&CancelToken>,
+    ) -> Result<&DashboardPlan, ExecError> {
+        for expired_model in self.cache.purge_expired() {
+            self.extracts.remove(&expired_model);
+        }
+        let mut signals = self.signals();
+        self.probe_missing_stats(runtime, &mut signals, cancel)?;
+        let request = PlanRequest { change, signals };
         let dashboard_plan = build_plan(&self.dashboard, &request)?;
 
         for model_plan in &dashboard_plan.models {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return Err(ExecError::Cancelled);
+            }
             self.placements
                 .insert(model_plan.model.clone(), model_plan.placement);
 
@@ -526,6 +767,9 @@ impl<R: Reader> Executor<R> {
                 if wants_cache {
                     let base_sql = runtime.render_model_base_sql(&model_plan.model)?;
                     let frame = self.warehouse.execute_sql(&base_sql)?;
+                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                        return Err(ExecError::Cancelled);
+                    }
                     // Extracts are served from the cache table locally, so
                     // materialize the cache entry whenever either is requested.
                     self.cache
@@ -562,6 +806,9 @@ impl<R: Reader> Executor<R> {
             }
         }
 
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(ExecError::Cancelled);
+        }
         self.last_plan = Some(dashboard_plan);
         Ok(self.last_plan.as_ref().expect("plan was just set"))
     }
@@ -677,7 +924,8 @@ impl<R: Reader> Executor<R> {
                 matches!(
                     self.placements.get(model),
                     Some(Placement::Cache | Placement::Browser)
-                ) && self.cache.table(model).is_some()
+                ) && self.cache.is_fresh(model)
+                    && self.cache.table(model).is_some()
             })
     }
 
@@ -1018,5 +1266,187 @@ TABULATE region, category, revenue
         assert_eq!(extract.columns, vec!["week", "revenue"]);
         assert_eq!(extract.row_count, 2);
         assert_eq!(extract.rows[0][0], "2026-01-05");
+    }
+
+    #[test]
+    fn cache_evicts_least_recently_used_and_skips_oversized_frames() {
+        let reader = memory_reader();
+        let frame = reader.execute_sql("SELECT 1 AS x, 'abc' AS y").unwrap();
+        let bytes = frame.inner().get_array_memory_size() as u64;
+        assert!(bytes > 0);
+
+        let mut cache = SessionCache::with_budget(bytes * 2).unwrap();
+        assert!(cache.store("a", &frame, None).unwrap());
+        assert!(cache.store("b", &frame, None).unwrap());
+        // Touch `a`, making `b` the least recently used entry.
+        assert!(cache.table("a").is_some());
+        assert!(cache.store("c", &frame, None).unwrap());
+        assert!(cache.has("a") && cache.has("c"));
+        assert!(!cache.has("b"), "LRU entry should be evicted");
+        assert!(cache.evictions() >= 1);
+        assert!(cache.total_bytes() <= cache.max_bytes());
+        assert!(cache.table("b").is_none());
+
+        let mut tiny = SessionCache::with_budget(bytes - 1).unwrap();
+        assert!(!tiny.store("a", &frame, None).unwrap());
+        assert!(!tiny.has("a"));
+        assert_eq!(tiny.skipped_stores(), 1);
+    }
+
+    #[test]
+    fn expired_cache_entries_are_purged_and_ignored() {
+        let reader = memory_reader();
+        let frame = reader.execute_sql("SELECT 1 AS x").unwrap();
+        let mut cache = SessionCache::with_budget(u64::MAX).unwrap();
+        assert!(
+            cache
+                .store("sales", &frame, Some(Duration::from_millis(1)))
+                .unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(8));
+        assert!(!cache.is_fresh("sales"));
+        assert!(cache.table("sales").is_none(), "stale table is not usable");
+        assert_eq!(cache.purge_expired(), vec!["sales".to_string()]);
+        assert!(!cache.has("sales"), "expired entry is purged");
+        assert_eq!(cache.total_bytes(), 0);
+    }
+
+    #[test]
+    fn executor_enforces_ttl_before_using_cache() {
+        let mut dashboard = parse_dashboard(QMD).expect("qmd parses");
+        dashboard
+            .frontmatter
+            .models
+            .get_mut("sales")
+            .unwrap()
+            .execution
+            .as_mut()
+            .unwrap()
+            .ttl = Some("500ms".into());
+        let reader = memory_reader();
+        let runtime = Runtime::new(dashboard.clone());
+        let mut executor = Executor::new(&dashboard, &reader).unwrap();
+        executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+        // Selection planning can use the fresh cache/extract.
+        executor.evaluate(&runtime, ChangeKind::Selection).unwrap();
+        assert_eq!(
+            executor.component_query(&runtime, "trend").unwrap().engine,
+            Engine::Cache
+        );
+
+        std::thread::sleep(Duration::from_millis(600));
+        // Stale cache is not used even before re-evaluation.
+        assert_eq!(
+            executor.component_query(&runtime, "trend").unwrap().engine,
+            Engine::Warehouse
+        );
+        let plan = executor.evaluate(&runtime, ChangeKind::Selection).unwrap();
+        assert!(
+            plan.model("sales").unwrap().query_warehouse,
+            "stale cache must escalate to warehouse"
+        );
+        assert!(executor.cache().is_fresh("sales"));
+        executor.evaluate(&runtime, ChangeKind::Selection).unwrap();
+        assert_eq!(
+            executor.component_query(&runtime, "trend").unwrap().engine,
+            Engine::Cache
+        );
+    }
+
+    struct CountingReader {
+        inner: SqliteReader,
+        stats_queries: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Reader for CountingReader {
+        fn execute_sql(&self, sql: &str) -> ggsql::Result<DataFrame> {
+            if sql.to_ascii_uppercase().contains("COUNT(*)") {
+                self.stats_queries
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            self.inner.execute_sql(sql)
+        }
+
+        fn register(&self, name: &str, df: DataFrame, replace: bool) -> ggsql::Result<()> {
+            self.inner.register(name, df, replace)
+        }
+
+        fn unregister(&self, name: &str) -> ggsql::Result<()> {
+            self.inner.unregister(name)
+        }
+
+        fn execute(&self, query: &str) -> ggsql::Result<ResolvedSpec> {
+            self.inner.execute(query)
+        }
+
+        fn dialect(&self) -> &dyn SqlDialect {
+            self.inner.dialect()
+        }
+    }
+
+    #[test]
+    fn stats_probe_runs_before_first_load_and_feeds_the_planner() {
+        let mut dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let extract_policy = dashboard
+            .frontmatter
+            .models
+            .get_mut("sales")
+            .unwrap()
+            .execution
+            .as_mut()
+            .unwrap()
+            .extract
+            .as_mut()
+            .unwrap();
+        extract_policy.max_rows = Some(2);
+        let runtime = Runtime::new(dashboard.clone());
+        let stats_queries = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reader = CountingReader {
+            inner: memory_reader(),
+            stats_queries: stats_queries.clone(),
+        };
+        let mut executor = Executor::from_owned(dashboard.clone(), reader).unwrap();
+        let stats = executor
+            .probe_model_stats(&runtime, "sales")
+            .unwrap()
+            .expect("stats probe returns an estimate");
+        assert_eq!(stats.rows, 5);
+        assert!(stats.bytes > 0);
+
+        let plan = executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+        assert!(
+            stats_queries.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "probe_model_stats + evaluate initial should issue a COUNT(*) probe"
+        );
+        // 5 rows > max_rows 2, so the planner skips the extract before load.
+        let model_plan = plan.model("sales").unwrap();
+        assert!(model_plan.materialize_cache);
+        assert!(!model_plan.publish_extract);
+        assert!(!executor.extracts().contains_key("sales"));
+        assert!(executor.cache().has("sales"));
+    }
+
+    #[test]
+    fn cancelled_evaluation_stops_before_querying_or_caching() {
+        let dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let runtime = Runtime::new(dashboard.clone());
+        let reader = memory_reader();
+        let mut executor = Executor::from_owned(
+            dashboard,
+            CountingReader {
+                inner: reader,
+                stats_queries: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            },
+        )
+        .unwrap();
+        let token = CancelToken::new();
+        token.clone().cancel();
+        let err = executor
+            .evaluate_cancellable(&runtime, ChangeKind::Initial, &token)
+            .unwrap_err();
+        assert!(matches!(err, ExecError::Cancelled), "err: {err}");
+        assert!(!executor.cache().has("sales"));
+        assert!(executor.extracts().is_empty());
+        assert!(executor.last_plan().is_none());
     }
 }
