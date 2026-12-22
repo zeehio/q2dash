@@ -279,20 +279,16 @@ impl<R: Reader> SchemaValidator<'_, R> {
                     warning.message.clone(),
                 );
             }
-            if let QueryOutcome::Resolved { tree, .. } = &resolved.outcome {
-                if let Some(sql) = tree.extract_sql() {
-                    if !sql.trim().is_empty() {
-                        if let Err(message) = self.probe(&sql) {
-                            self.error(
-                                "component_sql_schema_error",
-                                format!("{path}.query"),
-                                format!(
-                                    "component SQL does not validate against the database: {message}"
-                                ),
-                            );
-                        }
-                    }
-                }
+            if let QueryOutcome::Resolved { tree, .. } = &resolved.outcome
+                && let Some(sql) = tree.extract_sql()
+                && !sql.trim().is_empty()
+                && let Err(message) = self.probe(&sql)
+            {
+                self.error(
+                    "component_sql_schema_error",
+                    format!("{path}.query"),
+                    format!("component SQL does not validate against the database: {message}"),
+                );
             }
         }
     }

@@ -346,18 +346,18 @@ where
     let mut index = 0;
     while index < uri.len() {
         let rest = &uri[index..];
-        if rest.starts_with("${") {
-            if let Some(close) = rest[2..].find('}') {
-                let name = &rest[2..2 + close];
-                let value = lookup(name).ok_or_else(|| {
-                    ExecError::Reader(format!(
-                        "environment variable {name:?} referenced in connection URI is not set"
-                    ))
-                })?;
-                out.push_str(&value);
-                index += 2 + close + 1;
-                continue;
-            }
+        if rest.starts_with("${")
+            && let Some(close) = rest[2..].find('}')
+        {
+            let name = &rest[2..2 + close];
+            let value = lookup(name).ok_or_else(|| {
+                ExecError::Reader(format!(
+                    "environment variable {name:?} referenced in connection URI is not set"
+                ))
+            })?;
+            out.push_str(&value);
+            index += 2 + close + 1;
+            continue;
         }
         let ch = rest.chars().next().unwrap();
         out.push(ch);

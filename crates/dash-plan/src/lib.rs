@@ -159,15 +159,15 @@ impl ModelPolicy {
         if self.max_rows.is_none() && self.max_bytes.is_none() {
             return false;
         }
-        if let Some(max_rows) = self.max_rows {
-            if stats.rows > max_rows {
-                return false;
-            }
+        if let Some(max_rows) = self.max_rows
+            && stats.rows > max_rows
+        {
+            return false;
         }
-        if let Some(max_bytes) = self.max_bytes {
-            if stats.bytes > max_bytes {
-                return false;
-            }
+        if let Some(max_bytes) = self.max_bytes
+            && stats.bytes > max_bytes
+        {
+            return false;
         }
         true
     }

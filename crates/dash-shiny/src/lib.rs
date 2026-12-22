@@ -95,17 +95,16 @@ pub fn worker_metadata<R: ggsql::reader::Reader>(
     let mut params = serde_json::Map::new();
     for (name, param) in &dashboard.frontmatter.params {
         let mut choices: Vec<String> = param.choices.iter().map(json_scalar_string).collect();
-        if choices.is_empty() {
-            if let Some(sql) = &param.from {
-                if let Ok(frame) = app.executor().execute_warehouse_sql(sql) {
-                    let columns = frame.get_column_names();
-                    if let Some(first) = columns.first() {
-                        if let Ok(column) = frame.column(first) {
-                            for row in 0..frame.height() {
-                                choices.push(ggsql::array_util::value_to_string(column, row));
-                            }
-                        }
-                    }
+        if choices.is_empty()
+            && let Some(sql) = &param.from
+            && let Ok(frame) = app.executor().execute_warehouse_sql(sql)
+        {
+            let columns = frame.get_column_names();
+            if let Some(first) = columns.first()
+                && let Ok(column) = frame.column(first)
+            {
+                for row in 0..frame.height() {
+                    choices.push(ggsql::array_util::value_to_string(column, row));
                 }
             }
         }
@@ -411,10 +410,11 @@ mod tests {
         let init = temp.join("init.sql");
         fs::write(&init, "CREATE TABLE t (x INTEGER);\n").unwrap();
 
-        let mut fm = Frontmatter::default();
-        fm.title = Some("Retail".into());
         let dashboard = Dashboard {
-            frontmatter: fm,
+            frontmatter: Frontmatter {
+                title: Some("Retail".into()),
+                ..Default::default()
+            },
             layout: vec![],
         };
         let app_dir = temp.join("app");

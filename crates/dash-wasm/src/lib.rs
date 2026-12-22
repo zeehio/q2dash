@@ -437,7 +437,7 @@ mod tests {
             sql.contains("BETWEEN '2026-01-05' AND '2026-01-12'"),
             "sql: {sql}"
         );
-        assert!(table["data_sql"].as_str().unwrap().contains("TABULATE") == false);
+        assert!(!table["data_sql"].as_str().unwrap().contains("TABULATE"));
         // The SQL part returned for client-side plot data stops before VISUALISE.
         assert!(
             !plot_data_sql(&call(json!({

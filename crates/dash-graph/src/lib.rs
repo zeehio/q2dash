@@ -196,10 +196,10 @@ impl DependencyGraph {
         }
 
         for node in candidates {
-            if state.get(node).copied().unwrap_or(0) == 0 {
-                if let Some(cycle) = dfs(node, self, &allowed, &mut state, &mut stack) {
-                    return cycle;
-                }
+            if state.get(node).copied().unwrap_or(0) == 0
+                && let Some(cycle) = dfs(node, self, &allowed, &mut state, &mut stack)
+            {
+                return cycle;
             }
         }
         candidates.to_vec()
@@ -323,15 +323,15 @@ impl<'a> Builder<'a> {
         }
         for (name, metric) in &fm.metrics {
             let dependent = NodeId::Metric(name.clone());
-            if let Some(model) = metric.model.as_deref() {
-                if let Some(definition) = fm.models.get(model) {
-                    self.graph
-                        .add_edge(NodeId::Model(model.to_string()), dependent.clone());
-                    for selection in &definition.filter_by {
-                        if fm.selections.contains_key(selection) {
-                            self.graph
-                                .add_edge(NodeId::Selection(selection.clone()), dependent.clone());
-                        }
+            if let Some(model) = metric.model.as_deref()
+                && let Some(definition) = fm.models.get(model)
+            {
+                self.graph
+                    .add_edge(NodeId::Model(model.to_string()), dependent.clone());
+                for selection in &definition.filter_by {
+                    if fm.selections.contains_key(selection) {
+                        self.graph
+                            .add_edge(NodeId::Selection(selection.clone()), dependent.clone());
                     }
                 }
             }
@@ -447,16 +447,16 @@ impl<'a> Builder<'a> {
             // Consuming a filtered model also depends on the selections that
             // filter it (unless this consumer ignores them as the source of
             // those selections).
-            if reference.kind == RefKind::Model {
-                if let Some(model) = fm.models.get(&reference.name) {
-                    for selection in &model.filter_by {
-                        if excluded_selections.contains(selection) {
-                            continue;
-                        }
-                        if fm.selections.contains_key(selection) {
-                            self.graph
-                                .add_edge(NodeId::Selection(selection.clone()), dependent.clone());
-                        }
+            if reference.kind == RefKind::Model
+                && let Some(model) = fm.models.get(&reference.name)
+            {
+                for selection in &model.filter_by {
+                    if excluded_selections.contains(selection) {
+                        continue;
+                    }
+                    if fm.selections.contains_key(selection) {
+                        self.graph
+                            .add_edge(NodeId::Selection(selection.clone()), dependent.clone());
                     }
                 }
             }

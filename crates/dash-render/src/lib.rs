@@ -251,17 +251,16 @@ fn annotate_svg_marks(svg: &str, data: &PlotData, label_columns: &[String]) -> (
             if matches!(
                 tag_name,
                 "path" | "rect" | "circle" | "polygon" | "ellipse" | "line"
-            ) {
-                if let Some(end_rel) = rest.find('>') {
-                    let shape_end = shape_start + end_rel + 1;
-                    shapes.push((
-                        open_end + shape_start,
-                        open_end + shape_end,
-                        &body[shape_start..shape_end],
-                    ));
-                    body_pos = shape_end;
-                    continue;
-                }
+            ) && let Some(end_rel) = rest.find('>')
+            {
+                let shape_end = shape_start + end_rel + 1;
+                shapes.push((
+                    open_end + shape_start,
+                    open_end + shape_end,
+                    &body[shape_start..shape_end],
+                ));
+                body_pos = shape_end;
+                continue;
             }
             body_pos = shape_start + 1;
         }
@@ -1183,15 +1182,13 @@ fn render_input<R: Reader>(
     let disabled = if options.interactive { "" } else { " disabled" };
 
     let mut choices: Vec<String> = param.choices.iter().map(json_scalar_string).collect();
-    if choices.is_empty() {
-        if let Some(sql) = &param.from {
-            if let Ok(df) = executor.execute_warehouse_sql(sql) {
-                if let Ok(column) = df.column(&df.get_column_names()[0]) {
-                    for row in 0..df.height() {
-                        choices.push(value_to_string(column, row));
-                    }
-                }
-            }
+    if choices.is_empty()
+        && let Some(sql) = &param.from
+        && let Ok(df) = executor.execute_warehouse_sql(sql)
+        && let Ok(column) = df.column(&df.get_column_names()[0])
+    {
+        for row in 0..df.height() {
+            choices.push(value_to_string(column, row));
         }
     }
     let selected_values: Vec<String> = match &param.default {

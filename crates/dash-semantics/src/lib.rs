@@ -144,14 +144,14 @@ impl<'a> Validator<'a> {
                     }
                 }
                 ParamKind::Slider => {
-                    if let (Some(min), Some(max)) = (param.min, param.max) {
-                        if min > max {
-                            self.error(
-                                "param_slider_range",
-                                path.clone(),
-                                format!("slider min ({min}) is greater than max ({max})"),
-                            );
-                        }
+                    if let (Some(min), Some(max)) = (param.min, param.max)
+                        && min > max
+                    {
+                        self.error(
+                            "param_slider_range",
+                            path.clone(),
+                            format!("slider min ({min}) is greater than max ({max})"),
+                        );
                     }
                 }
                 _ => {}
@@ -592,8 +592,10 @@ mod tests {
     use super::*;
 
     fn base_dashboard() -> Dashboard {
-        let mut fm = Frontmatter::default();
-        fm.title = Some("Demo".into());
+        let mut fm = Frontmatter {
+            title: Some("Demo".into()),
+            ..Default::default()
+        };
         fm.sources.insert(
             "uc".into(),
             Source {
@@ -880,12 +882,11 @@ mod tests {
     #[test]
     fn duplicate_component_ids_are_reported() {
         let mut dash = base_dashboard();
-        if let LayoutNode::Section(section) = &mut dash.layout[1] {
-            if let LayoutNode::Card(card) = &mut section.children[1] {
-                if let LayoutNode::Component(Component::Table(table)) = &mut card.children[0] {
-                    table.id = Some("trend".into());
-                }
-            }
+        if let LayoutNode::Section(section) = &mut dash.layout[1]
+            && let LayoutNode::Card(card) = &mut section.children[1]
+            && let LayoutNode::Component(Component::Table(table)) = &mut card.children[0]
+        {
+            table.id = Some("trend".into());
         }
         let report = validate(&dash);
         assert!(

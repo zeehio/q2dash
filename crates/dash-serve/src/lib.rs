@@ -279,10 +279,10 @@ fn handle_connection<R: Reader>(
     let path = request_parts.next().unwrap_or("/");
     let mut content_length = 0usize;
     for line in lines {
-        if let Some((key, value)) = line.split_once(':') {
-            if key.trim().eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse().unwrap_or(0);
-            }
+        if let Some((key, value)) = line.split_once(':')
+            && key.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_length = value.trim().parse().unwrap_or(0);
         }
     }
 
@@ -297,11 +297,11 @@ fn handle_connection<R: Reader>(
     let body_end = (body_start + content_length).min(buffer.len());
     let body = &buffer[body_start..body_end];
 
-    if method == "GET" {
-        if let Some(relative) = path.strip_prefix("/assets/") {
-            serve_asset(&mut stream, assets_dir, relative)?;
-            return Ok(());
-        }
+    if method == "GET"
+        && let Some(relative) = path.strip_prefix("/assets/")
+    {
+        serve_asset(&mut stream, assets_dir, relative)?;
+        return Ok(());
     }
 
     match (method, path) {
