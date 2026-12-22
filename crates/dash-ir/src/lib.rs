@@ -86,12 +86,20 @@ pub struct Param {
     pub max: Option<f64>,
     #[serde(default)]
     pub step: Option<f64>,
+    /// Minimum characters before a `search_select` queries its choices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_chars: Option<u32>,
+    /// Maximum number of choices returned/rendered for a select.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamKind {
     Select,
+    /// Searchable combobox: choices are fetched on demand from `from`.
+    SearchSelect,
     MultiSelect,
     DateRange,
     Slider,

@@ -37,8 +37,9 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   overrides). **State layer done.**
 - `crates/dash-render`: static HTML target: `VISUALISE` → SVG via ggsql,
   `TABULATE` → HTML, KPI cards with formatting, all parameter control types
-  (`select`, `multi_select`, `date_range`, `slider`, `search`, `toggle`,
-  `text`) with choices from the database, layout CSS, embedded
+  (`select`, `search_select`, `multi_select`, `date_range`, `slider`,
+  `search`, `toggle`, `text`) with choices from the database (`search_select`
+  queries `/api/choices` on demand for large dictionaries), layout CSS, embedded
   extracts/plan JSON and optional debug plan panel. **Done for the vertical
   slice.**
 - `examples/retail.qmd`: end-to-end sample using an in-memory SQLite dataset;
@@ -62,7 +63,8 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
 - `crates/dash-serve`: minimal interactive HTTP runtime: serves the page with
   `RenderOptions { interactive: true }`, accepts `POST /api/state` events
   (`set_param`, `set_selection`, `set_selection_range`, `clear_selection`,
-  `clear_selections`), updates runtime/executor state and reloads; inputs are
+  `clear_selections`) plus `GET /api/choices` for `search_select` parameters,
+  updates runtime/executor state and reloads; inputs are
   real controls and plot-mark clicks/brush/hover plus table cells trigger
   selection/cross-filter with highlight styling, chips and keyboard support. `DashboardApp` runs
   schema validation at startup (via `dash-schema`) and rejects invalid

@@ -125,13 +125,14 @@ impl<'a> Validator<'a> {
                 );
                 continue;
             }
-            self.check_refs(&dimension.from, &path);
+            self.check_refs(&dimension.from, &path, false);
         }
     }
 
     fn check_params(&mut self) {
         for (name, param) in &self.dashboard.frontmatter.params {
             let path = format!("params.{name}");
+            let mut search_query = false;
             match param.kind {
                 ParamKind::Select | ParamKind::MultiSelect => {
                     let has_from = param.from.as_deref().is_some_and(|s| !s.trim().is_empty());
@@ -140,6 +141,27 @@ impl<'a> Validator<'a> {
                             "param_missing_choices",
                             path.clone(),
                             "select/multi_select parameter needs either `from` or static `choices`",
+                        );
+                    }
+                }
+                ParamKind::SearchSelect => {
+                    let from = param.from.as_deref().unwrap_or_default();
+                    if from.trim().is_empty() {
+                        self.error(
+                            "param_missing_choices",
+                            path.clone(),
+                            "search_select parameter needs a `from` query using {{search.q}}",
+                        );
+                    } else if let Ok(refs) = scan_refs(from) {
+                        search_query = refs
+                            .iter()
+                            .any(|r| r.kind == RefKind::Search && r.name == "q");
+                    }
+                    if !from.trim().is_empty() && !search_query {
+                        self.error(
+                            "param_search_missing_query",
+                            format!("{path}.from"),
+                            "search_select `from` query must use {{search.q}} to filter as the user types",
                         );
                     }
                 }
@@ -157,7 +179,11 @@ impl<'a> Validator<'a> {
                 _ => {}
             }
             if let Some(from) = &param.from {
-                self.check_refs(from, &format!("{path}.from"));
+                self.check_refs(
+                    from,
+                    &format!("{path}.from"),
+                    param.kind == ParamKind::SearchSelect,
+                );
             }
         }
     }
@@ -200,7 +226,7 @@ impl<'a> Validator<'a> {
                                 "plot block must contain a VISUALISE clause",
                             );
                         }
-                        self.check_refs(query, &format!("{path}.query"));
+                        self.check_refs(query, &format!("{path}.query"), false);
                     }
                 }
                 Component::Table(block) => {
@@ -219,7 +245,7 @@ impl<'a> Validator<'a> {
                                 "table block must contain a TABULATE clause",
                             );
                         }
-                        self.check_refs(query, &format!("{path}.query"));
+                        self.check_refs(query, &format!("{path}.query"), false);
                     }
                 }
                 Component::Metric(card) => {
@@ -288,7 +314,7 @@ impl<'a> Validator<'a> {
                 );
                 continue;
             }
-            self.check_refs(&metric.expr, &path);
+            self.check_refs(&metric.expr, &path, false);
         }
     }
 
@@ -298,7 +324,7 @@ impl<'a> Validator<'a> {
             if model.sql.trim().is_empty() {
                 self.error("model_empty_sql", path, "model SQL must not be empty");
             } else {
-                self.check_refs(&model.sql, &path);
+                self.check_refs(&model.sql, &path, false);
             }
             for selection in &model.filter_by {
                 if !self
@@ -463,7 +489,7 @@ impl<'a> Validator<'a> {
         }
     }
 
-    fn check_refs(&mut self, template: &str, path: &str) {
+    fn check_refs(&mut self, template: &str, path: &str, allow_search: bool) {
         let refs = match scan_refs(template) {
             Ok(refs) => refs,
             Err(err) => {
@@ -472,6 +498,28 @@ impl<'a> Validator<'a> {
             }
         };
         for reference in refs {
+            if reference.kind == RefKind::Search {
+                if !allow_search {
+                    self.error(
+                        "search_ref_outside_search_select",
+                        path,
+                        format!(
+                            "{{{{search.{}}}}} is only allowed in the `from` query of a search_select parameter",
+                            reference.name
+                        ),
+                    );
+                } else if !matches!(reference.name.as_str(), "q" | "limit") {
+                    self.error(
+                        "unknown_search_placeholder",
+                        path,
+                        format!(
+                            "unknown search placeholder {:?}; expected q or limit",
+                            reference.name
+                        ),
+                    );
+                }
+                continue;
+            }
             let exists = match reference.kind {
                 RefKind::Param => self
                     .dashboard
@@ -493,7 +541,7 @@ impl<'a> Validator<'a> {
                     .frontmatter
                     .metrics
                     .contains_key(&reference.name),
-                RefKind::Selection => false,
+                RefKind::Selection | RefKind::Search => false,
             };
             if reference.kind == RefKind::Selection {
                 self.error(
@@ -510,7 +558,7 @@ impl<'a> Validator<'a> {
                     RefKind::Model => "unknown_model",
                     RefKind::Dimension => "unknown_dimension",
                     RefKind::Metric => "unknown_metric",
-                    RefKind::Selection => unreachable!(),
+                    RefKind::Selection | RefKind::Search => unreachable!(),
                 };
                 self.error(
                     code,
@@ -629,6 +677,8 @@ mod tests {
                 min: None,
                 max: None,
                 step: None,
+                min_chars: None,
+                limit: None,
             },
         );
         fm.params.insert(
@@ -642,6 +692,8 @@ mod tests {
                 min: None,
                 max: None,
                 step: None,
+                min_chars: None,
+                limit: None,
             },
         );
         fm.selections.insert(
@@ -912,6 +964,8 @@ mod tests {
                 min: Some(10.0),
                 max: Some(1.0),
                 step: None,
+                min_chars: None,
+                limit: None,
             },
         );
         let report = validate(&dash);

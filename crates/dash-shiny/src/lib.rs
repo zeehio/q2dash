@@ -15,7 +15,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dash_ir::Dashboard;
+use dash_ir::{Dashboard, ParamKind};
 use dash_render::dashboard_css;
 use serde_json::Value;
 
@@ -97,14 +97,25 @@ pub fn worker_metadata<R: ggsql::reader::Reader>(
         let mut choices: Vec<String> = param.choices.iter().map(json_scalar_string).collect();
         if choices.is_empty()
             && let Some(sql) = &param.from
-            && let Ok(frame) = app.executor().execute_warehouse_sql(sql)
         {
-            let columns = frame.get_column_names();
-            if let Some(first) = columns.first()
-                && let Ok(column) = frame.column(first)
-            {
-                for row in 0..frame.height() {
-                    choices.push(ggsql::array_util::value_to_string(column, row));
+            // `search_select` queries contain {{search.q}}/{{search.limit}};
+            // render them with an empty query for the initial Shiny choices.
+            let rendered = if param.kind == ParamKind::SearchSelect {
+                app.runtime()
+                    .render_search_choices_sql(name, "")
+                    .map_err(|err| err.to_string())?
+            } else {
+                sql.clone()
+            };
+            if let Ok(frame) = app.executor().execute_warehouse_sql(&rendered) {
+                let columns = frame.get_column_names();
+                if let Some(first) = columns.first()
+                    && let Ok(column) = frame.column(first)
+                {
+                    let limit = param.limit.unwrap_or(50) as usize;
+                    for row in 0..frame.height().min(limit) {
+                        choices.push(ggsql::array_util::value_to_string(column, row));
+                    }
                 }
             }
         }
@@ -119,6 +130,8 @@ pub fn worker_metadata<R: ggsql::reader::Reader>(
                 "min": param.min,
                 "max": param.max,
                 "step": param.step,
+                "min_chars": param.min_chars,
+                "limit": param.limit,
             }),
         );
     }
@@ -207,6 +220,7 @@ build_control <- function(name, p) {
     ),
     toggle = checkboxInput(id, label, value = isTRUE(default)),
     search = textInput(id, label, value = as.character(default %||% "")),
+    search_select = textInput(id, label, value = as.character(default %||% "")),
     text = textInput(id, label, value = as.character(default %||% "")),
     date_range = {
       values <- unlist(default)

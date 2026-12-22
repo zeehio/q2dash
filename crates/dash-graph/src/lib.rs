@@ -441,6 +441,9 @@ impl<'a> Builder<'a> {
                     }
                     NodeId::Selection(reference.name.clone())
                 }
+                // `{{search.q}}`/`{{search.limit}}` are inputs of a
+                // search_select choice query, not reactive state nodes.
+                RefKind::Search => continue,
             };
             self.graph.add_edge(dependency.clone(), dependent.clone());
 
@@ -517,6 +520,8 @@ mod tests {
                 min: None,
                 max: None,
                 step: None,
+                min_chars: None,
+                limit: None,
             },
         );
         fm.dimensions.insert(

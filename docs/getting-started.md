@@ -153,7 +153,11 @@ params:
 ```
 
 - Use `choices` for static options or `from` for a SQL query that returns
-  option values in its first column.
+  option values in its first column. For large dictionaries (tens of thousands
+  of gene names, TODO items, ...), use `type: search_select` with
+  `{{search.q}}` / `{{search.limit}}` in `from` and a `LIMIT`: the browser
+  queries `/api/choices` while typing (debounced, stale requests aborted)
+  instead of rendering every option in the page.
 - Reference a parameter in SQL with `{{params.region}}`. Scalars render as
   typed, safely escaped literals for the active backend dialect (numbers,
   booleans, `NULL`, strings; quotes and backslashes escaped according to the

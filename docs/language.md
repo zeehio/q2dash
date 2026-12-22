@@ -42,8 +42,8 @@ dimensions:
 
 ### `params`
 
-Typed input controls. Types: `select`, `multi_select`, `date_range`, `slider`,
-`search`, `toggle`, `text`.
+Typed input controls. Types: `select`, `search_select`, `multi_select`,
+`date_range`, `slider`, `search`, `toggle`, `text`.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -53,6 +53,8 @@ Typed input controls. Types: `select`, `multi_select`, `date_range`, `slider`,
 | `from` | SQL | query that derives choices (select/multi_select) |
 | `choices` | array | static choices |
 | `min`, `max`, `step` | number | for `slider` |
+| `min_chars` | integer | minimum characters before a `search_select` queries choices (default 1) |
+| `limit` | integer | maximum choices returned/rendered (default 50) |
 
 ```yaml
 params:
@@ -64,7 +66,25 @@ params:
   period:
     type: date_range
     label: Period
+  gene:
+    type: search_select
+    label: Gene
+    from: |
+      SELECT gene_symbol FROM genes
+      WHERE lower(gene_symbol) LIKE '%' || lower({{search.q}}) || '%'
+      ORDER BY gene_symbol LIMIT {{search.limit}}
+    default: TP53
+    min_chars: 1
+    limit: 50
 ```
+
+`search_select` is a searchable combobox: its `from` query receives the typed
+text as `{{search.q}}` (rendered as a safely escaped SQL string literal for the
+active dialect) and the configured row cap as `{{search.limit}}`. The browser
+debounces requests to `/api/choices`, aborts stale ones and renders only the
+returned page; the initial HTML only embeds the current value, never the full
+choice list. Use this instead of `select` for large dictionaries (e.g. 20k
+gene names).
 
 Controls rendered by `dash-render`: `select` (single select), `multi_select`
 (multiple select), `slider` (range input with `<output>`), `toggle` (checkbox),

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use dash_ir::Dashboard;
-use dash_pred::{AnsiDialect, SqlDialect, render_json_param};
+use dash_pred::{AnsiDialect, Literal, SqlDialect, render_json_param};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RefKind {
@@ -13,6 +13,9 @@ pub enum RefKind {
     Dimension,
     Metric,
     Selection,
+    /// Query and limit for `search_select` choice queries (`{{search.q}}`,
+    /// `{{search.limit}}`).
+    Search,
 }
 
 impl RefKind {
@@ -23,6 +26,7 @@ impl RefKind {
             RefKind::Dimension => "dimensions",
             RefKind::Metric => "metrics",
             RefKind::Selection => "selections",
+            RefKind::Search => "search",
         }
     }
 
@@ -33,6 +37,7 @@ impl RefKind {
             "dimensions" | "dimension" => Some(RefKind::Dimension),
             "metrics" | "metric" => Some(RefKind::Metric),
             "selections" | "selection" => Some(RefKind::Selection),
+            "search" => Some(RefKind::Search),
             _ => None,
         }
     }
@@ -51,7 +56,7 @@ pub enum TemplateError {
     #[error("malformed template expression {0:?}; expected {{{{ kind.name }}}}")]
     Malformed(String),
     #[error(
-        "unknown reference kind {0:?}; expected params, models, dimensions, metrics or selections"
+        "unknown reference kind {0:?}; expected params, models, dimensions, metrics, selections or search"
     )]
     UnknownKind(String),
     #[error("invalid identifier {0:?} in template reference")]
@@ -167,13 +172,27 @@ impl<'a> SqlContext<'a> {
 
     pub fn render(&self, template: &str) -> Result<String, TemplateError> {
         let mut stack = Vec::new();
-        self.render_inner(template, &mut stack)
+        self.render_inner(template, &mut stack, None)
+    }
+
+    /// Render a `search_select` choice query with the current search text
+    /// (`{{search.q}}`, rendered as a safely escaped SQL string literal) and
+    /// result limit (`{{search.limit}}`).
+    pub fn render_search(
+        &self,
+        template: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<String, TemplateError> {
+        let mut stack = Vec::new();
+        self.render_inner(template, &mut stack, Some((query, limit)))
     }
 
     fn render_inner(
         &self,
         template: &str,
         stack: &mut Vec<String>,
+        search: Option<(&str, usize)>,
     ) -> Result<String, TemplateError> {
         render_template(template, |reference| match reference.kind {
             RefKind::Param => {
@@ -201,7 +220,7 @@ impl<'a> SqlContext<'a> {
                 };
                 let key = format!("dimension:{}", reference.name);
                 self.guard(&key, stack, |stack| {
-                    self.render_inner(&dimension.from, stack)
+                    self.render_inner(&dimension.from, stack, search)
                 })
             }
             RefKind::Metric => {
@@ -212,7 +231,9 @@ impl<'a> SqlContext<'a> {
                     });
                 };
                 let key = format!("metric:{}", reference.name);
-                self.guard(&key, stack, |stack| self.render_inner(&metric.expr, stack))
+                self.guard(&key, stack, |stack| {
+                    self.render_inner(&metric.expr, stack, search)
+                })
             }
             RefKind::Model => {
                 let Some(model) = self.dashboard.frontmatter.models.get(&reference.name) else {
@@ -222,7 +243,9 @@ impl<'a> SqlContext<'a> {
                     });
                 };
                 let key = format!("model:{}", reference.name);
-                let sql = self.guard(&key, stack, |stack| self.render_inner(&model.sql, stack))?;
+                let sql = self.guard(&key, stack, |stack| {
+                    self.render_inner(&model.sql, stack, search)
+                })?;
                 Ok(format!(
                     "({}) AS {}",
                     sql,
@@ -233,6 +256,19 @@ impl<'a> SqlContext<'a> {
                 kind: reference.kind,
                 name: reference.name.clone(),
             }),
+            RefKind::Search => {
+                let Some((query, limit)) = search else {
+                    return Err(TemplateError::NonRenderable {
+                        kind: reference.kind,
+                        name: reference.name.clone(),
+                    });
+                };
+                match reference.name.as_str() {
+                    "q" => Ok(Literal::String(query.to_string()).to_sql(self.dialect)),
+                    "limit" => Ok(limit.to_string()),
+                    other => Err(TemplateError::InvalidName(other.to_string())),
+                }
+            }
         })
     }
 
@@ -475,6 +511,29 @@ mod tests {
         ));
         assert!(matches!(
             ctx.render("{{selections.foo}}"),
+            Err(TemplateError::NonRenderable { .. })
+        ));
+    }
+
+    #[test]
+    fn renders_search_query_and_limit_placeholders() {
+        let dashboard = Dashboard::default();
+        let params = BTreeMap::new();
+        let ctx = SqlContext::new(&dashboard, &params);
+        let rendered = ctx
+            .render_search(
+                "SELECT gene FROM genes WHERE lower(gene) LIKE '%' || lower({{search.q}}) || '%' ORDER BY gene LIMIT {{search.limit}}",
+                "BRCA'1",
+                25,
+            )
+            .unwrap();
+        assert_eq!(
+            rendered,
+            "SELECT gene FROM genes WHERE lower(gene) LIKE '%' || lower('BRCA''1') || '%' ORDER BY gene LIMIT 25"
+        );
+        // Search placeholders are only renderable for choice queries.
+        assert!(matches!(
+            ctx.render("SELECT * FROM genes WHERE gene = {{search.q}}"),
             Err(TemplateError::NonRenderable { .. })
         ));
     }

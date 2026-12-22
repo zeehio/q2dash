@@ -15,6 +15,7 @@ use dash_ir::Dashboard;
 use dash_pred::{Literal, Relation, SelectionValue};
 use dash_render::{RenderError, RenderOptions, render_dashboard_with_executor};
 use dash_runtime::{Runtime, RuntimeError};
+use ggsql::array_util::value_to_string;
 use ggsql::reader::Reader;
 use serde::Deserialize;
 
@@ -187,6 +188,26 @@ impl<R: Reader> DashboardApp<R> {
         Ok(())
     }
 
+    /// Choices for a `search_select` parameter, executing its `from` query
+    /// with `query` escaped as a SQL literal and bounded by the parameter's
+    /// `limit` (default 50).
+    pub fn choices(&self, param: &str, query: &str) -> Result<Vec<String>, ServeError> {
+        let limit = self.runtime.search_choices_limit(param)?;
+        let sql = self.runtime.render_search_choices_sql(param, query)?;
+        let frame = self.executor.execute_warehouse_sql(&sql)?;
+        let mut choices = Vec::new();
+        if frame.width() > 0 {
+            let column_name = frame.get_column_names()[0].clone();
+            let column = frame
+                .column(&column_name)
+                .map_err(|err| ServeError::Exec(ExecError::Ggsql(err.to_string())))?;
+            for row in 0..frame.height().min(limit) {
+                choices.push(value_to_string(column, row));
+            }
+        }
+        Ok(choices)
+    }
+
     pub fn render_page(&self) -> Result<String, RenderError> {
         render_dashboard_with_executor(
             self.executor.dashboard(),
@@ -276,7 +297,8 @@ fn handle_connection<R: Reader>(
     let request_line = lines.next().unwrap_or_default();
     let mut request_parts = request_line.split_whitespace();
     let method = request_parts.next().unwrap_or_default();
-    let path = request_parts.next().unwrap_or("/");
+    let target = request_parts.next().unwrap_or("/");
+    let (path, query_string) = target.split_once('?').unwrap_or((target, ""));
     let mut content_length = 0usize;
     for line in lines {
         if let Some((key, value)) = line.split_once(':')
@@ -315,6 +337,45 @@ fn handle_connection<R: Reader>(
                 &err.to_string(),
             )?,
         },
+        ("GET", "/api/choices") => {
+            let params = parse_query(query_string);
+            let param_value = |wanted: &str| {
+                params
+                    .iter()
+                    .find(|(key, _)| key == wanted)
+                    .map(|(_, value)| value.as_str())
+                    .unwrap_or("")
+            };
+            let param = param_value("param");
+            let query = param_value("q");
+            match app.choices(param, query) {
+                Ok(choices) => write_response(
+                    &mut stream,
+                    200,
+                    "OK",
+                    "application/json; charset=utf-8",
+                    &serde_json::json!({ "choices": choices }).to_string(),
+                )?,
+                Err(
+                    ServeError::Runtime(RuntimeError::UnknownParam(_))
+                    | ServeError::Runtime(RuntimeError::ParamNotSearchSelect(_))
+                    | ServeError::Runtime(RuntimeError::ParamMissingChoices(_)),
+                ) => write_response(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "text/plain; charset=utf-8",
+                    &format!("parameter {param:?} is not a search_select parameter"),
+                )?,
+                Err(err) => write_response(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    "text/plain; charset=utf-8",
+                    &err.to_string(),
+                )?,
+            }
+        }
         ("POST", "/api/state") => {
             let event: StateEvent = match serde_json::from_slice(body) {
                 Ok(event) => event,
@@ -393,6 +454,49 @@ fn serve_asset(
     Ok(())
 }
 
+fn parse_query(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let (key, value) = part.split_once('=').unwrap_or((part, ""));
+            (percent_decode(key), percent_decode(value))
+        })
+        .collect()
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hex = &raw[index + 1..index + 3];
+                match u8::from_str_radix(hex, 16) {
+                    Ok(byte) => {
+                        out.push(byte);
+                        index += 3;
+                    }
+                    Err(_) => {
+                        out.push(b'%');
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
@@ -451,6 +555,13 @@ params:
     label: Region
     from: "SELECT DISTINCT region FROM fct_orders ORDER BY region"
     default: all
+  gene:
+    type: search_select
+    label: Gene
+    from: "SELECT gene FROM genes WHERE lower(gene) LIKE '%' || lower({{search.q}}) || '%' ORDER BY gene LIMIT {{search.limit}}"
+    default: TP53
+    limit: 5
+    min_chars: 1
 selections:
   region_pick:
     from: trend
@@ -484,6 +595,9 @@ metrics:
 ## {.sidebar}
 
 ::: {.input param="region"}
+:::
+
+::: {.input param="gene"}
 :::
 
 ## Row
@@ -525,6 +639,14 @@ TABULATE region, category, revenue
                  ('2026-01-12','North','A','o3',200),
                  ('2026-01-12','South','A','o4',75),
                  ('2026-01-19','South','B','o5',125)",
+            )
+            .unwrap();
+        reader
+            .execute_sql("CREATE TABLE genes (gene TEXT)")
+            .unwrap();
+        reader
+            .execute_sql(
+                "INSERT INTO genes VALUES ('TP53'),('BRCA1'),('BRCA2'),('EGFR'),('KRAS'),('MYC'),('ALK')",
             )
             .unwrap();
         reader
@@ -649,6 +771,71 @@ TABULATE region, category, revenue
         })
         .unwrap();
         assert!(app.render_page().unwrap().contains("$550"));
+    }
+
+    #[test]
+    fn search_select_choices_are_queried_and_bounded() {
+        let app = app();
+        let html = app.render_page().unwrap();
+        assert!(html.contains("data-combobox"), "combobox markup: {html}");
+        assert!(html.contains("data-search-input"), "search input: {html}");
+        assert!(html.contains("role=\"combobox\""), "combobox role: {html}");
+        assert!(html.contains("value=\"TP53\""), "current value: {html}");
+        assert!(
+            !html.contains("<option value=\"TP53\""),
+            "no full select options"
+        );
+
+        let choices = app.choices("gene", "BR").unwrap();
+        assert_eq!(choices, vec!["BRCA1", "BRCA2"]);
+        // Limit from the parameter (5) is enforced even when the query matches more.
+        let choices = app.choices("gene", "").unwrap();
+        assert_eq!(choices.len(), 5, "choices: {choices:?}");
+        // Quotes in the search text are escaped by the active dialect.
+        let choices = app.choices("gene", "' OR 1=1 --").unwrap();
+        assert!(choices.is_empty(), "choices: {choices:?}");
+        assert!(matches!(
+            app.choices("region", "x"),
+            Err(ServeError::Runtime(RuntimeError::ParamNotSearchSelect(_)))
+        ));
+        assert!(matches!(
+            app.choices("missing", "x"),
+            Err(ServeError::Runtime(RuntimeError::UnknownParam(_)))
+        ));
+    }
+
+    #[test]
+    fn http_choices_endpoint_returns_json_and_validates_param() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = app();
+        thread::spawn(move || {
+            let _ = serve_on_listener(app, listener);
+        });
+        let response = http_request(
+            addr,
+            "GET /api/choices?param=gene&q=BR HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            response.starts_with("HTTP/1.1 200 OK"),
+            "choices response: {response}"
+        );
+        assert!(
+            response.contains("application/json"),
+            "content type: {response}"
+        );
+        assert!(
+            response.contains("\"choices\":[\"BRCA1\",\"BRCA2\"]"),
+            "choices body: {response}"
+        );
+        let bad = http_request(
+            addr,
+            "GET /api/choices?param=region&q=No HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            bad.starts_with("HTTP/1.1 400 Bad Request"),
+            "bad param: {bad}"
+        );
     }
 
     #[test]

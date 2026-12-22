@@ -30,6 +30,10 @@ pub enum RuntimeError {
     UnknownComponent(String),
     #[error("component {0:?} is not a plot or table")]
     NotQueryComponent(String),
+    #[error("parameter {0:?} has no choice query (`from`)")]
+    ParamMissingChoices(String),
+    #[error("parameter {0:?} is not a searchable select")]
+    ParamNotSearchSelect(String),
     #[error("template error: {0}")]
     Template(#[from] TemplateError),
     #[error("predicate error: {0}")]
@@ -212,6 +216,38 @@ impl Runtime {
     pub fn render_dimension(&self, name: &str) -> Result<String, RuntimeError> {
         let mut stack = Vec::new();
         self.render_dimension_inner(name, &BTreeSet::new(), &BTreeMap::new(), true, &mut stack)
+    }
+
+    /// Render the choice query of a `search_select` parameter with `query`
+    /// escaped as a SQL string literal and `{{search.limit}}` filled in.
+    pub fn render_search_choices_sql(
+        &self,
+        name: &str,
+        query: &str,
+    ) -> Result<String, RuntimeError> {
+        let Some(param) = self.dashboard.frontmatter.params.get(name) else {
+            return Err(RuntimeError::UnknownParam(name.to_string()));
+        };
+        if param.kind != dash_ir::ParamKind::SearchSelect {
+            return Err(RuntimeError::ParamNotSearchSelect(name.to_string()));
+        }
+        let Some(from) = param.from.as_deref() else {
+            return Err(RuntimeError::ParamMissingChoices(name.to_string()));
+        };
+        let limit = param.limit.unwrap_or(50).max(1) as usize;
+        let context = SqlContext::new(&self.dashboard, &self.params).with_dialect(self.dialect());
+        Ok(context.render_search(from, query, limit)?)
+    }
+
+    /// Default search limit for a `search_select` parameter.
+    pub fn search_choices_limit(&self, name: &str) -> Result<usize, RuntimeError> {
+        let Some(param) = self.dashboard.frontmatter.params.get(name) else {
+            return Err(RuntimeError::UnknownParam(name.to_string()));
+        };
+        if param.kind != dash_ir::ParamKind::SearchSelect {
+            return Err(RuntimeError::ParamNotSearchSelect(name.to_string()));
+        }
+        Ok(param.limit.unwrap_or(50).max(1) as usize)
     }
 
     /// Render a metric as a scalar SQL query over its model (with the model's
@@ -516,6 +552,10 @@ impl Runtime {
                 ))
             }
             RefKind::Selection => Err(TemplateError::NonRenderable {
+                kind: reference.kind,
+                name: reference.name.clone(),
+            }),
+            RefKind::Search => Err(TemplateError::NonRenderable {
                 kind: reference.kind,
                 name: reference.name.clone(),
             }),
@@ -836,6 +876,8 @@ mod tests {
                 min: None,
                 max: None,
                 step: None,
+                min_chars: None,
+                limit: None,
             },
         );
         fm.params.insert(
@@ -849,6 +891,8 @@ mod tests {
                 min: Some(0.0),
                 max: Some(1000.0),
                 step: Some(10.0),
+                min_chars: None,
+                limit: None,
             },
         );
         fm.dimensions.insert(
@@ -1332,5 +1376,42 @@ mod tests {
             ggsql_data_sql("SELECT '--' AS a /* VISUALISE */ FROM t VISUALISE a AS x"),
             "SELECT '--' AS a /* VISUALISE */ FROM t"
         );
+    }
+
+    #[test]
+    fn search_select_choices_escape_query_and_apply_limit() {
+        let mut d = dashboard();
+        d.frontmatter.params.insert(
+            "gene".into(),
+            Param {
+                label: Some("Gene".into()),
+                kind: dash_ir::ParamKind::SearchSelect,
+                default: Some(serde_json::json!("TP53")),
+                from: Some(
+                    "SELECT gene FROM genes WHERE lower(gene) LIKE '%' || lower({{search.q}}) || '%' ORDER BY gene LIMIT {{search.limit}}"
+                        .into(),
+                ),
+                choices: vec![],
+                min: None,
+                max: None,
+                step: None,
+                min_chars: Some(1),
+                limit: Some(25),
+            },
+        );
+        let rt = Runtime::new(d);
+        let sql = rt.render_search_choices_sql("gene", "O'Hare").unwrap();
+        assert!(
+            sql.contains("lower('O''Hare')") && sql.ends_with("LIMIT 25"),
+            "sql was {sql}"
+        );
+        assert!(matches!(
+            rt.render_search_choices_sql("region", "x"),
+            Err(RuntimeError::ParamNotSearchSelect(_))
+        ));
+        assert!(matches!(
+            rt.render_search_choices_sql("missing", "x"),
+            Err(RuntimeError::UnknownParam(_))
+        ));
     }
 }

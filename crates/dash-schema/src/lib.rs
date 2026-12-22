@@ -215,7 +215,12 @@ impl<R: Reader> SchemaValidator<'_, R> {
             let Some(from) = &param.from else {
                 continue;
             };
-            let sql = match self.runtime.render_sql(from) {
+            let rendered = if param.kind == dash_ir::ParamKind::SearchSelect {
+                self.runtime.render_search_choices_sql(&name, "")
+            } else {
+                self.runtime.render_sql(from)
+            };
+            let sql = match rendered {
                 Ok(sql) => sql,
                 Err(err) => {
                     self.error(

@@ -490,4 +490,91 @@ binding.dispose();
   hoverBinding.dispose();
 }
 
+
+// ---------------------------------------------------------------------------
+// Searchable select: debounce, AbortController cancellation and keyboard pick.
+// ---------------------------------------------------------------------------
+{
+  const comboDom = new JSDOM(`<!DOCTYPE html><html><body>
+    <div class="dash-combobox" data-combobox data-param="gene" data-min-chars="1" data-limit="5">
+      <input type="search" role="combobox" aria-expanded="false" data-search-input value="TP53">
+      <ul class="dash-choices" role="listbox" hidden></ul>
+    </div>
+  </body></html>`);
+  const comboDoc = comboDom.window.document;
+  const comboInput = comboDoc.querySelector("[data-search-input]");
+  const comboList = comboDoc.querySelector(".dash-choices");
+  const comboState = { params: {}, selections: {} };
+  const comboClient = {
+    setParam(name, value) {
+      comboState.params[name] = value;
+    },
+    renderPlot() {},
+    renderTable() {},
+    renderMetric() {},
+    setSelection() {},
+    clearSelection() {},
+    clearSelections() {},
+    getState() {
+      return comboState;
+    },
+  };
+  const fetchCalls = [];
+  const fakeFetch = async (url, opts = {}) => {
+    fetchCalls.push({ url, signal: opts.signal });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (opts.signal && opts.signal.aborted) {
+      const error = new Error("aborted");
+      error.name = "AbortError";
+      throw error;
+    }
+    const query = new URL(url, "http://localhost").searchParams.get("q");
+    const choices = query.startsWith("BR") ? ["BRCA1", "BRCA2"] : ["TP53"];
+    return { ok: true, json: async () => ({ choices }) };
+  };
+  const comboBinding = bindDashboardDom(comboClient, comboDoc, {
+    fetch: fakeFetch,
+    debounceMs: 5,
+  });
+
+  // Rapid typing: the second request aborts the first one.
+  comboInput.value = "B";
+  comboInput.dispatchEvent(new comboDom.window.Event("input", { bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  comboInput.value = "BR";
+  comboInput.dispatchEvent(new comboDom.window.Event("input", { bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert(fetchCalls.length === 2, "two choice requests issued");
+  assert(fetchCalls[0].signal.aborted, "stale choice request aborted");
+  assert(!fetchCalls[1].signal.aborted, "latest choice request active");
+  assert(
+    fetchCalls[1].url.includes("param=gene") &&
+      fetchCalls[1].url.includes("q=BR") &&
+      fetchCalls[1].url.includes("limit=5"),
+    "choices URL carries param, q and limit",
+  );
+  const options = Array.from(comboList.querySelectorAll('li[role="option"]'));
+  assert(options.length === 2, "two options rendered");
+  assert(options[0].textContent === "BRCA1", "first option text");
+  assert(comboInput.getAttribute("aria-expanded") === "true", "combobox expanded");
+  assert(comboList.hidden === false, "list visible");
+
+  // Arrow down to BRCA2 and press Enter.
+  comboInput.dispatchEvent(
+    new comboDom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+  );
+  assert(
+    options[1].getAttribute("aria-selected") === "true",
+    "arrow key moves active option",
+  );
+  comboInput.dispatchEvent(
+    new comboDom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(comboInput.value === "BRCA2", "selected option fills input");
+  assert(comboState.params.gene === "BRCA2", "selection commits parameter");
+  assert(comboList.hidden === true, "list closes after selection");
+  comboBinding.dispose();
+}
+
 console.log("dash-wasm DOM binding test passed");

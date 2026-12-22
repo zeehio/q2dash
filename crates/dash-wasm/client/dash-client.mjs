@@ -458,6 +458,15 @@ export function bindDashboardDom(client, doc = document, options = {}) {
     applyHighlight(state);
   }
 
+  async function commitParam(name, value) {
+    if (typeof options.onParam === "function") {
+      const handled = await options.onParam(name, value);
+      if (handled) return;
+    }
+    client.setParam(name, value);
+    rerender();
+  }
+
   function rerender() {
     for (const element of doc.querySelectorAll('[data-kind="plot"]')) {
       const id = element.dataset.component;
@@ -530,14 +539,7 @@ export function bindDashboardDom(client, doc = document, options = {}) {
         const output = target.parentElement?.querySelector("output");
         if (output) output.textContent = target.value;
       }
-      const name = target.dataset.param;
-      const value = paramValue(target);
-      if (typeof options.onParam === "function") {
-        const handled = await options.onParam(name, value);
-        if (handled) return;
-      }
-      client.setParam(name, value);
-      rerender();
+      await commitParam(target.dataset.param, paramValue(target));
     }
   }
 
@@ -694,12 +696,174 @@ export function bindDashboardDom(client, doc = document, options = {}) {
     event.preventDefault?.();
   }
 
+  // Searchable select comboboxes: debounced /api/choices requests with
+  // AbortController cancellation of stale keystrokes.
+  const comboboxes = new WeakMap();
+  const debounceMs = options.debounceMs ?? 200;
+  const fetchFn =
+    typeof options.fetch === "function"
+      ? options.fetch
+      : (doc.defaultView?.fetch || fetch).bind(doc.defaultView || globalThis);
+
+  function comboboxFor(input) {
+    let state = comboboxes.get(input);
+    if (state) return state;
+    const container = input.closest("[data-combobox]");
+    if (!container) return null;
+    state = {
+      input,
+      container,
+      list: container.querySelector(".dash-choices"),
+      param: container.dataset.param,
+      minChars: Number(container.dataset.minChars || 1),
+      limit: Number(container.dataset.limit || 50),
+      timer: null,
+      controller: null,
+      choices: [],
+      active: -1,
+    };
+    comboboxes.set(input, state);
+    return state;
+  }
+
+  function closeChoices(state) {
+    state.list.hidden = true;
+    state.list.textContent = "";
+    state.input.setAttribute("aria-expanded", "false");
+    state.active = -1;
+    state.choices = [];
+  }
+
+  async function chooseCombo(state, value) {
+    state.input.value = value;
+    closeChoices(state);
+    await commitParam(state.param, value);
+  }
+
+  function showChoices(state, choices) {
+    state.choices = choices;
+    state.active = choices.length ? 0 : -1;
+    state.list.textContent = "";
+    if (choices.length === 0) {
+      const empty = doc.createElement("li");
+      empty.className = "dash-choice-empty";
+      empty.textContent = "No matches";
+      state.list.appendChild(empty);
+    } else {
+      choices.forEach((choice, index) => {
+        const item = doc.createElement("li");
+        item.setAttribute("role", "option");
+        item.dataset.choice = choice;
+        item.textContent = choice;
+        item.setAttribute("aria-selected", index === 0 ? "true" : "false");
+        state.list.appendChild(item);
+      });
+    }
+    state.list.hidden = false;
+    state.input.setAttribute("aria-expanded", "true");
+  }
+
+  async function fetchChoices(state, query) {
+    if (state.controller) state.controller.abort();
+    const controller = new AbortController();
+    state.controller = controller;
+    try {
+      const url =
+        "/api/choices?param=" +
+        encodeURIComponent(state.param) +
+        "&q=" +
+        encodeURIComponent(query) +
+        "&limit=" +
+        state.limit;
+      const response = await fetchFn(url, { signal: controller.signal });
+      if (!response.ok) return;
+      const payload = await response.json();
+      if (controller.signal.aborted) return;
+      showChoices(state, Array.isArray(payload.choices) ? payload.choices : []);
+    } catch (error) {
+      if (error && error.name !== "AbortError") console.error(error);
+    }
+  }
+
+  function onSearchInput(event) {
+    const input = event.target;
+    if (!input || !input.matches || !input.matches("[data-search-input]")) return;
+    const state = comboboxFor(input);
+    if (!state) return;
+    if (state.timer) clearTimeout(state.timer);
+    const query = input.value.trim();
+    if (query.length < state.minChars) {
+      closeChoices(state);
+      return;
+    }
+    state.timer = setTimeout(() => fetchChoices(state, query), debounceMs);
+  }
+
+  function onSearchFocus(event) {
+    const input = event.target;
+    if (!input || !input.matches || !input.matches("[data-search-input]")) return;
+    const state = comboboxFor(input);
+    if (!state) return;
+    const query = input.value.trim();
+    if (query.length >= state.minChars) fetchChoices(state, query);
+  }
+
+  function onSearchKeyDown(event) {
+    const input = event.target;
+    if (!input || !input.matches || !input.matches("[data-search-input]")) return;
+    const state = comboboxFor(input);
+    if (!state || state.list.hidden) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (state.choices.length === 0) return;
+      const count = state.choices.length;
+      state.active =
+        event.key === "ArrowDown"
+          ? (state.active + 1) % count
+          : (state.active - 1 + count) % count;
+      Array.from(state.list.querySelectorAll('li[role="option"]')).forEach((item, index) => {
+        item.setAttribute("aria-selected", index === state.active ? "true" : "false");
+        if (index === state.active) item.scrollIntoView?.({ block: "nearest" });
+      });
+    } else if (event.key === "Enter") {
+      if (state.active >= 0 && state.choices[state.active] !== undefined) {
+        event.preventDefault();
+        chooseCombo(state, state.choices[state.active]);
+      }
+    } else if (event.key === "Escape") {
+      closeChoices(state);
+    }
+  }
+
+  function onSearchClick(event) {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const option = target.closest('.dash-choices li[role="option"]');
+    if (option) {
+      const container = option.closest("[data-combobox]");
+      const input = container && container.querySelector("[data-search-input]");
+      const state = input && comboboxFor(input);
+      if (state) chooseCombo(state, option.dataset.choice);
+      return;
+    }
+    if (!target.closest("[data-combobox]")) {
+      for (const input of doc.querySelectorAll("[data-search-input]")) {
+        const state = comboboxFor(input);
+        if (state) closeChoices(state);
+      }
+    }
+  }
+
   doc.addEventListener("change", onChange);
   doc.addEventListener("click", onClick);
   doc.addEventListener("keydown", onKeyDown);
   doc.addEventListener("mouseover", onMouseOver);
   doc.addEventListener("mouseout", onMouseOut);
   doc.addEventListener("mousedown", onMouseDown);
+  doc.addEventListener("input", onSearchInput);
+  doc.addEventListener("focusin", onSearchFocus);
+  doc.addEventListener("keydown", onSearchKeyDown);
+  doc.addEventListener("click", onSearchClick);
   renderChrome();
 
   return {
@@ -711,6 +875,10 @@ export function bindDashboardDom(client, doc = document, options = {}) {
       doc.removeEventListener("mouseover", onMouseOver);
       doc.removeEventListener("mouseout", onMouseOut);
       doc.removeEventListener("mousedown", onMouseDown);
+      doc.removeEventListener("input", onSearchInput);
+      doc.removeEventListener("focusin", onSearchFocus);
+      doc.removeEventListener("keydown", onSearchKeyDown);
+      doc.removeEventListener("click", onSearchClick);
     },
   };
 }

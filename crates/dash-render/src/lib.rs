@@ -481,6 +481,12 @@ body { margin: 0; padding: 24px; font-family: system-ui, -apple-system, "Segoe U
 .input-placeholder label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 4px; }
 .input-placeholder select { width: 100%; padding: 6px 8px; border: 1px solid #cfd6dc; border-radius: 6px; background: #fff; }
 .input-placeholder input[type="text"], .input-placeholder input[type="search"], .input-placeholder input[type="date"] { width: 100%; padding: 6px 8px; border: 1px solid #cfd6dc; border-radius: 6px; }
+.dash-combobox { position: relative; }
+.dash-choices { position: absolute; z-index: 50; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px 0; list-style: none; background: #fff; border: 1px solid #cfd6dc; border-radius: 6px; max-height: 240px; overflow: auto; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12); }
+.dash-choices li { padding: 6px 10px; cursor: pointer; }
+.dash-choices li[aria-selected="true"] { background: #e8f0f7; }
+.dash-choices li.dash-choice-empty { color: #5b6773; cursor: default; }
+.input-placeholder .dash-combobox input[type="search"] { width: 100%; padding: 6px 8px; border: 1px solid #cfd6dc; border-radius: 6px; }
 .range-row { display: flex; align-items: center; gap: 8px; }
 .range-row input[type="range"] { flex: 1; }
 .date-range { display: flex; align-items: center; gap: 6px; }
@@ -805,6 +811,137 @@ const INTERACTIVE_JS: &str = r#"
       }
     }
   });
+  // Searchable select comboboxes: debounced /api/choices requests with
+  // AbortController cancellation of stale keystrokes.
+  const comboboxes = new WeakMap();
+  function comboboxFor(input) {
+    let state = comboboxes.get(input);
+    if (state) return state;
+    const container = input.closest("[data-combobox]");
+    if (!container) return null;
+    state = {
+      input: input,
+      container: container,
+      list: container.querySelector(".dash-choices"),
+      param: container.dataset.param,
+      minChars: Number(container.dataset.minChars || 1),
+      limit: Number(container.dataset.limit || 50),
+      timer: null,
+      controller: null,
+      choices: [],
+      active: -1
+    };
+    comboboxes.set(input, state);
+    return state;
+  }
+  function closeChoices(state) {
+    state.list.hidden = true;
+    state.list.textContent = "";
+    state.input.setAttribute("aria-expanded", "false");
+    state.active = -1;
+    state.choices = [];
+  }
+  function chooseCombo(state, value) {
+    state.input.value = value;
+    closeChoices(state);
+    post({ type: "set_param", name: state.param, value: value });
+  }
+  function showChoices(state, choices) {
+    state.choices = choices;
+    state.active = choices.length ? 0 : -1;
+    state.list.textContent = "";
+    if (choices.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "dash-choice-empty";
+      empty.textContent = "No matches";
+      state.list.appendChild(empty);
+    } else {
+      choices.forEach(function (choice, index) {
+        const item = document.createElement("li");
+        item.setAttribute("role", "option");
+        item.dataset.choice = choice;
+        item.textContent = choice;
+        item.setAttribute("aria-selected", index === 0 ? "true" : "false");
+        state.list.appendChild(item);
+      });
+    }
+    state.list.hidden = false;
+    state.input.setAttribute("aria-expanded", "true");
+  }
+  async function fetchChoices(state, query) {
+    if (state.controller) state.controller.abort();
+    const controller = new AbortController();
+    state.controller = controller;
+    try {
+      const url = "/api/choices?param=" + encodeURIComponent(state.param) + "&q=" + encodeURIComponent(query) + "&limit=" + state.limit;
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) return;
+      const payload = await response.json();
+      if (controller.signal.aborted) return;
+      showChoices(state, Array.isArray(payload.choices) ? payload.choices : []);
+    } catch (error) {
+      if (error && error.name !== "AbortError") console.error(error);
+    }
+  }
+  document.addEventListener("input", function (event) {
+    const input = event.target;
+    if (!input || !input.matches || !input.matches("[data-search-input]")) return;
+    const state = comboboxFor(input);
+    if (!state) return;
+    if (state.timer) clearTimeout(state.timer);
+    const query = input.value.trim();
+    if (query.length < state.minChars) { closeChoices(state); return; }
+    state.timer = setTimeout(function () { fetchChoices(state, query); }, 200);
+  });
+  document.addEventListener("focusin", function (event) {
+    const input = event.target;
+    if (!input || !input.matches || !input.matches("[data-search-input]")) return;
+    const state = comboboxFor(input);
+    if (!state) return;
+    const query = input.value.trim();
+    if (query.length >= state.minChars) fetchChoices(state, query);
+  });
+  document.addEventListener("keydown", function (event) {
+    const input = event.target;
+    if (!input || !input.matches || !input.matches("[data-search-input]")) return;
+    const state = comboboxFor(input);
+    if (!state || state.list.hidden) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (state.choices.length === 0) return;
+      const count = state.choices.length;
+      state.active = event.key === "ArrowDown" ? (state.active + 1) % count : (state.active - 1 + count) % count;
+      Array.from(state.list.querySelectorAll('li[role="option"]')).forEach(function (item, index) {
+        item.setAttribute("aria-selected", index === state.active ? "true" : "false");
+        if (index === state.active && item.scrollIntoView) item.scrollIntoView({ block: "nearest" });
+      });
+    } else if (event.key === "Enter") {
+      if (state.active >= 0 && state.choices[state.active] !== undefined) {
+        event.preventDefault();
+        chooseCombo(state, state.choices[state.active]);
+      }
+    } else if (event.key === "Escape") {
+      closeChoices(state);
+    }
+  });
+  document.addEventListener("click", function (event) {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const option = target.closest('.dash-choices li[role="option"]');
+    if (option) {
+      const container = option.closest("[data-combobox]");
+      const input = container && container.querySelector("[data-search-input]");
+      const state = input && comboboxFor(input);
+      if (state) chooseCombo(state, option.dataset.choice);
+      return;
+    }
+    if (!target.closest("[data-combobox]")) {
+      for (const input of document.querySelectorAll("[data-search-input]")) {
+        const state = comboboxFor(input);
+        if (state) closeChoices(state);
+      }
+    }
+  });
   renderChips();
   applyHighlight();
 })();
@@ -1036,7 +1173,9 @@ fn render_component<R: Reader>(
                 Ok(format!("<div class=\"card kpi-card\">{inner}</div>"))
             }
         }
-        Component::Input(input) => render_input(dashboard, ctx.executor, input, ctx.options),
+        Component::Input(input) => {
+            render_input(dashboard, ctx.runtime, ctx.executor, input, ctx.options)
+        }
         Component::Text(text) => {
             let inner = format!("<p>{}</p>", escape_html(&text.text));
             if in_card {
@@ -1165,6 +1304,7 @@ fn json_scalar_string(value: &serde_json::Value) -> String {
 
 fn render_input<R: Reader>(
     dashboard: &Dashboard,
+    runtime: &Runtime,
     executor: &Executor<R>,
     input: &dash_ir::InputControl,
     options: &RenderOptions,
@@ -1182,16 +1322,28 @@ fn render_input<R: Reader>(
     let disabled = if options.interactive { "" } else { " disabled" };
 
     let mut choices: Vec<String> = param.choices.iter().map(json_scalar_string).collect();
-    if choices.is_empty()
+    if param.kind != dash_ir::ParamKind::SearchSelect
+        && choices.is_empty()
         && let Some(sql) = &param.from
         && let Ok(df) = executor.execute_warehouse_sql(sql)
         && let Ok(column) = df.column(&df.get_column_names()[0])
     {
-        for row in 0..df.height() {
+        let limit = param
+            .limit
+            .map(|limit| limit as usize)
+            .unwrap_or(usize::MAX);
+        for row in 0..df.height().min(limit) {
             choices.push(value_to_string(column, row));
         }
     }
-    let selected_values: Vec<String> = match &param.default {
+    // Prefer the live runtime value (it may differ from the default after a
+    // parameter change); fall back to the declared default.
+    let current_value = runtime
+        .params()
+        .get(&param_name_raw)
+        .cloned()
+        .or_else(|| param.default.clone());
+    let selected_values: Vec<String> = match &current_value {
         Some(serde_json::Value::Array(items)) => items.iter().map(json_scalar_string).collect(),
         Some(value) => vec![json_scalar_string(value)],
         None => Vec::new(),
@@ -1220,6 +1372,14 @@ fn render_input<R: Reader>(
         dash_ir::ParamKind::MultiSelect => format!(
             "<label for=\"{control_id}\">{label_html}</label><select id=\"{control_id}\" data-param=\"{param_name}\" multiple size=\"4\"{disabled}>{option_tags}</select>"
         ),
+        dash_ir::ParamKind::SearchSelect => {
+            let min_chars = param.min_chars.unwrap_or(1).max(1);
+            let limit = param.limit.unwrap_or(50).max(1);
+            format!(
+                "<label for=\"{control_id}\">{label_html}</label><div class=\"dash-combobox\" data-combobox data-param=\"{param_name}\" data-min-chars=\"{min_chars}\" data-limit=\"{limit}\"><input id=\"{control_id}\" type=\"search\" role=\"combobox\" aria-autocomplete=\"list\" aria-expanded=\"false\" aria-controls=\"{control_id}-list\" autocomplete=\"off\" data-search-input value=\"{}\" placeholder=\"Type to search...\"{disabled}><ul id=\"{control_id}-list\" class=\"dash-choices\" role=\"listbox\" hidden></ul></div>",
+                escape_attr(&selected)
+            )
+        }
         dash_ir::ParamKind::Slider => {
             let min = param.min.unwrap_or(0.0);
             let max = param.max.unwrap_or(100.0);
@@ -1723,6 +1883,8 @@ FORMAT revenue LABEL * => '{:num %.0f}'
             min: None,
             max: None,
             step: None,
+            min_chars: None,
+            limit: None,
         };
         let mut fm = Frontmatter::default();
         let mut region = param(ParamKind::Select);
@@ -2084,5 +2246,59 @@ DRAW bar
         assert!(ok, "only non-grid groups count as marks: {annotated}");
         assert_eq!(annotated.matches("data-dash-mark=").count(), 1);
         assert!(annotated.contains("aria-label=\"region: North\""));
+    }
+
+    #[test]
+    fn search_select_renders_combobox_with_current_runtime_value() {
+        let qmd = r#"---
+title: Genes
+dimensions:
+  gene: { from: "gene" }
+params:
+  gene:
+    type: search_select
+    label: Gene
+    from: "SELECT gene FROM genes WHERE lower(gene) LIKE '%' || lower({{search.q}}) || '%' ORDER BY gene LIMIT {{search.limit}}"
+    default: TP53
+    limit: 5
+    min_chars: 1
+---
+::: {.input param="gene"}
+:::
+"#;
+        let dashboard = parse_dashboard(qmd).expect("qmd parses");
+        let report = validate(&dashboard);
+        assert!(report.is_valid(), "invalid: {:#?}", report.diagnostics);
+        let reader = SqliteReader::from_connection_string("sqlite://:memory:").unwrap();
+        reader
+            .execute_sql("CREATE TABLE genes (gene TEXT)")
+            .unwrap();
+        reader
+            .execute_sql("INSERT INTO genes VALUES ('TP53'),('BRCA1')")
+            .unwrap();
+        let mut runtime = Runtime::new(dashboard.clone());
+        runtime
+            .set_param("gene", serde_json::json!("BRCA1"))
+            .unwrap();
+        let html = render_dashboard_with_options(
+            &dashboard,
+            &runtime,
+            &reader,
+            &RenderOptions {
+                interactive: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(html.contains("data-combobox"), "html: {html}");
+        assert!(html.contains("data-param=\"gene\""), "html: {html}");
+        assert!(html.contains("data-min-chars=\"1\""), "html: {html}");
+        assert!(html.contains("data-limit=\"5\""), "html: {html}");
+        assert!(html.contains("value=\"BRCA1\""), "current value: {html}");
+        assert!(html.contains("/api/choices"), "client script: {html}");
+        assert!(
+            html.contains("AbortController"),
+            "cancellation in client script: {html}"
+        );
     }
 }
