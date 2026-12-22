@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use dash_ir::{Component, Dashboard, LayoutNode, SelfMode};
-use dash_pred::{AnsiDialect, SelectionValue, SqlDialect, render_json_param};
+use dash_ir::{Component, Dashboard, LayoutNode, SelectionMode, SelfMode};
+use dash_pred::{AnsiDialect, Literal, SelectionValue, SqlDialect, render_json_param};
 use dash_semantics::SqlContext;
 use dash_semantics::template::{RefKind, TemplateError, render_template};
 
@@ -112,6 +112,19 @@ impl Runtime {
             return Err(RuntimeError::UnknownParam(name.to_string()));
         }
         self.params.insert(name.to_string(), value);
+        // Selections may declare `reset_on: [param]` to drop stale marks when
+        // the parameter changes the data scope.
+        let reset: Vec<String> = self
+            .dashboard
+            .frontmatter
+            .selections
+            .iter()
+            .filter(|(_, selection)| selection.reset_on.iter().any(|param| param == name))
+            .map(|(selection_name, _)| selection_name.clone())
+            .collect();
+        for selection_name in reset {
+            self.selections.insert(selection_name, SelectionValue::None);
+        }
         Ok(())
     }
 
@@ -141,9 +154,28 @@ impl Runtime {
                 }
             }
         }
-        let _ = selection;
-        self.selections.insert(name.to_string(), value);
+        let merged = merge_selection(
+            self.selections.get(name).unwrap_or(&SelectionValue::None),
+            value,
+            selection.mode,
+        );
+        self.selections.insert(name.to_string(), merged);
         Ok(())
+    }
+
+    /// JSON snapshot of the current state for the browser client: parameters
+    /// as plain JSON and selections with plain JSON values
+    /// (`{kind: "none" | "tuples" | "range", ...}`).
+    pub fn state_json(&self) -> serde_json::Value {
+        let selections = self
+            .selections
+            .iter()
+            .map(|(name, value)| (name.clone(), selection_state_json(value)))
+            .collect::<serde_json::Map<String, serde_json::Value>>();
+        serde_json::json!({
+            "params": self.params,
+            "selections": selections,
+        })
     }
 
     pub fn clear_selection(&mut self, name: &str) -> Result<(), RuntimeError> {
@@ -586,6 +618,193 @@ impl Runtime {
     }
 }
 
+/// Apply `mode` (`replace`, `toggle`, `multi`) when storing an incoming
+/// selection over the existing one.
+fn merge_selection(
+    existing: &SelectionValue,
+    incoming: SelectionValue,
+    mode: SelectionMode,
+) -> SelectionValue {
+    match (existing, incoming) {
+        (_, SelectionValue::None) => SelectionValue::None,
+        (SelectionValue::Tuples(current), SelectionValue::Tuples(next))
+            if current.columns == next.columns =>
+        {
+            let mut rows = current.rows.clone();
+            match mode {
+                SelectionMode::Replace => rows = next.rows,
+                SelectionMode::Multi => {
+                    for row in next.rows {
+                        if !rows.contains(&row) {
+                            rows.push(row);
+                        }
+                    }
+                }
+                SelectionMode::Toggle => {
+                    for row in next.rows {
+                        if let Some(position) = rows.iter().position(|existing| existing == &row) {
+                            rows.remove(position);
+                        } else {
+                            rows.push(row);
+                        }
+                    }
+                }
+            }
+            if rows.is_empty() {
+                SelectionValue::None
+            } else {
+                SelectionValue::Tuples(dash_pred::Relation {
+                    columns: current.columns.clone(),
+                    rows,
+                })
+            }
+        }
+        (
+            SelectionValue::Range {
+                dimension: current_dimension,
+                min: current_min,
+                max: current_max,
+            },
+            SelectionValue::Range {
+                dimension,
+                min,
+                max,
+            },
+        ) if mode == SelectionMode::Toggle
+            && current_dimension == &dimension
+            && current_min == &min
+            && current_max == &max =>
+        {
+            SelectionValue::None
+        }
+        (_, incoming) => incoming,
+    }
+}
+
+fn literal_state_json(literal: &Literal) -> serde_json::Value {
+    match literal {
+        Literal::Null => serde_json::Value::Null,
+        Literal::Bool(value) => serde_json::Value::Bool(*value),
+        Literal::Integer(value) => serde_json::json!(value),
+        Literal::Float(value) => serde_json::json!(value),
+        Literal::String(value) => serde_json::Value::String(value.clone()),
+    }
+}
+
+fn selection_state_json(value: &SelectionValue) -> serde_json::Value {
+    match value {
+        SelectionValue::None => serde_json::json!({ "kind": "none" }),
+        SelectionValue::Tuples(relation) => serde_json::json!({
+            "kind": "tuples",
+            "columns": relation.columns,
+            "rows": relation
+                .rows
+                .iter()
+                .map(|row| row.iter().map(literal_state_json).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+        }),
+        SelectionValue::Range {
+            dimension,
+            min,
+            max,
+        } => serde_json::json!({
+            "kind": "range",
+            "dimension": dimension,
+            "min": min.as_ref().map(literal_state_json),
+            "max": max.as_ref().map(literal_state_json),
+        }),
+    }
+}
+
+/// Return the SQL part of a ggsql query (everything before the top-level
+/// `VISUALISE` or `TABULATE` clause). Used to fetch the plotted rows for
+/// mark-level interaction metadata.
+pub fn ggsql_data_sql(query: &str) -> &str {
+    let bytes = query.as_bytes();
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if in_line_comment {
+            if byte == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_block_comment {
+            if byte == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                in_block_comment = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if in_single {
+            if byte == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if byte == b'"' {
+                if bytes.get(i + 1) == Some(&b'"') {
+                    i += 2;
+                    continue;
+                }
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if byte == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if byte == b'\'' {
+            in_single = true;
+            i += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_double = true;
+            i += 1;
+            continue;
+        }
+        if is_word(byte) {
+            let start = i;
+            let mut end = i;
+            while end < bytes.len() && is_word(bytes[end]) {
+                end += 1;
+            }
+            let word = &query[start..end];
+            if word.eq_ignore_ascii_case("visualise") || word.eq_ignore_ascii_case("tabulate") {
+                return query[..start].trim_end().trim_end_matches(';').trim_end();
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    query.trim_end().trim_end_matches(';').trim_end()
+}
+
 fn selection_dimensions(value: &SelectionValue) -> Vec<String> {
     match value {
         SelectionValue::None => Vec::new(),
@@ -652,6 +871,7 @@ mod tests {
                 dimensions: vec!["region".into()],
                 mode: SelectionMode::Toggle,
                 self_mode: SelfMode::Keep,
+                reset_on: vec![],
             },
         );
         fm.models.insert(
@@ -742,6 +962,7 @@ mod tests {
                 dimensions: vec!["week".into()],
                 mode: SelectionMode::Replace,
                 self_mode: SelfMode::Keep,
+                reset_on: vec![],
             },
         );
         fm.models
@@ -973,5 +1194,143 @@ mod tests {
             rt.render_metric_sql("missing"),
             Err(RuntimeError::UnknownMetric(_))
         ));
+    }
+
+    #[test]
+    fn selection_modes_toggle_and_accumulate() {
+        let mut rt = Runtime::new(dashboard());
+        let north = Relation::new(
+            vec!["region".into()],
+            vec![vec![Literal::String("North".into())]],
+        )
+        .unwrap();
+        let south = Relation::new(
+            vec!["region".into()],
+            vec![vec![Literal::String("South".into())]],
+        )
+        .unwrap();
+
+        // Mode `toggle` (from the test dashboard): add North, add South,
+        // toggle North off, toggle South off.
+        rt.set_selection("region_pick", SelectionValue::Tuples(north.clone()))
+            .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(south.clone()))
+            .unwrap();
+        let state = rt.state_json();
+        assert_eq!(state["selections"]["region_pick"]["kind"], "tuples");
+        assert_eq!(
+            state["selections"]["region_pick"]["rows"],
+            serde_json::json!([["North"], ["South"]])
+        );
+        rt.set_selection("region_pick", SelectionValue::Tuples(north.clone()))
+            .unwrap();
+        assert_eq!(
+            rt.selections()["region_pick"],
+            SelectionValue::Tuples(south.clone())
+        );
+        rt.set_selection("region_pick", SelectionValue::Tuples(south.clone()))
+            .unwrap();
+        assert_eq!(rt.selections()["region_pick"], SelectionValue::None);
+        assert_eq!(rt.state_json()["selections"]["region_pick"]["kind"], "none");
+
+        // Mode `replace` keeps only the latest relation.
+        rt.dashboard
+            .frontmatter
+            .selections
+            .get_mut("region_pick")
+            .unwrap()
+            .mode = SelectionMode::Replace;
+        rt.set_selection("region_pick", SelectionValue::Tuples(north.clone()))
+            .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(south.clone()))
+            .unwrap();
+        assert_eq!(
+            rt.selections()["region_pick"],
+            SelectionValue::Tuples(south.clone())
+        );
+
+        // Mode `multi` accumulates unique rows.
+        rt.dashboard
+            .frontmatter
+            .selections
+            .get_mut("region_pick")
+            .unwrap()
+            .mode = SelectionMode::Multi;
+        rt.set_selection("region_pick", SelectionValue::Tuples(north.clone()))
+            .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(south.clone()))
+            .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(south.clone()))
+            .unwrap();
+        let SelectionValue::Tuples(relation) = &rt.selections()["region_pick"] else {
+            panic!("expected tuples selection");
+        };
+        assert_eq!(relation.rows.len(), 2);
+    }
+
+    #[test]
+    fn range_selection_renders_between_and_toggles() {
+        let mut rt = Runtime::new(dashboard());
+        let range = SelectionValue::Range {
+            dimension: "week".into(),
+            min: Some(Literal::String("2026-01-05".into())),
+            max: Some(Literal::String("2026-01-12".into())),
+        };
+        rt.set_selection("region_pick", range.clone()).unwrap();
+        let sql = rt.render_model_sql("sales").unwrap();
+        assert!(
+            sql.contains("BETWEEN '2026-01-05' AND '2026-01-12'"),
+            "sql was {sql}"
+        );
+        let state = rt.state_json();
+        assert_eq!(state["selections"]["region_pick"]["kind"], "range");
+        assert_eq!(state["selections"]["region_pick"]["dimension"], "week");
+        assert_eq!(
+            state["selections"]["region_pick"]["min"],
+            serde_json::json!("2026-01-05")
+        );
+
+        // Toggle mode clears an identical range.
+        rt.set_selection("region_pick", range).unwrap();
+        assert_eq!(rt.selections()["region_pick"], SelectionValue::None);
+    }
+
+    #[test]
+    fn reset_on_param_change_clears_selection() {
+        let mut d = dashboard();
+        d.frontmatter
+            .selections
+            .get_mut("region_pick")
+            .unwrap()
+            .reset_on = vec!["region".into()];
+        let mut rt = Runtime::new(d);
+        let relation = Relation::new(
+            vec!["region".into()],
+            vec![vec![Literal::String("South".into())]],
+        )
+        .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(relation))
+            .unwrap();
+        rt.set_param("threshold", serde_json::json!(50)).unwrap();
+        assert_ne!(rt.selections()["region_pick"], SelectionValue::None);
+        rt.set_param("region", serde_json::json!("South")).unwrap();
+        assert_eq!(rt.selections()["region_pick"], SelectionValue::None);
+    }
+
+    #[test]
+    fn data_sql_strips_visualise_and_tabulate_clauses() {
+        assert_eq!(
+            ggsql_data_sql("SELECT * FROM t WHERE note = 'VISUALISE'\nVISUALISE x AS x DRAW point"),
+            "SELECT * FROM t WHERE note = 'VISUALISE'"
+        );
+        assert_eq!(
+            ggsql_data_sql("SELECT a FROM t TABULATE a"),
+            "SELECT a FROM t"
+        );
+        assert_eq!(ggsql_data_sql("SELECT 1;"), "SELECT 1");
+        assert_eq!(
+            ggsql_data_sql("SELECT '--' AS a /* VISUALISE */ FROM t VISUALISE a AS x"),
+            "SELECT '--' AS a /* VISUALISE */ FROM t"
+        );
     }
 }

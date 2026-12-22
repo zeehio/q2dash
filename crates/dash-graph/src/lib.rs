@@ -550,6 +550,7 @@ mod tests {
                 dimensions: vec!["region".into()],
                 mode: SelectionMode::Toggle,
                 self_mode: SelfMode::Keep,
+                reset_on: vec![],
             },
         );
 

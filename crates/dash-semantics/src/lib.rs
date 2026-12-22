@@ -6,7 +6,7 @@ pub use template::{RefKind, SqlContext, TemplateError, TemplateRef, render_templ
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dash_ir::{Component, Dashboard, LayoutNode, ParamKind};
+use dash_ir::{Component, Dashboard, LayoutNode, ParamKind, SelectionGesture, SelfMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -431,6 +431,22 @@ impl<'a> Validator<'a> {
                     );
                 }
             }
+            for param in &selection.reset_on {
+                if !self.dashboard.frontmatter.params.contains_key(param) {
+                    self.error(
+                        "unknown_param",
+                        format!("{path}.reset_on"),
+                        format!("selection resets on unknown parameter {param:?}"),
+                    );
+                }
+            }
+            if selection.on == SelectionGesture::Hover && selection.self_mode == SelfMode::Filter {
+                self.error(
+                    "hover_cannot_filter",
+                    format!("{path}.self"),
+                    "hover selections are transient and cannot use self: filter",
+                );
+            }
             let used = self
                 .dashboard
                 .frontmatter
@@ -634,6 +650,7 @@ mod tests {
                 dimensions: vec!["region".into()],
                 mode: dash_ir::SelectionMode::Toggle,
                 self_mode: SelfMode::Keep,
+                reset_on: vec![],
             },
         );
         fm.models.insert(

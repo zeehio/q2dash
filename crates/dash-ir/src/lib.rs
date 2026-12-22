@@ -114,6 +114,9 @@ pub struct Selection {
     /// What happens to the source component itself when the selection is active.
     #[serde(default, rename = "self")]
     pub self_mode: SelfMode,
+    /// Parameters that clear this selection when their value changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reset_on: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

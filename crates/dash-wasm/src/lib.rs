@@ -37,10 +37,19 @@ enum Request {
         columns: Vec<String>,
         rows: Vec<Vec<Value>>,
     },
+    SetSelectionRange {
+        name: String,
+        dimension: String,
+        #[serde(default)]
+        min: Option<Value>,
+        #[serde(default)]
+        max: Option<Value>,
+    },
     ClearSelection {
         name: String,
     },
     ClearSelections,
+    State,
     ComponentQuery {
         component_id: String,
         #[serde(default)]
@@ -103,12 +112,40 @@ pub fn handle_request(request_json: &str) -> String {
                 .map_err(|err| err.to_string())?;
             Ok(ok(json!({})))
         }),
+        Request::SetSelectionRange {
+            name,
+            dimension,
+            min,
+            max,
+        } => with_session(|runtime| {
+            let to_literal = |value: Option<Value>| {
+                value
+                    .filter(|value| !value.is_null())
+                    .map(|value| Literal::from_json(&value))
+                    .transpose()
+                    .map_err(|err| err.to_string())
+            };
+            let min = to_literal(min)?;
+            let max = to_literal(max)?;
+            runtime
+                .set_selection(
+                    &name,
+                    SelectionValue::Range {
+                        dimension,
+                        min,
+                        max,
+                    },
+                )
+                .map_err(|err| err.to_string())?;
+            Ok(ok(json!({})))
+        }),
         Request::ClearSelection { name } => with_session(|runtime| {
             runtime
                 .clear_selection(&name)
                 .map_err(|err| err.to_string())?;
             Ok(ok(json!({})))
         }),
+        Request::State => with_session(|runtime| Ok(ok(runtime.state_json()))),
         Request::ClearSelections => with_session(|runtime| {
             runtime.clear_all_selections();
             Ok(ok(json!({})))
@@ -120,7 +157,8 @@ pub fn handle_request(request_json: &str) -> String {
             let sql = runtime
                 .render_component_query_with_cache(&component_id, &cache_tables)
                 .map_err(|err| err.to_string())?;
-            Ok(ok(json!({ "sql": sql })))
+            let data_sql = dash_runtime::ggsql_data_sql(&sql).to_string();
+            Ok(ok(json!({ "sql": sql, "data_sql": data_sql })))
         }),
         Request::MetricQuery {
             metric_name,
@@ -366,5 +404,82 @@ mod tests {
         let response: Value =
             serde_json::from_str(&handle_request("{\"op\":\"clear_selections\"}")).unwrap();
         assert!(response.get("ok").is_some());
+    }
+
+    #[test]
+    fn range_selection_and_state_snapshot_work() {
+        assert_eq!(
+            call(json!({ "op": "init", "dashboard": dashboard_json() }))["ok"],
+            true
+        );
+        let cache = json!({ "sales": "dash_cache_sales" });
+        let set = call(json!({
+            "op": "set_selection_range",
+            "name": "region_pick",
+            "dimension": "week",
+            "min": "2026-01-05",
+            "max": "2026-01-12"
+        }));
+        assert_eq!(set["ok"], true, "response: {set}");
+        let state = call(json!({ "op": "state" }));
+        assert_eq!(state["ok"], true);
+        assert_eq!(state["selections"]["region_pick"]["kind"], "range");
+        assert_eq!(state["selections"]["region_pick"]["dimension"], "week");
+        assert_eq!(state["selections"]["region_pick"]["min"], "2026-01-05");
+
+        let table = call(json!({
+            "op": "component_query",
+            "component_id": "detail",
+            "cache_tables": cache
+        }));
+        let sql = table["sql"].as_str().unwrap();
+        assert!(
+            sql.contains("BETWEEN '2026-01-05' AND '2026-01-12'"),
+            "sql: {sql}"
+        );
+        assert!(table["data_sql"].as_str().unwrap().contains("TABULATE") == false);
+        // The SQL part returned for client-side plot data stops before VISUALISE.
+        assert!(
+            !plot_data_sql(&call(json!({
+                "op": "component_query",
+                "component_id": "trend",
+                "cache_tables": cache
+            })))
+            .contains("VISUALISE")
+        );
+    }
+
+    fn plot_data_sql(response: &Value) -> String {
+        response["data_sql"].as_str().unwrap_or("").to_string()
+    }
+
+    #[test]
+    fn toggle_selection_clears_on_second_click_and_state_reports_tuples() {
+        assert_eq!(
+            call(json!({ "op": "init", "dashboard": dashboard_json() }))["ok"],
+            true
+        );
+        let first = call(json!({
+            "op": "set_selection",
+            "name": "region_pick",
+            "columns": ["region"],
+            "rows": [["South"]]
+        }));
+        assert_eq!(first["ok"], true);
+        let state = call(json!({ "op": "state" }));
+        assert_eq!(
+            state["selections"]["region_pick"]["rows"],
+            json!([["South"]])
+        );
+        // `region_pick` is declared with mode toggle in the test dashboard.
+        let second = call(json!({
+            "op": "set_selection",
+            "name": "region_pick",
+            "columns": ["region"],
+            "rows": [["South"]]
+        }));
+        assert_eq!(second["ok"], true);
+        let state = call(json!({ "op": "state" }));
+        assert_eq!(state["selections"]["region_pick"]["kind"], "none");
     }
 }

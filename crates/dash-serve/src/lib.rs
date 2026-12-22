@@ -47,6 +47,14 @@ pub enum StateEvent {
         columns: Vec<String>,
         rows: Vec<Vec<serde_json::Value>>,
     },
+    SetSelectionRange {
+        name: String,
+        dimension: String,
+        #[serde(default)]
+        min: Option<serde_json::Value>,
+        #[serde(default)]
+        max: Option<serde_json::Value>,
+    },
     ClearSelection {
         name: String,
     },
@@ -136,6 +144,32 @@ impl<R: Reader> DashboardApp<R> {
                     .map_err(|err| ServeError::InvalidEvent(err.to_string()))?;
                 self.runtime
                     .set_selection(&name, SelectionValue::Tuples(relation))?;
+                self.executor
+                    .evaluate(&self.runtime, ChangeKind::Selection)?;
+            }
+            StateEvent::SetSelectionRange {
+                name,
+                dimension,
+                min,
+                max,
+            } => {
+                let to_literal = |value: Option<serde_json::Value>| {
+                    value
+                        .filter(|value| !value.is_null())
+                        .map(|value| Literal::from_json(&value))
+                        .transpose()
+                        .map_err(|err| ServeError::InvalidEvent(err.to_string()))
+                };
+                let min = to_literal(min)?;
+                let max = to_literal(max)?;
+                self.runtime.set_selection(
+                    &name,
+                    SelectionValue::Range {
+                        dimension,
+                        min,
+                        max,
+                    },
+                )?;
                 self.executor
                     .evaluate(&self.runtime, ChangeKind::Selection)?;
             }
@@ -584,6 +618,37 @@ TABULATE region, category, revenue
             html.contains(">300</td>"),
             "cleared selection should show North rows: {html}"
         );
+    }
+
+    #[test]
+    fn range_selection_event_filters_with_between() {
+        let mut app = app();
+        app.apply(StateEvent::SetSelectionRange {
+            name: "region_pick".into(),
+            dimension: "week".into(),
+            min: Some(serde_json::json!("2026-01-12")),
+            max: Some(serde_json::json!("2026-01-12")),
+        })
+        .unwrap();
+        let html = app.render_page().unwrap();
+        assert!(
+            html.contains("$275"),
+            "week 2026-01-12 revenue should be 275: {html}"
+        );
+        assert!(!html.contains("$550"), "total should be filtered: {html}");
+        assert!(
+            html.contains("BETWEEN") || html.contains("region_pick"),
+            "selection active"
+        );
+        assert!(
+            html.contains("\"kind\":\"range\""),
+            "range state embedded: {html}"
+        );
+        app.apply(StateEvent::ClearSelection {
+            name: "region_pick".into(),
+        })
+        .unwrap();
+        assert!(app.render_page().unwrap().contains("$550"));
     }
 
     #[test]
