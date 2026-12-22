@@ -48,20 +48,26 @@ struct SchemaValidator<'a, R: Reader> {
 
 impl<R: Reader> SchemaValidator<'_, R> {
     fn error(&mut self, code: &str, path: impl Into<String>, message: impl Into<String>) {
+        let path = path.into();
+        let span = dash_semantics::span_for_path(self.dashboard, &path);
         self.diagnostics.push(Diagnostic {
             severity: Severity::Error,
             code: code.to_string(),
-            path: path.into(),
+            path,
             message: message.into(),
+            span,
         });
     }
 
     fn warning(&mut self, code: &str, path: impl Into<String>, message: impl Into<String>) {
+        let path = path.into();
+        let span = dash_semantics::span_for_path(self.dashboard, &path);
         self.diagnostics.push(Diagnostic {
             severity: Severity::Warning,
             code: code.to_string(),
-            path: path.into(),
+            path,
             message: message.into(),
+            span,
         });
     }
 

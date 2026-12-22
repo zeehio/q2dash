@@ -35,6 +35,23 @@ pub struct Frontmatter {
     pub models: BTreeMap<String, Model>,
     #[serde(default)]
     pub metrics: BTreeMap<String, Metric>,
+    /// Source spans keyed by diagnostic path (e.g. `models.sales.sql`,
+    /// `layout[1].children[0].query`), populated by the QMD adapter.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_spans: BTreeMap<String, SourceSpan>,
+}
+
+/// A 0-based source span (LSP-compatible lines/columns plus byte offsets).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceSpan {
+    #[serde(default)]
+    pub file_id: usize,
+    pub start_line: u32,
+    pub start_column: u32,
+    pub end_line: u32,
+    pub end_column: u32,
+    pub start_offset: usize,
+    pub end_offset: usize,
 }
 
 /// A complete dashboard document: frontmatter declarations + body layout.

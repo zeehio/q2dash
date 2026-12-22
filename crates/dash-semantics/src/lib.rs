@@ -6,7 +6,9 @@ pub use template::{RefKind, SqlContext, TemplateError, TemplateRef, render_templ
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dash_ir::{Component, Dashboard, LayoutNode, ParamKind, SelectionGesture, SelfMode};
+use dash_ir::{
+    Component, Dashboard, LayoutNode, ParamKind, SelectionGesture, SelfMode, SourceSpan,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -20,6 +22,25 @@ pub struct Diagnostic {
     pub code: String,
     pub path: String,
     pub message: String,
+    /// Source location from the QMD adapter, when available.
+    pub span: Option<SourceSpan>,
+}
+
+/// Look up the source span for a diagnostic path, falling back to parent
+/// paths (`params.region.from` -> `params.region`).
+pub fn span_for_path(dashboard: &Dashboard, path: &str) -> Option<SourceSpan> {
+    let spans = &dashboard.frontmatter.source_spans;
+    if let Some(span) = spans.get(path) {
+        return Some(*span);
+    }
+    let mut candidate = path;
+    while let Some((parent, _)) = candidate.rsplit_once('.') {
+        if let Some(span) = spans.get(parent) {
+            return Some(*span);
+        }
+        candidate = parent;
+    }
+    None
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -73,20 +94,26 @@ impl<'a> Validator<'a> {
     }
 
     fn error(&mut self, code: &str, path: impl Into<String>, message: impl Into<String>) {
+        let path = path.into();
+        let span = span_for_path(self.dashboard, &path);
         self.diagnostics.push(Diagnostic {
             severity: Severity::Error,
             code: code.to_string(),
-            path: path.into(),
+            path,
             message: message.into(),
+            span,
         });
     }
 
     fn warning(&mut self, code: &str, path: impl Into<String>, message: impl Into<String>) {
+        let path = path.into();
+        let span = span_for_path(self.dashboard, &path);
         self.diagnostics.push(Diagnostic {
             severity: Severity::Warning,
             code: code.to_string(),
-            path: path.into(),
+            path,
             message: message.into(),
+            span,
         });
     }
 
@@ -367,6 +394,7 @@ impl<'a> Validator<'a> {
             stack: &mut Vec<String>,
             reported: &mut BTreeSet<String>,
             diagnostics: &mut Vec<Diagnostic>,
+            spans: &BTreeMap<String, SourceSpan>,
         ) {
             state.insert(node, 1);
             stack.push(node.to_string());
@@ -384,15 +412,23 @@ impl<'a> Validator<'a> {
                             cycle.push(dep.clone());
                             let key = cycle.join(" -> ");
                             if reported.insert(key.clone()) {
+                                let path = format!("models.{node}.sql");
+                                let span = spans.get(&path).copied().or_else(|| {
+                                    spans
+                                        .iter()
+                                        .find(|(key, _)| key.starts_with(&path))
+                                        .map(|(_, span)| *span)
+                                });
                                 diagnostics.push(Diagnostic {
                                     severity: Severity::Error,
                                     code: "model_cycle".to_string(),
-                                    path: format!("models.{node}.sql"),
+                                    path,
                                     message: format!("cyclic model dependency: {key}"),
+                                    span,
                                 });
                             }
                         }
-                        0 => dfs(dep_key, edges, state, stack, reported, diagnostics),
+                        0 => dfs(dep_key, edges, state, stack, reported, diagnostics, spans),
                         _ => {}
                     }
                 }
@@ -411,6 +447,7 @@ impl<'a> Validator<'a> {
                     &mut stack,
                     &mut reported,
                     &mut diagnostics,
+                    &self.dashboard.frontmatter.source_spans,
                 );
             }
         }

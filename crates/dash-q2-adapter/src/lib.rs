@@ -9,15 +9,22 @@ use std::path::{Path, PathBuf};
 
 use dash_ir::{
     CardNode, Component, Dashboard, Frontmatter, GgsqlBlock, GroupNode, InputControl, LayoutNode,
-    MetricCard, SectionNode, StringMap, TextBlock,
+    MetricCard, SectionNode, SourceSpan, StringMap, TextBlock,
 };
 use pampa::wasm_entry_points::qmd_to_pandoc;
 use quarto_pandoc_types::config_value::blocks_to_plain_text;
 use quarto_pandoc_types::{
     Block, ConfigValue, ConfigValueKind, Inline, Inlines, QuoteType, inlines_to_plain_text,
 };
+use quarto_source_map::{SourceContext, SourceInfo};
 use serde_json::{Map, Value};
 use yaml_rust2::Yaml;
+
+pub mod diagnostics;
+pub use diagnostics::{
+    DashCatalog, LspDiagnostic, LspRange, format_diagnostics, install_error_catalog,
+    to_lsp_diagnostics, to_quarto_messages,
+};
 
 /// Convert q2 metadata to plain JSON without markdown escaping.
 ///
@@ -152,14 +159,75 @@ pub fn parse_dashboard_file(path: &Path) -> Result<Dashboard, AdapterError> {
 /// Parse a QMD string, resolving multi-file declarations relative to
 /// `base_dir`.
 pub fn parse_dashboard_with_base(source: &str, base_dir: &Path) -> Result<Dashboard, AdapterError> {
-    let (pandoc, _ctx) = qmd_to_pandoc(source.as_bytes()).map_err(AdapterError::QmdParse)?;
+    let (pandoc, context) = qmd_to_pandoc(source.as_bytes()).map_err(AdapterError::QmdParse)?;
+    let source_context = &context.source_context;
+    let mut source_spans = std::collections::BTreeMap::new();
+    collect_config_spans(&pandoc.meta, "", source_context, &mut source_spans);
     let meta_json = resolve_frontmatter_meta(config_value_to_plain_json(&pandoc.meta), base_dir)?;
-    let frontmatter: Frontmatter = serde_json::from_value(meta_json)?;
-    let layout = parse_layout(&pandoc.blocks);
+    let mut frontmatter: Frontmatter = serde_json::from_value(meta_json)?;
+    let layout = parse_layout_with_spans(&pandoc.blocks, source_context, &mut source_spans);
+    frontmatter.source_spans = source_spans;
     Ok(Dashboard {
         frontmatter,
         layout,
     })
+}
+
+/// Convert a q2/pampa `SourceInfo` into line/column + byte-offset spans.
+fn source_span(info: &SourceInfo, context: &SourceContext) -> Option<SourceSpan> {
+    let length = info.length();
+    let start = info.map_offset(0, context)?;
+    let end = info.map_offset(length, context)?;
+    Some(SourceSpan {
+        file_id: start.file_id.0,
+        start_line: start.location.row as u32,
+        start_column: start.location.column as u32,
+        end_line: end.location.row as u32,
+        end_column: end.location.column as u32,
+        start_offset: start.location.offset,
+        end_offset: end.location.offset,
+    })
+}
+
+fn record_span(
+    spans: &mut std::collections::BTreeMap<String, SourceSpan>,
+    info: &SourceInfo,
+    path: &str,
+    context: &SourceContext,
+) {
+    if let Some(span) = source_span(info, context) {
+        spans.insert(path.to_string(), span);
+    }
+}
+
+fn collect_config_spans(
+    value: &ConfigValue,
+    prefix: &str,
+    context: &SourceContext,
+    spans: &mut std::collections::BTreeMap<String, SourceSpan>,
+) {
+    if !prefix.is_empty() {
+        record_span(spans, &value.source_info, prefix, context);
+    }
+    match &value.value {
+        ConfigValueKind::Map(entries) => {
+            for entry in entries {
+                let path = if prefix.is_empty() {
+                    entry.key.clone()
+                } else {
+                    format!("{prefix}.{}", entry.key)
+                };
+                collect_config_spans(&entry.value, &path, context, spans);
+            }
+        }
+        ConfigValueKind::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let path = format!("{prefix}[{index}]");
+                collect_config_spans(item, &path, context, spans);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn resolve_path(base_dir: &Path, raw: &str) -> PathBuf {
@@ -356,17 +424,25 @@ fn load_models_dir(dir: &Path) -> Result<Map<String, Value>, AdapterError> {
     Ok(out)
 }
 
-/// Parse a block list into a section tree.
-///
-/// Headings open sections; a heading of level `L` becomes a child of the
-/// nearest open section with level `< L`, mirroring the QMD/Quarto layout
-/// convention (level 1 = page, level 2 = row, level 3 = column, ...).
-fn parse_layout(blocks: &[Block]) -> Vec<LayoutNode> {
+/// Parse a block list into a section tree, recording source spans for the
+/// same layout paths used by semantic diagnostics.
+fn parse_layout_with_spans(
+    blocks: &[Block],
+    context: &SourceContext,
+    spans: &mut std::collections::BTreeMap<String, SourceSpan>,
+) -> Vec<LayoutNode> {
     let mut index = 0;
-    parse_until(blocks, &mut index, 0)
+    parse_until(blocks, &mut index, 0, "layout", context, spans)
 }
 
-fn parse_until(blocks: &[Block], index: &mut usize, parent_level: u8) -> Vec<LayoutNode> {
+fn parse_until(
+    blocks: &[Block],
+    index: &mut usize,
+    parent_level: u8,
+    prefix: &str,
+    context: &SourceContext,
+    spans: &mut std::collections::BTreeMap<String, SourceSpan>,
+) -> Vec<LayoutNode> {
     let mut nodes = Vec::new();
     while *index < blocks.len() {
         match &blocks[*index] {
@@ -378,8 +454,18 @@ fn parse_until(blocks: &[Block], index: &mut usize, parent_level: u8) -> Vec<Lay
                 let title = inlines_to_plain_text(&header.content).trim().to_string();
                 let classes = header.attr.1.clone();
                 let attrs = attrs_to_map(&header.attr.2);
+                let section_index = nodes.len();
+                let path = format!("{prefix}[{section_index}]");
+                record_span(spans, &header.source_info, &path, context);
                 *index += 1;
-                let children = parse_until(blocks, index, level);
+                let children = parse_until(
+                    blocks,
+                    index,
+                    level,
+                    &format!("{path}.children"),
+                    context,
+                    spans,
+                );
                 nodes.push(LayoutNode::Section(SectionNode {
                     level,
                     title,
@@ -389,7 +475,9 @@ fn parse_until(blocks: &[Block], index: &mut usize, parent_level: u8) -> Vec<Lay
                 }));
             }
             block => {
-                nodes.extend(parse_block(block));
+                let path = format!("{prefix}[{}]", nodes.len());
+                let mut parsed = parse_block(block, &path, context, spans);
+                nodes.append(&mut parsed);
                 *index += 1;
             }
         }
@@ -445,16 +533,31 @@ fn has_class(classes: &[String], class: &str) -> bool {
     classes.iter().any(|candidate| candidate == class)
 }
 
-fn parse_block(block: &Block) -> Vec<LayoutNode> {
+fn parse_block(
+    block: &Block,
+    path: &str,
+    context: &SourceContext,
+    spans: &mut std::collections::BTreeMap<String, SourceSpan>,
+) -> Vec<LayoutNode> {
     match block {
         Block::Div(div) => {
+            record_span(spans, &div.source_info, path, context);
             let classes = div.attr.1.clone();
             let attrs = attrs_to_map(&div.attr.2);
             let id = non_empty_id(&div.attr.0);
+            let child_prefix = format!("{path}.children");
 
             if has_class(&classes, "card") {
                 let title = attrs.get("title").cloned();
-                let children = parse_layout(&div.content);
+                let mut child_index = 0;
+                let children = parse_until(
+                    &div.content,
+                    &mut child_index,
+                    0,
+                    &child_prefix,
+                    context,
+                    spans,
+                );
                 return vec![LayoutNode::Card(CardNode {
                     title,
                     attrs,
@@ -468,6 +571,7 @@ fn parse_block(block: &Block) -> Vec<LayoutNode> {
             {
                 let metric = attrs.get("metric").cloned().unwrap_or_default();
                 let title = attrs.get("title").cloned();
+                record_span(spans, &div.source_info, &format!("{path}.metric"), context);
                 return vec![LayoutNode::Component(Component::Metric(MetricCard {
                     id,
                     title,
@@ -478,13 +582,22 @@ fn parse_block(block: &Block) -> Vec<LayoutNode> {
 
             if has_class(&classes, "input") {
                 let param = attrs.get("param").cloned().unwrap_or_default();
+                record_span(spans, &div.source_info, &format!("{path}.param"), context);
                 return vec![LayoutNode::Component(Component::Input(InputControl {
                     param,
                     attrs,
                 }))];
             }
 
-            let children = parse_layout(&div.content);
+            let mut child_index = 0;
+            let children = parse_until(
+                &div.content,
+                &mut child_index,
+                0,
+                &child_prefix,
+                context,
+                spans,
+            );
             vec![LayoutNode::Group(GroupNode {
                 id,
                 classes,
@@ -493,6 +606,7 @@ fn parse_block(block: &Block) -> Vec<LayoutNode> {
             })]
         }
         Block::CodeBlock(code) => {
+            record_span(spans, &code.source_info, path, context);
             let raw_language = code.attr.1.first().cloned().unwrap_or_default();
             let language = raw_language.trim_matches(['{', '}']).to_string();
             let mut attrs = attrs_to_map(&code.attr.2);
@@ -509,6 +623,7 @@ fn parse_block(block: &Block) -> Vec<LayoutNode> {
                     || upper.contains("VISUALISE")
                     || upper.contains("VISUALIZE")
                 {
+                    record_span(spans, &code.source_info, &format!("{path}.query"), context);
                     let block = GgsqlBlock {
                         id,
                         title,
@@ -524,30 +639,45 @@ fn parse_block(block: &Block) -> Vec<LayoutNode> {
                 }
             }
 
+            record_span(spans, &code.source_info, &format!("{path}.code"), context);
             vec![LayoutNode::Component(Component::Code(dash_ir::CodeBlock {
                 language,
                 code: text.trim().to_string(),
                 attrs,
             }))]
         }
-        Block::Paragraph(paragraph) => text_node(&paragraph.content),
-        Block::Plain(plain) => text_node(&plain.content),
+        Block::Paragraph(paragraph) => text_node(
+            &paragraph.content,
+            path,
+            &paragraph.source_info,
+            context,
+            spans,
+        ),
+        Block::Plain(plain) => text_node(&plain.content, path, &plain.source_info, context, spans),
         other => {
             let text = blocks_to_plain_text(std::slice::from_ref(other));
             if text.trim().is_empty() {
                 vec![]
             } else {
+                record_span(spans, other.source_info(), path, context);
                 vec![LayoutNode::Component(Component::Text(TextBlock { text }))]
             }
         }
     }
 }
 
-fn text_node(inlines: &Inlines) -> Vec<LayoutNode> {
+fn text_node(
+    inlines: &Inlines,
+    path: &str,
+    info: &SourceInfo,
+    context: &SourceContext,
+    spans: &mut std::collections::BTreeMap<String, SourceSpan>,
+) -> Vec<LayoutNode> {
     let text = inlines_to_plain_text(inlines).trim().to_string();
     if text.is_empty() {
         vec![]
     } else {
+        record_span(spans, info, path, context);
         vec![LayoutNode::Component(Component::Text(TextBlock { text }))]
     }
 }
@@ -789,5 +919,79 @@ params:
     fn malformed_frontmatter_is_an_error() {
         let err = parse_dashboard("---\nparams:\n  region:\n    type: not_a_param\n---\n");
         assert!(matches!(err, Err(AdapterError::Frontmatter(_))));
+    }
+
+    #[test]
+    fn records_source_spans_and_builds_q2_diagnostics() {
+        let qmd = r#"---
+title: Spans
+params:
+  region:
+    type: select
+    choices: [North, South]
+models:
+  sales:
+    sql: "SELECT region FROM t WHERE region = {{params.missing}}"
+---
+## Row
+
+```{ggsql}
+#| id: trend
+SELECT * FROM {{models.sales}}
+VISUALISE region AS x DRAW bar
+```
+"#;
+        let dashboard = parse_dashboard(qmd).unwrap();
+        let spans = &dashboard.frontmatter.source_spans;
+        assert!(
+            spans.contains_key("params.region.type"),
+            "param spans: {:?}",
+            spans.keys().collect::<Vec<_>>()
+        );
+        let query_path = "layout[0].children[0].query";
+        let query_span = spans.get(query_path).unwrap_or_else(|| {
+            panic!("query span missing: {:?}", spans.keys().collect::<Vec<_>>())
+        });
+        assert!(query_span.start_line > 10, "span: {query_span:?}");
+        assert!(query_span.end_line >= query_span.start_line);
+
+        let report = dash_semantics::validate(&dashboard);
+        assert!(!report.is_valid());
+        let unknown = report
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "unknown_param")
+            .expect("unknown_param diagnostic");
+        assert!(
+            unknown.span.is_some(),
+            "diagnostic should carry a span: {unknown:?}"
+        );
+
+        install_error_catalog();
+        let messages = to_quarto_messages(&report, &dashboard);
+        assert!(messages.iter().any(|m| m.location.is_some()));
+        let lsp = to_lsp_diagnostics(&report, &dashboard);
+        let lsp_unknown = lsp
+            .iter()
+            .find(|d| d.code == "unknown_param")
+            .expect("lsp unknown_param");
+        assert!(lsp_unknown.range.start.line >= 1);
+        assert_eq!(lsp_unknown.source, "q2-dash");
+        assert!(
+            lsp_unknown
+                .code_description
+                .as_ref()
+                .is_some_and(|description| description.href.contains("docs/errors.md")),
+            "catalog href: {lsp_unknown:?}"
+        );
+        let text = format_diagnostics(&report, &dashboard, "spans.qmd", qmd);
+        assert!(text.contains("Unknown parameter"), "text: {text}");
+        assert!(
+            text.contains("spans.qmd"),
+            "text should include file: {text}"
+        );
+        let json = serde_json::to_value(lsp_unknown).unwrap();
+        assert!(json["range"]["start"]["line"].is_number());
+        assert!(json["codeDescription"]["href"].is_string());
     }
 }
