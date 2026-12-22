@@ -1,0 +1,258 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # q2-dash references these checkouts through relative paths
+  # (../../../ggsql/src, ../../../q2/crates/...), so CI checks them out as
+  # siblings of the q2-dash checkout inside the workspace.
+  Q2_COMMIT: 8bd346a5abb325a5d88a8bdbc95d34610a3152af
+  GGSQL_COMMIT: 25d44a8629c0e11dfae05e1f192d64f870017b2d
+  RUST_TOOLCHAIN: nightly-2026-04-28
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, tests, examples)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: q2-dash
+    steps:
+      - name: Check out q2-dash
+        uses: actions/checkout@v4
+        with:
+          path: q2-dash
+      - name: Check out pinned ggsql
+        uses: actions/checkout@v4
+        with:
+          repository: posit-dev/ggsql
+          ref: ${{ env.GGSQL_COMMIT }}
+          path: ggsql
+      - name: Check out pinned q2
+        uses: actions/checkout@v4
+        with:
+          repository: quarto-dev/q2
+          ref: ${{ env.Q2_COMMIT }}
+          path: q2
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake pkg-config libssl-dev \
+            libfontconfig1 fonts-dejavu-core
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: q2-dash -> target
+          cache-on-failure: true
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Rust tests
+        run: cargo test --workspace
+      - name: Check examples
+        run: cargo check --workspace --examples
+      - name: Render runnable example
+        run: |
+          cargo run -p dash-render --example render_retail -- \
+            examples/retail_multi/dashboard.qmd target/retail-multi.html
+          test -s target/retail-multi.html
+          grep -q 'data-dash-mark=' target/retail-multi.html
+
+  wasm:
+    name: WASM client (Node + jsdom)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: q2-dash
+    steps:
+      - name: Check out q2-dash
+        uses: actions/checkout@v4
+        with:
+          path: q2-dash
+      - name: Check out pinned ggsql
+        uses: actions/checkout@v4
+        with:
+          repository: posit-dev/ggsql
+          ref: ${{ env.GGSQL_COMMIT }}
+          path: ggsql
+      - name: Check out pinned q2
+        uses: actions/checkout@v4
+        with:
+          repository: quarto-dev/q2
+          ref: ${{ env.Q2_COMMIT }}
+          path: q2
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: q2-dash/crates/dash-wasm/package-lock.json
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: q2-dash -> target
+          cache-on-failure: true
+      - name: Install npm dependencies
+        working-directory: q2-dash/crates/dash-wasm
+        run: npm ci
+      - name: Build wasm and run Node/jsdom tests
+        working-directory: q2-dash/crates/dash-wasm
+        run: npm test
+      - name: Build browser asset bundle
+        working-directory: q2-dash/crates/dash-wasm
+        run: npm run build:assets
+      - name: Check assets exist
+        run: |
+          test -f target/dash-assets/dash_wasm.wasm
+          test -f target/dash-assets/dash-client.mjs
+          test -f target/dash-assets/ggsql-wasm/ggsql.js
+
+  shiny:
+    name: Shiny for R (worker + testServer)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: q2-dash
+    steps:
+      - name: Check out q2-dash
+        uses: actions/checkout@v4
+        with:
+          path: q2-dash
+      - name: Check out pinned ggsql
+        uses: actions/checkout@v4
+        with:
+          repository: posit-dev/ggsql
+          ref: ${{ env.GGSQL_COMMIT }}
+          path: ggsql
+      - name: Check out pinned q2
+        uses: actions/checkout@v4
+        with:
+          repository: quarto-dev/q2
+          ref: ${{ env.Q2_COMMIT }}
+          path: q2
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake pkg-config libssl-dev \
+            libfontconfig1 fonts-dejavu-core
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: q2-dash -> target
+          cache-on-failure: true
+      - name: Set up R
+        uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+      - name: Install R packages
+        run: Rscript -e 'install.packages(c("shiny", "jsonlite", "processx"))'
+      - name: Build worker and generate Shiny app
+        run: |
+          cargo build -p dash-shiny --bin dash-shiny-worker
+          cargo run -p dash-shiny --example generate_retail
+      - name: Run Shiny server test
+        run: Rscript crates/dash-shiny/tests/shiny_server_test.R target/shiny-retail
+
+  coverage:
+    name: Rust code coverage
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: q2-dash
+    steps:
+      - name: Check out q2-dash
+        uses: actions/checkout@v4
+        with:
+          path: q2-dash
+      - name: Check out pinned ggsql
+        uses: actions/checkout@v4
+        with:
+          repository: posit-dev/ggsql
+          ref: ${{ env.GGSQL_COMMIT }}
+          path: ggsql
+      - name: Check out pinned q2
+        uses: actions/checkout@v4
+        with:
+          repository: quarto-dev/q2
+          ref: ${{ env.Q2_COMMIT }}
+          path: q2
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake pkg-config libssl-dev \
+            libfontconfig1 fonts-dejavu-core
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy, llvm-tools-preview
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: q2-dash -> target
+          cache-on-failure: true
+      - name: Generate coverage (LCOV, HTML, text)
+        env:
+          IGNORE_REGEX: (/q2/|/ggsql/|/target/)
+        run: |
+          cargo llvm-cov --workspace --all-targets \
+            --ignore-filename-regex "$IGNORE_REGEX" \
+            --lcov --output-path lcov.info
+          cargo llvm-cov report \
+            --ignore-filename-regex "$IGNORE_REGEX" \
+            --html --output-dir coverage-html
+          cargo llvm-cov report \
+            --ignore-filename-regex "$IGNORE_REGEX" \
+            --text > coverage.txt
+      - name: Add coverage summary
+        run: |
+          {
+            echo "## Code coverage (q2-dash Rust crates)"
+            echo
+            echo '```'
+            cat coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat coverage.txt
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: |
+            q2-dash/lcov.info
+            q2-dash/coverage.txt
+            q2-dash/coverage-html
+          if-no-files-found: error

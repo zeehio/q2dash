@@ -1,3 +1,6 @@
 /target
 /examples/**/*.html
 node_modules/
+/lcov.info
+/coverage.txt
+/coverage-html

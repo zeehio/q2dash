@@ -1,0 +1,6 @@
+[toolchain]
+# Must match q2's pinned toolchain (path dependency) and ggsql's compatible
+# nightly; the wasm target is needed for the browser client tests/build.
+channel = "nightly-2026-04-28"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

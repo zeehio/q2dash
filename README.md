@@ -135,10 +135,38 @@ crates/
 
 ## Toolchain
 
-- Rust `nightly-2026-04-28` (pinned by `~/src/q2/rust-toolchain.toml`),
-  `rust-src` component and `wasm32-unknown-unknown` target.
-- Alpine Linux aarch64; `clang` 22, `lld`, `mold`, `cmake`, `pkgconf`,
-  `openssl-dev`, `sqlite-dev`, Node 24.
+- Rust `nightly-2026-04-28` (pinned by `rust-toolchain.toml`, matching q2),
+  `rustfmt`, `clippy` and the `wasm32-unknown-unknown` target.
+- Alpine Linux aarch64 locally (`clang`, `lld`, `mold`, `cmake`, `pkgconf`,
+  `openssl-dev`, `sqlite-dev`, Node 24); CI runs on `ubuntu-latest` with
+  `build-essential`, `clang`, `cmake`, `pkg-config`, `libssl-dev`,
+  `libfontconfig1` and `fonts-dejavu-core`.
+
+## CI and coverage
+
+`.github/workflows/ci.yml` runs on pushes to `main`, pull requests and manual
+dispatches. It checks out `q2-dash` together with the pinned `ggsql` and `q2`
+commits as sibling checkouts (the Rust crates reference them by relative
+path), then runs four jobs:
+
+- **rust**: `cargo fmt --check`, `cargo clippy --workspace --all-targets --
+  -D warnings`, `cargo test --workspace`, example checks and a render smoke
+  test of `examples/retail_multi/dashboard.qmd`.
+- **wasm**: `npm ci`, `npm test` (wasm build + `ggsql-wasm`/jsdom tests) and
+  `npm run build:assets`.
+- **shiny**: builds the worker and generated Shiny app, then runs
+  `shiny::testServer` (`crates/dash-shiny/tests/shiny_server_test.R`).
+- **coverage**: runs `cargo llvm-cov --workspace --all-targets` (excluding the
+  pinned q2/ggsql sources) and publishes the text summary in the workflow job
+  summary plus `lcov.info`, `coverage.txt` and `coverage-html/` as the
+  `coverage-report` artifact.
+
+Run the same coverage report locally:
+
+```sh
+./scripts/coverage.sh
+# target/coverage/coverage.txt, target/coverage/lcov.info, target/coverage/html/
+```
 
 ## Test
 
