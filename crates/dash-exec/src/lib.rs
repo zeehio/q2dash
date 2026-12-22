@@ -21,7 +21,9 @@ use dash_semantics::{RefKind, scan_refs};
 use ggsql::DataFrame;
 use ggsql::array_util::value_to_string;
 use ggsql::reader::connection::reader_from_uri;
-use ggsql::reader::{DialectRef, Reader, ResolvedSpec, SqlDialect, SqliteReader};
+use ggsql::reader::{
+    ColumnInfo, DialectRef, Reader, ResolvedSpec, SqlDialect, SqliteReader, TableInfo,
+};
 use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -554,6 +556,27 @@ impl Reader for UriReader {
     fn clear_cache(&self) -> ggsql::Result<()> {
         self.inner.clear_cache()
     }
+
+    fn list_catalogs(&self) -> ggsql::Result<Vec<String>> {
+        self.inner.list_catalogs()
+    }
+
+    fn list_schemas(&self, catalog: &str) -> ggsql::Result<Vec<String>> {
+        self.inner.list_schemas(catalog)
+    }
+
+    fn list_tables(&self, catalog: &str, schema: &str) -> ggsql::Result<Vec<TableInfo>> {
+        self.inner.list_tables(catalog, schema)
+    }
+
+    fn list_columns(
+        &self,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+    ) -> ggsql::Result<Vec<ColumnInfo>> {
+        self.inner.list_columns(catalog, schema, table)
+    }
 }
 
 /// Owned/dyn-friendly reference wrapper so an [`Executor`] can borrow a
@@ -583,6 +606,27 @@ impl<R: Reader> Reader for RefReader<'_, R> {
 
     fn dialect(&self) -> &dyn SqlDialect {
         self.0.dialect()
+    }
+
+    fn list_catalogs(&self) -> ggsql::Result<Vec<String>> {
+        self.0.list_catalogs()
+    }
+
+    fn list_schemas(&self, catalog: &str) -> ggsql::Result<Vec<String>> {
+        self.0.list_schemas(catalog)
+    }
+
+    fn list_tables(&self, catalog: &str, schema: &str) -> ggsql::Result<Vec<TableInfo>> {
+        self.0.list_tables(catalog, schema)
+    }
+
+    fn list_columns(
+        &self,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+    ) -> ggsql::Result<Vec<ColumnInfo>> {
+        self.0.list_columns(catalog, schema, table)
     }
 }
 
@@ -1271,6 +1315,21 @@ TABULATE region, category, revenue
             ggsql::array_util::value_to_string(&frame.get_columns()[0], 0),
             "3"
         );
+    }
+
+    #[test]
+    fn uri_reader_forwards_metadata_calls() {
+        let reader = open_uri_reader("sqlite://:memory:").unwrap();
+        reader
+            .execute_sql("CREATE TABLE t (a INTEGER, b TEXT)")
+            .unwrap();
+        assert!(reader.list_catalogs().unwrap().is_empty());
+        let tables = reader.list_tables("", "").unwrap();
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].name, "t");
+        let columns = reader.list_columns("", "", "t").unwrap();
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(names, vec!["a", "b"]);
     }
 
     #[test]
