@@ -5,7 +5,9 @@
 // examples/penguins.qmd:
 //   species_pick: click a scatter point (dimensions: [species], self: highlight)
 //   island_pick:  click an island bar  (dimensions: [island],  self: highlight)
-// Source components highlight while other views filter to the selection.
+// Both selections use mode: toggle, so clicking another mark adds its value
+// (for example Adelie + Gentoo) and clicking an already-selected value removes
+// it. Source components highlight while other views filter to the selection.
 (function () {
   "use strict";
 
@@ -29,7 +31,7 @@
   const AXIS_TEXT = "#4d4d4d";
   const GRID = "#ffffff";
   const PLOT_BG = "#ebebeb";
-  const state = { species: null, island: null };
+  const state = { species: new Set(), island: new Set() };
 
   const hasValue = (value) =>
     value !== null && value !== undefined && value !== "" && value !== "NA";
@@ -41,10 +43,22 @@
   const matchesFilters = (row, options = {}) => {
     const useSpecies = options.species !== false;
     const useIsland = options.island !== false;
-    if (useSpecies && state.species && row.species !== state.species) return false;
-    if (useIsland && state.island && row.island !== state.island) return false;
+    if (useSpecies && state.species.size && !state.species.has(row.species)) return false;
+    if (useIsland && state.island.size && !state.island.has(row.island)) return false;
     return true;
   };
+  const toggleValue = (set, value) => {
+    if (set.has(value)) set.delete(value);
+    else set.add(value);
+  };
+  const sortedValues = (set, order) => {
+    const rank = (value) => {
+      const index = order.indexOf(value);
+      return index < 0 ? order.length : index;
+    };
+    return [...set].sort((left, right) => rank(left) - rank(right) || left.localeCompare(right));
+  };
+  const hasSelection = () => state.species.size > 0 || state.island.size > 0;
   const speciesColor = (species) => COLORS[species] || FALLBACK_COLOR;
   const escapeXml = (value) =>
     String(value)
@@ -141,8 +155,8 @@
     clearButton.setAttribute("data-clear-selections", "");
     clearButton.textContent = "Clear filters";
     clearButton.addEventListener("click", () => {
-      state.species = null;
-      state.island = null;
+      state.species.clear();
+      state.island.clear();
       renderAll();
     });
     hint = document.createElement("span");
@@ -172,21 +186,29 @@
 
   function renderToolbar(filteredCount) {
     chipHost.textContent = "";
-    if (state.species) {
-      addChip("species", state.species, () => {
-        state.species = null;
-        renderAll();
-      });
+    if (state.species.size) {
+      addChip(
+        "species",
+        sortedValues(state.species, SPECIES_ORDER).join(", "),
+        () => {
+          state.species.clear();
+          renderAll();
+        },
+      );
     }
-    if (state.island) {
-      addChip("island", state.island, () => {
-        state.island = null;
-        renderAll();
-      });
+    if (state.island.size) {
+      addChip(
+        "island",
+        sortedValues(state.island, ISLAND_ORDER).join(", "),
+        () => {
+          state.island.clear();
+          renderAll();
+        },
+      );
     }
-    clearButton.disabled = !state.species && !state.island;
-    hint.textContent = !state.species && !state.island
-      ? "Click a scatter point to filter by species, or an island bar to filter by island. Click again to clear."
+    clearButton.disabled = !hasSelection();
+    hint.textContent = !hasSelection()
+      ? "Click scatter points to add or remove species (pick two to compare), or click island bars to add islands. Click again to remove."
       : `Showing ${formatInt(filteredCount)} of ${formatInt(rows.length)} penguins.`;
   }
 
@@ -368,14 +390,15 @@
       const species = row.species;
       const billLength = row.bill_length_mm;
       const billDepth = row.bill_depth_mm;
-      const selected = state.species === species;
-      const dimmed = state.species && !selected;
+      const selected = state.species.has(species);
+      const dimmed = state.species.size > 0 && !selected;
       const opacity = dimmed ? 0.14 : selected ? 1 : 0.82;
-      const label = `${species}: bill length ${billLength.toFixed(1)} mm, bill depth ${billDepth.toFixed(1)} mm — click to filter by species`;
+      const action = selected ? "click to remove species filter" : "click to add species filter";
+      const label = `${species}: bill length ${billLength.toFixed(1)} mm, bill depth ${billDepth.toFixed(1)} mm — ${action}`;
       out +=
         `<circle cx="${sx(billLength).toFixed(1)}" cy="${sy(billDepth).toFixed(1)}" r="4.5" ` +
         `fill="${speciesColor(species)}" fill-opacity="${opacity}" class="dash-offline-point${selected ? " dash-offline-selected" : ""}" ` +
-        `data-species="${escapeXml(species)}" tabindex="0" role="button" aria-label="${escapeXml(label)}">` +
+        `data-species="${escapeXml(species)}" tabindex="0" role="button" aria-pressed="${selected}" aria-label="${escapeXml(label)}">` +
         `<title>${escapeXml(label)}</title></circle>`;
     }
 
@@ -383,7 +406,7 @@
     out += axisText(legendX, 52, "species");
     SPECIES_ORDER.forEach((species, index) => {
       const y = 76 + index * 26;
-      const dim = state.species && state.species !== species;
+      const dim = state.species.size > 0 && !state.species.has(species);
       out += `<circle cx="${legendX + 7}" cy="${y - 4}" r="5" fill="${speciesColor(species)}"${dim ? ' fill-opacity="0.25"' : ""}/>`;
       out += `<text x="${legendX + 20}" y="${y}" fill="${AXIS_TEXT}"${dim ? ' fill-opacity="0.45"' : ""}>${escapeXml(species)}</text>`;
     });
@@ -393,7 +416,7 @@
     for (const point of host.querySelectorAll("circle[data-species]")) {
       const species = point.getAttribute("data-species");
       bindActivate(point, () => {
-        state.species = state.species === species ? null : species;
+        toggleValue(state.species, species);
         renderAll();
       });
     }
@@ -443,19 +466,20 @@
       const center = margin.left + band * (islandIndex + 0.5);
       const x = center - barWidth / 2;
       let cumulative = 0;
-      const islandSelected = state.island === island;
-      const islandDimmed = state.island && !islandSelected;
+      const islandSelected = state.island.has(island);
+      const islandDimmed = state.island.size > 0 && !islandSelected;
       for (const species of SPECIES_ORDER) {
         const count = counts.get(island)[species];
         if (!count) continue;
         const yTop = yFor(cumulative + count);
         const yBottom = yFor(cumulative);
         cumulative += count;
-        const label = `${island} · ${species}: ${count} penguins — click to filter by island`;
+        const action = islandSelected ? "click to remove island filter" : "click to add island filter";
+        const label = `${island} · ${species}: ${count} penguins — ${action}`;
         out +=
           `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${Math.max(0, yBottom - yTop).toFixed(1)}" ` +
           `fill="${speciesColor(species)}" fill-opacity="${islandDimmed ? 0.2 : 0.9}" class="dash-offline-bar${islandSelected ? " dash-offline-selected" : ""}" ` +
-          `data-island="${escapeXml(island)}" tabindex="0" role="button" aria-label="${escapeXml(label)}">` +
+          `data-island="${escapeXml(island)}" tabindex="0" role="button" aria-pressed="${islandSelected}" aria-label="${escapeXml(label)}">` +
           `<title>${escapeXml(label)}</title></rect>`;
       }
       out += axisText(center, height - 36, island, ' text-anchor="middle"');
@@ -466,7 +490,7 @@
     out += axisText(legendX, 52, "species");
     SPECIES_ORDER.forEach((species, index) => {
       const y = 76 + index * 26;
-      const dim = state.species && state.species !== species;
+      const dim = state.species.size > 0 && !state.species.has(species);
       out += `<rect x="${legendX}" y="${y - 10}" width="12" height="12" fill="${speciesColor(species)}"${dim ? ' fill-opacity="0.25"' : ""}/>`;
       out += `<text x="${legendX + 20}" y="${y}" fill="${AXIS_TEXT}"${dim ? ' fill-opacity="0.45"' : ""}>${escapeXml(species)}</text>`;
     });
@@ -476,7 +500,7 @@
     for (const bar of host.querySelectorAll("rect[data-island]")) {
       const island = bar.getAttribute("data-island");
       bindActivate(bar, () => {
-        state.island = state.island === island ? null : island;
+        toggleValue(state.island, island);
         renderAll();
       });
     }

@@ -48,8 +48,9 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
 - `examples/penguins.qmd` + `examples/penguins_init.sql`: self-contained
   Palmer Penguins showcase (5 KPI cards, scatter/bar/line plots and two
   tables) with the 344-row dataset embedded in SQLite seed SQL. Two declared
-  selections (`species_pick` from scatter clicks, `island_pick` from island
-  bar clicks) cross-filter the KPIs, plots and tables; for server/WASM
+  toggle selections (`species_pick` from scatter clicks, `island_pick` from
+  island bar clicks; click several points/bars to combine values) cross-filter
+  the KPIs, plots and tables; for server/WASM
   interactivity use `q2dash preview`/`q2dash render`, and for the
   self-contained offline HTML `examples/penguins_offline.mjs` injects the
   embedded rows and `examples/penguins_offline.js` (same two selections,

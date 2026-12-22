@@ -69,8 +69,10 @@ dependencies.
 **What to look at**
 
 - KPI cards summarise the current filter.
-- **Click a scatter point** to filter by that species; **click an island bar**
-  to filter by island. Click the same mark again (or the × chip) to clear.
+- **Click a scatter point** to add or remove its species from the filter
+  (`mode: toggle`); pick **two species** to compare them side by side.
+  **Click island bars** to add islands too. Click a selected mark again (or
+  the × chip / Clear filters) to remove it.
 - Bar charts compare body mass and island counts.
 - Tables show the summary by species/sex and the heaviest birds.
 
@@ -192,8 +194,9 @@ node examples/penguins_offline.mjs   # injects offline cross-filter script
 
 The offline script (`examples/penguins_offline.js` + `penguins_offline.mjs`)
 makes the static HTML self-contained and interactive without a server: it
-embeds the 344 rows and mirrors the two declared selections (species from
-scatter clicks, island from bar clicks) in the browser. For live server-backed
+embeds the 344 rows and mirrors the two declared toggle selections (species
+from scatter clicks, island from bar clicks; both allow multiple values, e.g.
+Adelie + Gentoo) in the browser. For live server-backed
 interactivity use `q2dash preview examples/penguins.qmd --init-sql
 examples/penguins_init.sql`; for editor diagnostics and completion use
 `q2dash-lsp --init-sql examples/penguins_init.sql`.
