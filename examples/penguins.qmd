@@ -9,6 +9,17 @@ dimensions:
   island: { from: "island" }
   sex: { from: "sex" }
   year: { from: "year" }
+params:
+  sex_filter:
+    type: select
+    label: Sex
+    choices: [all, female, male]
+    default: all
+  year_filter:
+    type: select
+    label: Year
+    choices: ["all", "2007", "2008", "2009"]
+    default: all
 selections:
   species_pick:
     from: scatter
@@ -28,6 +39,8 @@ models:
       SELECT species, island, bill_length_mm, bill_depth_mm,
              flipper_length_mm, body_mass_g, sex, year
       FROM penguins_raw
+      WHERE ({{params.sex_filter}} = 'all' OR sex = {{params.sex_filter}})
+        AND ({{params.year_filter}} = 'all' OR CAST(year AS TEXT) = {{params.year_filter}})
     filter_by: [species_pick, island_pick]
 metrics:
   penguins:
@@ -59,6 +72,12 @@ metrics:
 
 ## {.sidebar}
 
+::: {.input param="sex_filter"}
+:::
+
+::: {.input param="year_filter"}
+:::
+
 ::: {.card title="About this dashboard"}
 
 This page is a **static, self-contained q2dash render** of the Palmer
@@ -69,6 +88,7 @@ dependencies.
 **What to look at**
 
 - KPI cards summarise the current filter.
+- Pick **Sex** or **Year** in the selectors above to narrow every view.
 - **Click a scatter point** to add or remove its species from the filter
   (`mode: toggle`); pick **two species** to compare them side by side.
   **Click island bars** to add islands too. Click a selected mark again (or

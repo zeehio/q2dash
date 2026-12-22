@@ -31,7 +31,7 @@
   const AXIS_TEXT = "#4d4d4d";
   const GRID = "#ffffff";
   const PLOT_BG = "#ebebeb";
-  const state = { species: new Set(), island: new Set() };
+  const state = { species: new Set(), island: new Set(), sex: "", year: "" };
 
   const hasValue = (value) =>
     value !== null && value !== undefined && value !== "" && value !== "NA";
@@ -43,8 +43,12 @@
   const matchesFilters = (row, options = {}) => {
     const useSpecies = options.species !== false;
     const useIsland = options.island !== false;
+    const useSex = options.sex !== false;
+    const useYear = options.year !== false;
     if (useSpecies && state.species.size && !state.species.has(row.species)) return false;
     if (useIsland && state.island.size && !state.island.has(row.island)) return false;
+    if (useSex && state.sex && row.sex !== state.sex) return false;
+    if (useYear && state.year && String(row.year) !== state.year) return false;
     return true;
   };
   const toggleValue = (set, value) => {
@@ -58,7 +62,11 @@
     };
     return [...set].sort((left, right) => rank(left) - rank(right) || left.localeCompare(right));
   };
-  const hasSelection = () => state.species.size > 0 || state.island.size > 0;
+  const hasSelection = () =>
+    state.species.size > 0 ||
+    state.island.size > 0 ||
+    state.sex !== "" ||
+    state.year !== "";
   const speciesColor = (species) => COLORS[species] || FALLBACK_COLOR;
   const escapeXml = (value) =>
     String(value)
@@ -236,6 +244,30 @@
   let chipHost = null;
   let clearButton = null;
   let hint = null;
+  const selectorElements = { sex: null, year: null };
+
+  function setupSelectors() {
+    for (const [param, key] of [
+      ["sex_filter", "sex"],
+      ["year_filter", "year"],
+    ]) {
+      const element = document.querySelector(`select[data-param="${param}"]`);
+      if (!element) continue;
+      element.disabled = false;
+      selectorElements[key] = element;
+      const value = element.value || "all";
+      state[key] = value === "all" ? "" : value;
+      element.addEventListener("change", () => {
+        state[key] = element.value === "all" ? "" : element.value;
+        renderAll();
+      });
+    }
+  }
+
+  function syncSelectors() {
+    if (selectorElements.sex) selectorElements.sex.value = state.sex || "all";
+    if (selectorElements.year) selectorElements.year.value = state.year || "all";
+  }
 
   function setupToolbar() {
     toolbar = document.createElement("div");
@@ -250,6 +282,8 @@
     clearButton.addEventListener("click", () => {
       state.species.clear();
       state.island.clear();
+      state.sex = "";
+      state.year = "";
       renderAll();
     });
     hint = document.createElement("span");
@@ -329,9 +363,21 @@
         },
       );
     }
+    if (state.sex) {
+      addChip("sex", state.sex, () => {
+        state.sex = "";
+        renderAll();
+      });
+    }
+    if (state.year) {
+      addChip("year", state.year, () => {
+        state.year = "";
+        renderAll();
+      });
+    }
     clearButton.disabled = !hasSelection();
     hint.textContent = !hasSelection()
-      ? "Click scatter points to add or remove species (pick two to compare), or click island bars to add islands. Click again to remove."
+      ? "Click scatter points or island bars to cross-filter; use the Sex and Year selectors in the sidebar."
       : `Showing ${formatInt(filteredCount)} of ${formatInt(rows.length)} penguins.`;
   }
 
@@ -811,6 +857,7 @@
   }
 
   function renderAll() {
+    syncSelectors();
     const filtered = rows.filter((row) => matchesFilters(row));
     renderToolbar(filtered.length);
     renderKpis(filtered);
@@ -823,5 +870,6 @@
   }
 
   setupToolbar();
+  setupSelectors();
   renderAll();
 })();
