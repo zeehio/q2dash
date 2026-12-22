@@ -1,4 +1,4 @@
-//! `q2-dash` command-line interface: the same tool core as the MCP server,
+//! `q2dash` command-line interface: the same tool core as the MCP server,
 //! plus `preview` (live-reload server) and `skill` (bundled authoring Skill).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,47 +11,47 @@ use serde_json::Value;
 
 use crate::{mcp, tools};
 
-const SKILL_NAME: &str = "q2-dash-dashboard";
-const SKILL_SOURCE: &str = include_str!("../../../skills/q2-dash-dashboard/SKILL.md");
+const SKILL_NAME: &str = "q2dash-dashboard";
+const SKILL_SOURCE: &str = include_str!("../../../skills/q2dash-dashboard/SKILL.md");
 
-pub const USAGE: &str = r#"q2-dash — declarative dashboard authoring tools, MCP server and live preview
+pub const USAGE: &str = r#"q2dash — declarative dashboard authoring tools, MCP server and live preview
 
 USAGE:
-  q2-dash mcp
+  q2dash mcp
       Run the local stdio Model Context Protocol server (for AI clients).
 
-  q2-dash validate <dashboard.qmd> [--init-sql FILE] [--source NAME] [--json]
+  q2dash validate <dashboard.qmd> [--init-sql FILE] [--source NAME] [--json]
       Validate static semantics + schema probes (live, or cached schema snapshot).
       Exit code 0 when valid, 1 when invalid.
 
-  q2-dash describe <dashboard.qmd>
+  q2dash describe <dashboard.qmd>
       Summarize frontmatter declarations and layout components (JSON).
 
-  q2-dash render <dashboard.qmd> [--output FILE] [--init-sql FILE] [--source NAME] [--debug-plan]
+  q2dash render <dashboard.qmd> [--output FILE] [--init-sql FILE] [--source NAME] [--debug-plan]
       Validate and render static HTML (default: <dir>/.q2dash/renders/<stem>.html).
 
-  q2-dash plan <dashboard.qmd> [--init-sql FILE] [--source NAME]
+  q2dash plan <dashboard.qmd> [--init-sql FILE] [--source NAME]
       Run the initial evaluation and print the planner explanation/placements.
 
-  q2-dash sources <dashboard.qmd> [--source NAME] [--init-sql FILE] [--limit N]
+  q2dash sources <dashboard.qmd> [--source NAME] [--init-sql FILE] [--limit N]
       Inspect a source and list its tables (live or cached snapshot).
 
-  q2-dash describe-table <dashboard.qmd> <table> [--source NAME] [--catalog C] [--schema S] [--init-sql FILE]
+  q2dash describe-table <dashboard.qmd> <table> [--source NAME] [--catalog C] [--schema S] [--init-sql FILE]
       Show a table's columns (live or cached snapshot).
 
-  q2-dash snapshot <dashboard.qmd> [--source NAME] [--output FILE] [--catalog C] [--schema S] [--init-sql FILE]
+  q2dash snapshot <dashboard.qmd> [--source NAME] [--output FILE] [--catalog C] [--schema S] [--init-sql FILE]
       Capture the live source schema into .q2dash/schema/<source>.json.
 
-  q2-dash choices <dashboard.qmd> <param> [--query TEXT] [--source NAME] [--init-sql FILE]
+  q2dash choices <dashboard.qmd> <param> [--query TEXT] [--source NAME] [--init-sql FILE]
       Run a search_select parameter's choices query against the live source.
 
-  q2-dash preview <dashboard.qmd> [ADDR] [--init-sql FILE] [--assets DIR] [--debounce-ms N]
+  q2dash preview <dashboard.qmd> [ADDR] [--init-sql FILE] [--assets DIR] [--debounce-ms N]
       Serve a live-reloading preview (file watcher + SSE reload/diagnostics).
 
-  q2-dash skill [--install DIR]
-      Print the bundled authoring Skill, or install it into DIR/q2-dash-dashboard/SKILL.md.
+  q2dash skill [--install DIR]
+      Print the bundled authoring Skill, or install it into DIR/q2dash-dashboard/SKILL.md.
 
-  q2-dash help | --help | -h
+  q2dash help | --help | -h
       Show this help.
 "#;
 

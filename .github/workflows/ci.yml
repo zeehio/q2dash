@@ -12,9 +12,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # q2-dash references these checkouts through relative paths
+  # q2dash references these checkouts through relative paths
   # (../../../ggsql/src, ../../../q2/crates/...), so CI checks them out as
-  # siblings of the q2-dash checkout inside the workspace.
+  # siblings of the q2dash checkout inside the workspace.
   Q2_COMMIT: 8bd346a5abb325a5d88a8bdbc95d34610a3152af
   GGSQL_COMMIT: 25d44a8629c0e11dfae05e1f192d64f870017b2d
   RUST_TOOLCHAIN: nightly-2026-04-28
@@ -27,12 +27,12 @@ jobs:
       LD_LIBRARY_PATH: /usr/lib/R/lib
     defaults:
       run:
-        working-directory: q2-dash
+        working-directory: q2dash
     steps:
-      - name: Check out q2-dash
+      - name: Check out q2dash
         uses: actions/checkout@v7.0.1
         with:
-          path: q2-dash
+          path: q2dash
       - name: Check out pinned ggsql
         uses: actions/checkout@v7.0.1
         with:
@@ -66,7 +66,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: q2-dash -> target
+          workspaces: q2dash -> target
           cache-on-failure: true
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -88,12 +88,12 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: q2-dash
+        working-directory: q2dash
     steps:
-      - name: Check out q2-dash
+      - name: Check out q2dash
         uses: actions/checkout@v7.0.1
         with:
-          path: q2-dash
+          path: q2dash
       - name: Check out pinned ggsql
         uses: actions/checkout@v7.0.1
         with:
@@ -117,20 +117,20 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: q2-dash/crates/dash-wasm/package-lock.json
+          cache-dependency-path: q2dash/crates/dash-wasm/package-lock.json
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: q2-dash -> target
+          workspaces: q2dash -> target
           cache-on-failure: true
       - name: Install npm dependencies
-        working-directory: q2-dash/crates/dash-wasm
+        working-directory: q2dash/crates/dash-wasm
         run: npm ci
       - name: Build wasm and run Node/jsdom tests
-        working-directory: q2-dash/crates/dash-wasm
+        working-directory: q2dash/crates/dash-wasm
         run: npm test
       - name: Build browser asset bundle
-        working-directory: q2-dash/crates/dash-wasm
+        working-directory: q2dash/crates/dash-wasm
         run: npm run build:assets
       - name: Check assets exist
         run: |
@@ -143,12 +143,12 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: q2-dash
+        working-directory: q2dash
     steps:
-      - name: Check out q2-dash
+      - name: Check out q2dash
         uses: actions/checkout@v7.0.1
         with:
-          path: q2-dash
+          path: q2dash
       - name: Check out pinned ggsql
         uses: actions/checkout@v7.0.1
         with:
@@ -181,7 +181,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: q2-dash -> target
+          workspaces: q2dash -> target
           cache-on-failure: true
       - name: Set up R
         uses: r-lib/actions/setup-r@v2.14.1
@@ -216,12 +216,12 @@ jobs:
       LD_LIBRARY_PATH: /usr/lib/R/lib
     defaults:
       run:
-        working-directory: q2-dash
+        working-directory: q2dash
     steps:
-      - name: Check out q2-dash
+      - name: Check out q2dash
         uses: actions/checkout@v7.0.1
         with:
-          path: q2-dash
+          path: q2dash
       - name: Check out pinned ggsql
         uses: actions/checkout@v7.0.1
         with:
@@ -258,7 +258,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: q2-dash -> target
+          workspaces: q2dash -> target
           cache-on-failure: true
       - name: Generate coverage (LCOV, HTML, text)
         env:
@@ -274,7 +274,7 @@ jobs:
       - name: Add coverage summary
         run: |
           {
-            echo "## Code coverage (q2-dash Rust crates)"
+            echo "## Code coverage (q2dash Rust crates)"
             echo
             echo '```'
             cat coverage.txt
@@ -286,7 +286,7 @@ jobs:
         with:
           name: coverage-report
           path: |
-            q2-dash/lcov.info
-            q2-dash/coverage.txt
-            q2-dash/coverage-html
+            q2dash/lcov.info
+            q2dash/coverage.txt
+            q2dash/coverage-html
           if-no-files-found: error

@@ -1,4 +1,4 @@
-//! Direct Python bindings (PyO3) for q2-dash sessions.
+//! Direct Python bindings (PyO3) for q2dash sessions.
 //!
 //! Generated Shiny for Python apps import this extension module and call
 //! `dash_create`, `dash_component`, `dash_event`, ... directly (no worker

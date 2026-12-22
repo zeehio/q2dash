@@ -1,4 +1,4 @@
-//! Process-level tests for the `q2-dash` binary: CLI commands and a stdio MCP
+//! Process-level tests for the `q2dash` binary: CLI commands and a stdio MCP
 //! session.
 
 use std::fs;
@@ -36,13 +36,13 @@ metrics:
 "#;
 
 fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_q2-dash")
+    env!("CARGO_BIN_EXE_q2dash")
 }
 
 fn temp_project(label: &str) -> (PathBuf, PathBuf, PathBuf) {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let dir = std::env::temp_dir().join(format!(
-        "q2-dash-cli-{label}-{}-{}",
+        "q2dash-cli-{label}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::SeqCst)
     ));
@@ -105,16 +105,16 @@ fn cli_validate_describe_render_and_skill() {
 
     let (code, stdout, _) = run_cli(&["skill"]);
     assert_eq!(code, 0);
-    assert!(stdout.contains("name: q2-dash-dashboard"), "{stdout}");
+    assert!(stdout.contains("name: q2dash-dashboard"), "{stdout}");
     let skill_dir = dir.join("skills");
     let (code, stdout, stderr) = run_cli(&["skill", "--install", skill_dir.to_str().unwrap()]);
     assert_eq!(code, 0, "stderr: {stderr}");
     assert!(stdout.contains("Installed Skill"));
-    assert!(skill_dir.join("q2-dash-dashboard/SKILL.md").is_file());
+    assert!(skill_dir.join("q2dash-dashboard/SKILL.md").is_file());
 
     let (code, stdout, _) = run_cli(&["help"]);
     assert_eq!(code, 0);
-    assert!(stdout.contains("q2-dash mcp"));
+    assert!(stdout.contains("q2dash mcp"));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -199,7 +199,7 @@ fn mcp_stdio_session_lists_and_calls_tools() {
             .unwrap_or_else(|| panic!("missing response id {id}: {responses:#?}"))
     };
     assert_eq!(by_id(1)["result"]["protocolVersion"], "2025-03-26");
-    assert_eq!(by_id(1)["result"]["serverInfo"]["name"], "q2-dash");
+    assert_eq!(by_id(1)["result"]["serverInfo"]["name"], "q2dash");
     let tools = by_id(2)["result"]["tools"].as_array().unwrap();
     assert!(
         tools

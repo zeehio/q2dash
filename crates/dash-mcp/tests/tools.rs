@@ -77,7 +77,7 @@ impl Project {
     fn new(label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
         let dir = std::env::temp_dir().join(format!(
-            "q2-dash-mcp-{label}-{}-{}",
+            "q2dash-mcp-{label}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));
@@ -169,7 +169,7 @@ fn validate_live_reports_schema_errors_with_spans() {
     let diagnostics = bad["diagnostics"].as_array().unwrap();
     assert!(!diagnostics.is_empty());
     let diagnostic = &diagnostics[0];
-    assert_eq!(diagnostic["source"], "q2-dash");
+    assert_eq!(diagnostic["source"], "q2dash");
     assert!(diagnostic["code"].is_string(), "{diagnostic}");
     assert!(
         diagnostic["message"]

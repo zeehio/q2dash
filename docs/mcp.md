@@ -1,20 +1,20 @@
 # AI authoring: MCP server, CLI and Skill
 
-q2-dash ships one shared authoring core (`crates/dash-mcp`) with two front
+q2dash ships one shared authoring core (`crates/dash-mcp`) with two front
 ends:
 
-- a **local stdio MCP server** (`q2-dash mcp`) for AI chat clients, editors
+- a **local stdio MCP server** (`q2dash mcp`) for AI chat clients, editors
   and agent frameworks;
-- the **`q2-dash` CLI** with the same tools plus `preview` (live-reload
+- the **`q2dash` CLI** with the same tools plus `preview` (live-reload
   server) and `skill` (print/install the bundled authoring Skill).
 
 The primary AI interface is the MCP server; the Skill
-(`skills/q2-dash-dashboard/SKILL.md`) is a thin workflow guide on top of it.
+(`skills/q2dash-dashboard/SKILL.md`) is a thin workflow guide on top of it.
 A graphical webapp authoring UI is still planned.
 
 ## Why local stdio + schema snapshots?
 
-q2-dash separates the **control plane** (authoring, validation, metadata,
+q2dash separates the **control plane** (authoring, validation, metadata,
 rendering) from the **data plane** (database connectivity):
 
 - A local MCP server runs inside the author's environment, so it inherits
@@ -40,18 +40,18 @@ The workspace depends on the pinned sibling checkouts `~/src/ggsql` and
 
 ```sh
 cargo build -p dash-mcp --release
-# binary: target/release/q2-dash
+# binary: target/release/q2dash
 ```
 
 Run the MCP server on stdio (stdout is protocol only; logs go to stderr):
 
 ```sh
-q2-dash mcp
+q2dash mcp
 # or, from a checkout:
 cargo run -p dash-mcp -- mcp
 ```
 
-`q2-dash help` lists every CLI command.
+`q2dash help` lists every CLI command.
 
 ## MCP client configuration
 
@@ -64,8 +64,8 @@ Claude Desktop (`claude_desktop_config.json`) or Claude Code (`.mcp.json`):
 ```json
 {
   "mcpServers": {
-    "q2-dash": {
-      "command": "/absolute/path/to/q2-dash",
+    "q2dash": {
+      "command": "/absolute/path/to/q2dash",
       "args": ["mcp"],
       "env": {
         "DATABRICKS_TOKEN": "${DATABRICKS_TOKEN}"
@@ -81,9 +81,9 @@ OpenCode (`opencode.json`):
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "q2-dash": {
+    "q2dash": {
       "type": "local",
-      "command": ["/absolute/path/to/q2-dash", "mcp"],
+      "command": ["/absolute/path/to/q2dash", "mcp"],
       "enabled": true
     }
   }
@@ -104,7 +104,7 @@ Notes:
   `describe_dashboard`/`describe_source`, which report only the variable
   names, never values.
 
-For Claude Code, `claude mcp add q2-dash -- /absolute/path/to/q2-dash mcp`
+For Claude Code, `claude mcp add q2dash -- /absolute/path/to/q2dash mcp`
 does the same registration.
 
 ## Tools
@@ -157,16 +157,16 @@ not "the SQL is verified against the warehouse".
 All tools are available without an MCP client:
 
 ```sh
-q2-dash describe path/to/dashboard.qmd
-q2-dash validate path/to/dashboard.qmd --init-sql seed.sql
-q2-dash validate path/to/dashboard.qmd --json
-q2-dash sources path/to/dashboard.qmd --init-sql seed.sql
-q2-dash describe-table path/to/dashboard.qmd fct_orders --init-sql seed.sql
-q2-dash snapshot path/to/dashboard.qmd --init-sql seed.sql
-q2-dash plan path/to/dashboard.qmd --init-sql seed.sql
-q2-dash render path/to/dashboard.qmd --init-sql seed.sql --output out.html
-q2-dash choices path/to/dashboard.qmd region_search --query nor --init-sql seed.sql
-q2-dash preview path/to/dashboard.qmd 127.0.0.1:8080 --init-sql seed.sql
+q2dash describe path/to/dashboard.qmd
+q2dash validate path/to/dashboard.qmd --init-sql seed.sql
+q2dash validate path/to/dashboard.qmd --json
+q2dash sources path/to/dashboard.qmd --init-sql seed.sql
+q2dash describe-table path/to/dashboard.qmd fct_orders --init-sql seed.sql
+q2dash snapshot path/to/dashboard.qmd --init-sql seed.sql
+q2dash plan path/to/dashboard.qmd --init-sql seed.sql
+q2dash render path/to/dashboard.qmd --init-sql seed.sql --output out.html
+q2dash choices path/to/dashboard.qmd region_search --query nor --init-sql seed.sql
+q2dash preview path/to/dashboard.qmd 127.0.0.1:8080 --init-sql seed.sql
 ```
 
 Exit codes: `0` for success/valid, `1` for invalid dashboards or
@@ -175,7 +175,7 @@ source), `2` for usage errors. `validate` prints diagnostics plus a
 `status: ...; valid: ...; complete: ...` line by default; add `--json` for
 the full MCP-shaped result.
 
-`q2-dash preview` is the same live-reload server exposed by
+`q2dash preview` is the same live-reload server exposed by
 `dash-serve::PreviewServer`: a debounced `notify`/inotify watcher (polling
 fallback when inotify is unavailable) reloads on changes to the QMD and
 referenced multi-file declarations, pushes `reload`/`diagnostics` events over
@@ -189,7 +189,7 @@ for automation.
 Capturing while connected:
 
 ```sh
-q2-dash snapshot path/to/dashboard.qmd
+q2dash snapshot path/to/dashboard.qmd
 # -> path/to/.q2dash/schema/<source>.json (or --output FILE, --source NAME,
 #    --catalog C, --schema S, --init-sql seed.sql)
 ```
@@ -249,15 +249,15 @@ Snapshot format (`format: 1`):
 
 ## Authoring Skill
 
-`skills/q2-dash-dashboard/SKILL.md` is a thin Skill that teaches an AI agent
+`skills/q2dash-dashboard/SKILL.md` is a thin Skill that teaches an AI agent
 the inspect → edit → validate → render/preview workflow, the core language
 conventions and how to react to `reachable`/`cached`/`unavailable` results.
 It relies on the MCP tools above (or the CLI equivalents).
 
 ```sh
-q2-dash skill                    # print the Skill (SKILL.md)
-q2-dash skill --install ~/.claude/skills
-# writes ~/.claude/skills/q2-dash-dashboard/SKILL.md
+q2dash skill                    # print the Skill (SKILL.md)
+q2dash skill --install ~/.claude/skills
+# writes ~/.claude/skills/q2dash-dashboard/SKILL.md
 ```
 
 Install into whichever skills directory your AI client reads (for example
@@ -292,5 +292,5 @@ the tool schemas.
 argument parsing, JSON-RPC lifecycle), tool integration tests (live SQLite
 validation/render/plan/choices, snapshot capture and cached fallback,
 unavailable statuses) and process-level tests that drive the real binary over
-stdio (`q2-dash mcp`) and exercise the CLI. They run in the workspace test job
+stdio (`q2dash mcp`) and exercise the CLI. They run in the workspace test job
 in CI.

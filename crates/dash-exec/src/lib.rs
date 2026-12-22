@@ -352,7 +352,7 @@ impl<'a, R: Reader> Executor<RefReader<'a, R>> {
 /// optional crate features are enabled).
 /// Adapter implementing `dash-pred`'s rendering trait by delegating every
 /// method to a ggsql [`SqlDialect`]. All backend-specific escaping and
-/// identifier quoting lives in ggsql; `q2-dash` only forwards calls.
+/// identifier quoting lives in ggsql; `q2dash` only forwards calls.
 #[derive(Clone, Copy)]
 pub struct GgsqlDialect(DialectRef);
 

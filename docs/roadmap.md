@@ -41,7 +41,7 @@
 - [x] Dialect-aware safe literal rendering: `GgsqlDialect` delegates string,
   boolean and identifier rendering directly to the active ggsql reader's
   `SqlDialect`; `Runtime` and `SqlContext` carry the dialect, NUL bytes are
-  rejected, and no backend-specific SQL rules live in `q2-dash`.
+  rejected, and no backend-specific SQL rules live in `q2dash`.
 - [ ] True driver-side bind parameters once ggsql's `Reader` API exposes them
   (currently escaped literals inline is the safe available mechanism).
 - [ ] Local predicate evaluation with `arrow` and SQL generation delegated to
@@ -190,7 +190,7 @@
   `dash-semantics`/`dash-schema` attach them to diagnostics,
   `dash-q2-adapter::diagnostics` converts them to `quarto-error-reporting`
   messages and LSP-compatible records with a `DashCatalog` that delegates
-  `Q-*` codes to q2's embedded catalog (`docs/errors.md` documents q2-dash
+  `Q-*` codes to q2's embedded catalog (`docs/errors.md` documents q2dash
   codes).
 - [x] Accessibility: skip-to-content link, landmarks (`main`, labelled
   sidebar), `aria-live` KPI values, figure/table labels, visible
@@ -208,11 +208,11 @@
   carry-over across rebuilds, polling fallback if inotify is unavailable, and
   `/api/status` for automation. Tested end-to-end (file write → watcher →
   reload/SSE, state preserved across reload and error recovery).
-- [x] Shared AI authoring core + CLI (`crates/dash-mcp`, binary `q2-dash`):
+- [x] Shared AI authoring core + CLI (`crates/dash-mcp`, binary `q2dash`):
   `describe`, `validate`, `render`, `plan`, `sources`, `describe-table`,
   `snapshot`, `choices`, `preview` and `skill` over one shared tool core used
   by both the CLI and the MCP server.
-- [x] Local stdio MCP server (`q2-dash mcp`): newline-delimited JSON-RPC 2.0
+- [x] Local stdio MCP server (`q2dash mcp`): newline-delimited JSON-RPC 2.0
   `initialize` (protocol negotiation), `ping`, `tools/list` and `tools/call`
   with input schemas, tool annotations and pretty-JSON `content` +
   `structuredContent` results. Eight tools: `describe_dashboard`,
@@ -228,8 +228,8 @@
   snapshot; `render_dashboard`/`plan_dashboard`/`search_choices` require live
   data. `UriReader` forwards metadata (`list_catalogs`/`list_schemas`/
   `list_tables`/`list_columns`) to the underlying ggsql reader.
-- [x] Thin authoring Skill (`skills/q2-dash-dashboard/SKILL.md`, printed or
-  installed with `q2-dash skill [--install DIR]`) documenting the inspect →
+- [x] Thin authoring Skill (`skills/q2dash-dashboard/SKILL.md`, printed or
+  installed with `q2dash skill [--install DIR]`) documenting the inspect →
   edit → validate → render/preview workflow, statuses, language essentials
   and common diagnostic fixes. Unit, tool-integration and process-level
   CLI/MCP tests in `crates/dash-mcp`; docs in `docs/mcp.md`.

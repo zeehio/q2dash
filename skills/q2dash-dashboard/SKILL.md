@@ -1,18 +1,18 @@
 ---
-name: q2-dash-dashboard
-description: Author, validate, render and debug q2-dash declarative dashboards (a Quarto QMD layout plus ggsql components over ggsql models/metrics/params/selections). Use when creating or editing a dashboard .qmd in a q2-dash project, or when the user asks to validate, render, preview, explain or fix a q2-dash dashboard.
+name: q2dash-dashboard
+description: Author, validate, render and debug q2dash declarative dashboards (a Quarto QMD layout plus ggsql components over ggsql models/metrics/params/selections). Use when creating or editing a dashboard .qmd in a q2dash project, or when the user asks to validate, render, preview, explain or fix a q2dash dashboard.
 ---
 
-# Authoring q2-dash dashboards
+# Authoring q2dash dashboards
 
-q2-dash dashboards are `.qmd` files: YAML frontmatter declares sources,
+q2dash dashboards are `.qmd` files: YAML frontmatter declares sources,
 dimensions, parameters, selections, models and metrics; the Markdown body lays
 out sections, cards, inputs, KPIs and `ggsql` plot/table blocks. There is no
 reactive code to write — selections and parameters update models through
 declarative bindings.
 
-This Skill is a workflow guide on top of the `q2-dash` MCP server (or the same
-`q2-dash` CLI if MCP is not configured). Prefer the tools over guessing.
+This Skill is a workflow guide on top of the `q2dash` MCP server (or the same
+`q2dash` CLI if MCP is not configured). Prefer the tools over guessing.
 
 ## Tool workflow
 
@@ -40,7 +40,7 @@ This Skill is a workflow guide on top of the `q2-dash` MCP server (or the same
    `.q2dash/renders/<stem>.html` unless `output` is given) or use
    `plan_dashboard` to understand warehouse/cache/browser placement.
 6. **Preview live** while iterating: ask the user to run
-   `q2-dash preview path/to/dashboard.qmd 127.0.0.1:8080` (or run it in a
+   `q2dash preview path/to/dashboard.qmd 127.0.0.1:8080` (or run it in a
    terminal if available) and open `http://127.0.0.1:8080`. The preview
    watches the QMD and referenced declaration files, reloads the browser on
    valid edits, keeps the last good render with a diagnostic overlay on errors,
@@ -96,8 +96,8 @@ This Skill is a workflow guide on top of the `q2-dash` MCP server (or the same
 | `capture_schema_snapshot` | Save `.q2dash/schema/<source>.json` (needs live source). |
 | `search_choices` | Test a `search_select` parameter's choices query. |
 
-CLI equivalents: `q2-dash validate|describe|render|plan|sources|describe-table|snapshot|choices|preview`,
-plus `q2-dash mcp` (stdio server) and `q2-dash skill` (print this Skill).
+CLI equivalents: `q2dash validate|describe|render|plan|sources|describe-table|snapshot|choices|preview`,
+plus `q2dash mcp` (stdio server) and `q2dash skill` (print this Skill).
 
 ## Fixing common diagnostics
 
@@ -116,4 +116,4 @@ plus `q2-dash mcp` (stdio server) and `q2-dash skill` (print this Skill).
 - `param_choices_schema_error`: a select/multi-select `from` query failed;
   `search_select` requires `from` and honors `limit`/`min_chars`.
 - Diagnostic locations are 0-based LSP ranges with the catalog `code`
-  (`docs/errors.md` documents q2-dash codes; `Q-*` codes come from q2).
+  (`docs/errors.md` documents q2dash codes; `Q-*` codes come from q2).

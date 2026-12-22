@@ -1,5 +1,5 @@
-//! q2-dash authoring core: schema snapshots, shared tools, the local stdio
-//! MCP server (`q2-dash mcp`) and the `q2-dash` CLI.
+//! q2dash authoring core: schema snapshots, shared tools, the local stdio
+//! MCP server (`q2dash mcp`) and the `q2dash` CLI.
 
 pub mod cli;
 pub mod mcp;

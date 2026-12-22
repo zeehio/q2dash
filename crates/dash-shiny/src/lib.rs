@@ -231,7 +231,7 @@ dash_call <- function(name, ...) {
   fromJSON(.Call(name, ..., PACKAGE = "dash_r_extendr"), simplifyVector = FALSE)
 }
 
-dash_ok <- function(res, context = "q2-dash native call") {
+dash_ok <- function(res, context = "q2dash native call") {
   if (!isTRUE(res$ok)) stop(paste(context, ":", res$error %||% "unknown error"))
   res
 }
@@ -540,7 +540,7 @@ INIT_SQL = (
 def dash_call(fn, *args):
     response = json.loads(fn(*args))
     if not response.get("ok"):
-        raise RuntimeError(response.get("error", "q2-dash native call failed"))
+        raise RuntimeError(response.get("error", "q2dash native call failed"))
     return response
 
 
@@ -1097,7 +1097,7 @@ mod tests {
 
     fn temp_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "q2-dash-shiny-{label}-{}-{:?}",
+            "q2dash-shiny-{label}-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));

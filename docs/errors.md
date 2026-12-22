@@ -1,7 +1,7 @@
-# q2-dash error codes
+# q2dash error codes
 
 Diagnostics use q2-compatible structured messages (`quarto-error-reporting`)
-with source spans from the QMD parser. q2-dash codes are registered in the
+with source spans from the QMD parser. q2dash codes are registered in the
 `DashCatalog` catalog provider alongside Quarto's `Q-*` catalog, so LSP
 diagnostics carry a `codeDescription.href` pointing at the anchors below.
 

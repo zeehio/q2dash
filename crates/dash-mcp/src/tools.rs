@@ -1,4 +1,4 @@
-//! Shared dashboard tool core used by both the `q2-dash` CLI and the stdio
+//! Shared dashboard tool core used by both the `q2dash` CLI and the stdio
 //! MCP server. Every tool returns JSON-ready `serde_json::Value` results.
 //!
 //! Data-plane tools report an explicit `status`:

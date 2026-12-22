@@ -530,11 +530,11 @@ pub fn serve_on_listener_with_assets<R: Reader + Send + 'static>(
                 let assets_dir = assets_dir.clone();
                 std::thread::spawn(move || {
                     if let Err(err) = handle_connection(&state, stream, assets_dir.as_deref()) {
-                        eprintln!("q2-dash server connection error: {err}");
+                        eprintln!("q2dash server connection error: {err}");
                     }
                 });
             }
-            Err(err) => eprintln!("q2-dash server accept error: {err}"),
+            Err(err) => eprintln!("q2dash server accept error: {err}"),
         }
     }
     Ok(())
@@ -1300,7 +1300,7 @@ TABULATE region, category, revenue
     #[test]
     fn http_server_serves_static_client_assets_safely() {
         let assets = std::env::temp_dir().join(format!(
-            "q2-dash-assets-{}-{:?}",
+            "q2dash-assets-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));

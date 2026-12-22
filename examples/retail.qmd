@@ -1,6 +1,6 @@
 ---
 title: "Retail"
-subtitle: "Declarative dashboard rendered by q2-dash"
+subtitle: "Declarative dashboard rendered by q2dash"
 sources:
   local:
     reader: "sqlite://:memory:"
@@ -96,7 +96,7 @@ FORMAT revenue LABEL * => '{:num %.0f}'
 ## Row
 
 ::: {.card title="Notes"}
-This static HTML was generated from the QMD above by `q2-dash`.
+This static HTML was generated from the QMD above by `q2dash`.
 The sidebar input is a rendered placeholder; interactivity comes in the
 next milestone.
 :::

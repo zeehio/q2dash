@@ -13,7 +13,7 @@ use quarto_error_reporting::{
 use quarto_source_map::{FileId, SourceContext, SourceInfo};
 use serde::{Deserialize, Serialize};
 
-/// q2-dash diagnostic codes and their catalog titles. Entries point at
+/// q2dash diagnostic codes and their catalog titles. Entries point at
 /// `docs/errors.md` anchors; Quarto `Q-*` codes fall through to q2's catalog.
 const DASH_CODES: &[(&str, &str)] = &[
     ("component_empty_query", "Component query is empty"),
@@ -95,11 +95,11 @@ fn catalog_entries() -> &'static BTreeMap<String, ErrorCodeInfo> {
                 (
                     (*code).to_string(),
                     ErrorCodeInfo {
-                        subsystem: "q2-dash".to_string(),
+                        subsystem: "q2dash".to_string(),
                         title: (*title).to_string(),
                         message_template: String::new(),
                         docs_url: Some(format!(
-                            "https://github.com/zeehio/q2-dash/blob/main/docs/errors.md#{code}"
+                            "https://github.com/zeehio/q2dash/blob/main/docs/errors.md#{code}"
                         )),
                         since_version: "0.1.0".to_string(),
                     },
@@ -109,7 +109,7 @@ fn catalog_entries() -> &'static BTreeMap<String, ErrorCodeInfo> {
     })
 }
 
-/// Catalog provider for q2-dash codes; Quarto's `Q-*` codes resolve through
+/// Catalog provider for q2dash codes; Quarto's `Q-*` codes resolve through
 /// q2's embedded `quarto-error-catalog`.
 pub struct DashCatalog;
 
@@ -122,7 +122,7 @@ impl CatalogProvider for DashCatalog {
     }
 }
 
-/// Install the q2-dash + Quarto `Q-*` catalog (first install wins, as in q2).
+/// Install the q2dash + Quarto `Q-*` catalog (first install wins, as in q2).
 pub fn install_error_catalog() {
     install_catalog(Box::new(DashCatalog));
 }
@@ -268,7 +268,7 @@ pub fn to_lsp_diagnostics(report: &ValidationReport, dashboard: &Dashboard) -> V
                     Severity::Warning => 2,
                 },
                 code: diagnostic.code.clone(),
-                source: "q2-dash".to_string(),
+                source: "q2dash".to_string(),
                 message: format!("{}: {}", diagnostic.path, diagnostic.message),
                 code_description,
             }

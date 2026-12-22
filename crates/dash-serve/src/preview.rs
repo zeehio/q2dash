@@ -300,7 +300,7 @@ fn plain_build_error(code: &str, message: String) -> BuildError {
             },
             severity: 1,
             code: code.to_string(),
-            source: "q2-dash".to_string(),
+            source: "q2dash".to_string(),
             message: message.clone(),
             code_description: None,
         }],
@@ -390,11 +390,11 @@ impl PreviewServer {
                         if let Err(err) =
                             handle_preview_connection(&state, stream, assets.as_deref())
                         {
-                            eprintln!("q2-dash preview connection error: {err}");
+                            eprintln!("q2dash preview connection error: {err}");
                         }
                     });
                 }
-                Err(err) => eprintln!("q2-dash preview accept error: {err}"),
+                Err(err) => eprintln!("q2dash preview accept error: {err}"),
             }
         }
         Ok(())
@@ -407,7 +407,7 @@ pub fn serve_preview(config: PreviewConfig) -> Result<(), ServeError> {
     let path = config.dashboard_path.clone();
     let server = PreviewServer::bind(config, &bind)?;
     println!(
-        "q2-dash preview: watching {} (reload on change) at http://{}",
+        "q2dash preview: watching {} (reload on change) at http://{}",
         path.display(),
         server.local_addr()
     );
@@ -659,7 +659,7 @@ const PREVIEW_CLIENT_JS: &str = r#"
     const element = panel();
     element.textContent = "";
     const title = document.createElement("strong");
-    title.textContent = "q2-dash preview: dashboard has errors (revision " + (payload.revision || 0) + ")";
+    title.textContent = "q2dash preview: dashboard has errors (revision " + (payload.revision || 0) + ")";
     element.appendChild(title);
     const pre = document.createElement("pre");
     const diagnostics = Array.isArray(payload.diagnostics) ? payload.diagnostics : [];
@@ -720,7 +720,7 @@ fn inject_preview_client(html: &str, revision: u64) -> String {
 
 fn error_page(text: &str) -> String {
     format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>q2-dash preview: errors</title>\n<style>{}</style>\n</head>\n<body>\n<header class=\"dash-header\"><h1>q2-dash preview</h1></header>\n<div id=\"dash-preview-errors\" class=\"dash-preview-errors\" role=\"alert\"><strong>q2-dash preview: dashboard has errors</strong><pre>{}</pre></div>\n{}\n</body>\n</html>\n",
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>q2dash preview: errors</title>\n<style>{}</style>\n</head>\n<body>\n<header class=\"dash-header\"><h1>q2dash preview</h1></header>\n<div id=\"dash-preview-errors\" class=\"dash-preview-errors\" role=\"alert\"><strong>q2dash preview: dashboard has errors</strong><pre>{}</pre></div>\n{}\n</body>\n</html>\n",
         dashboard_css(),
         html_escape(text),
         preview_client_markup()
@@ -1047,7 +1047,7 @@ VISUALISE region AS x, revenue AS y DRAW bar
 
     fn temp_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "q2-dash-preview-{label}-{}-{:?}",
+            "q2dash-preview-{label}-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));

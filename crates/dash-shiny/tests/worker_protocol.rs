@@ -72,7 +72,7 @@ fn worker_protocol_handles_metadata_events_and_fragments() {
     );
 
     let temp = std::env::temp_dir().join(format!(
-        "q2-dash-worker-{}-{:?}",
+        "q2dash-worker-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));

@@ -976,7 +976,7 @@ VISUALISE region AS x DRAW bar
             .find(|d| d.code == "unknown_param")
             .expect("lsp unknown_param");
         assert!(lsp_unknown.range.start.line >= 1);
-        assert_eq!(lsp_unknown.source, "q2-dash");
+        assert_eq!(lsp_unknown.source, "q2dash");
         assert!(
             lsp_unknown
                 .code_description

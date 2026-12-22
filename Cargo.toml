@@ -24,7 +24,7 @@ resolver = "2"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-authors = ["q2-dash contributors"]
+authors = ["q2dash contributors"]
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }

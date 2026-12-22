@@ -1,7 +1,7 @@
 # Getting started: designing a dashboard from a database
 
 This guide is for an analyst who has access to a database and wants to build a
-dashboard with `q2-dash`. It explains the concepts, how to split a larger
+dashboard with `q2dash`. It explains the concepts, how to split a larger
 dashboard across files, and a step-by-step workflow from tables to a rendered
 dashboard.
 
@@ -166,7 +166,7 @@ params:
   `WHERE region IN {{params.regions}}` → `('North', 'South')` (empty →
   `(NULL)`). Literal escaping and identifier quoting are delegated to the
   active ggsql reader's `SqlDialect` (`dash_exec::dialect_for_reader`), so
-  `q2-dash` follows ggsql's dialect support (including `dialect=` overrides)
+  `q2dash` follows ggsql's dialect support (including `dialect=` overrides)
   without keeping its own backend rules.
 - Parameter values are rendered as escaped literals inline because ggsql's
   reader API currently takes a single SQL string; if/when ggsql exposes
@@ -395,7 +395,7 @@ cargo run -p dash-serve --example serve_retail -- 127.0.0.1:8080
 # live preview: watches dashboard files and reloads the browser on change
 cargo run -p dash-serve --example preview -- path/to/dashboard.qmd 127.0.0.1:8080 --init-sql seed.sql
 
-# same preview + validate/render/snapshot/MCP from the q2-dash binary
+# same preview + validate/render/snapshot/MCP from the q2dash binary
 cargo run -p dash-mcp -- preview path/to/dashboard.qmd 127.0.0.1:8080 --init-sql seed.sql
 cargo run -p dash-mcp -- validate path/to/dashboard.qmd --init-sql seed.sql
 

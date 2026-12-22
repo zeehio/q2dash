@@ -1,4 +1,4 @@
-# q2-dash
+# q2dash
 
 Prototype of a **declarative dashboard language** built on top of
 [Quarto 2](https://github.com/quarto-dev/q2) (QMD parser/AST/LSP) and, later,
@@ -50,7 +50,7 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   budgets, escalation rules, inspectable plans and `explain()`. **Done.**
 - `Runtime` carries a SQL dialect handle (`dash_exec::dialect_for_reader`)
   that wraps the ggsql reader's own `SqlDialect`; every quote/escape is
-  delegated to ggsql, so `q2-dash` does not maintain backend-specific SQL
+  delegated to ggsql, so `q2dash` does not maintain backend-specific SQL
   rules. Parameter substitution is escaped-literal rendering; true
   driver-side bind parameters depend on ggsql exposing them.
 - `crates/dash-exec`: executes the plan, materializes base models into an
@@ -88,10 +88,10 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   SQL, selection dimension expressions against filtered models, metric
   expressions, parameter choice queries, and component ggsql/SQL queries
   (syntax via `ggsql::validate` + schema probe). **Done.**
-- `crates/dash-mcp`: shared AI authoring core + `q2-dash` CLI (`describe`,
+- `crates/dash-mcp`: shared AI authoring core + `q2dash` CLI (`describe`,
   `validate`, `render`, `plan`, `sources`, `describe-table`, `snapshot`,
   `choices`, `preview`, `skill`) and a local stdio **MCP server**
-  (`q2-dash mcp`: `initialize`, `ping`, `tools/list`, `tools/call`) exposing
+  (`q2dash mcp`: `initialize`, `ping`, `tools/list`, `tools/call`) exposing
   eight authoring tools. Data-plane tools report explicit
   `reachable`/`cached`/`unavailable` statuses: live database first, then
   `.q2dash/schema/<source>.json` schema snapshots (redacted URIs, no secrets)
@@ -99,7 +99,7 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   `search_choices` require live data. `UriReader` now forwards catalog/table/
   column metadata calls to the underlying ggsql reader. See
   [docs/mcp.md](docs/mcp.md) and the bundled thin authoring Skill
-  (`skills/q2-dash-dashboard/SKILL.md`, `q2-dash skill`). **MCP + CLI + Skill
+  (`skills/q2dash-dashboard/SKILL.md`, `q2dash skill`). **MCP + CLI + Skill
   done.**
 - `crates/dash-wasm`: client-side WASM runtime: raw JSON ABI over
   `dash_alloc`/`dash_call` exposing state, selections and SQL generation
@@ -190,7 +190,7 @@ crates/
   dash-r/             direct extendr bindings for Shiny for R
   dash-python/        direct PyO3 bindings for Shiny for Python
   dash-schema/        schema-aware validation against database readers
-  dash-mcp/           q2-dash CLI, stdio MCP server and schema snapshots
+  dash-mcp/           q2dash CLI, stdio MCP server and schema snapshots
 ```
 
 ## Toolchain
@@ -207,7 +207,7 @@ crates/
 ## CI and coverage
 
 `.github/workflows/ci.yml` runs on pushes to `main`, pull requests and manual
-dispatches. It checks out `q2-dash` together with the pinned `ggsql` and `q2`
+dispatches. It checks out `q2dash` together with the pinned `ggsql` and `q2`
 commits as sibling checkouts (the Rust crates reference them by relative
 path), then runs four jobs:
 
@@ -233,7 +233,7 @@ Run the same coverage report locally:
 ## Test
 
 ```sh
-cd ~/src/q2-dash
+cd ~/src/q2dash
 cargo test --workspace
 ```
 

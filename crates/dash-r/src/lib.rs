@@ -1,4 +1,4 @@
-//! Direct R bindings (extendr) for q2-dash sessions.
+//! Direct R bindings (extendr) for q2dash sessions.
 //!
 //! The generated Shiny for R app loads this shared library with `dyn.load()`
 //! and calls the registered `.Call` wrappers (`wrap__dash_*`) directly instead

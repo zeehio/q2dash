@@ -1,5 +1,5 @@
 //! Minimal Model Context Protocol server over stdio (newline-delimited
-//! JSON-RPC 2.0). Exposes the q2-dash authoring tools from [`crate::tools`].
+//! JSON-RPC 2.0). Exposes the q2dash authoring tools from [`crate::tools`].
 
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -12,14 +12,14 @@ use crate::tools;
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// Revision answered when the client asks for an unknown one.
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
-pub const SERVER_NAME: &str = "q2-dash";
+pub const SERVER_NAME: &str = "q2dash";
 
-const SERVER_INSTRUCTIONS: &str = "Authoring server for q2-dash declarative dashboards (Quarto QMD + ggsql). \
+const SERVER_INSTRUCTIONS: &str = "Authoring server for q2dash declarative dashboards (Quarto QMD + ggsql). \
 Start with describe_dashboard to inspect declarations and components, use describe_source and describe_table to learn the schema, \
 edit the QMD, then call validate_dashboard until valid and render_dashboard to produce static HTML. \
 Tools return a data-plane status: reachable (live database), cached (schema snapshot after the live source failed), or unavailable (neither). \
-When a source is unreachable, capture_schema_snapshot is not possible; run it while connected (or via `q2-dash snapshot <file>`) and commit .q2dash/schema. \
-Use `q2-dash preview <file>` for live reload while editing. Never put credentials in files: use ${ENV_VAR} placeholders in source URIs.";
+When a source is unreachable, capture_schema_snapshot is not possible; run it while connected (or via `q2dash snapshot <file>`) and commit .q2dash/schema. \
+Use `q2dash preview <file>` for live reload while editing. Never put credentials in files: use ${ENV_VAR} placeholders in source URIs.";
 
 fn json_rpc_result(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
@@ -38,7 +38,7 @@ pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "describe_dashboard",
-            "description": "Parse a q2-dash QMD (including multi-file declarations) and return a compact summary: title, sources (credentials redacted), models, metrics, params, selections, dimensions, layout components and static-validation counts. Read-only; no database connection is opened.",
+            "description": "Parse a q2dash QMD (including multi-file declarations) and return a compact summary: title, sources (credentials redacted), models, metrics, params, selections, dimensions, layout components and static-validation counts. Read-only; no database connection is opened.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -441,7 +441,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
         ));
         assert_eq!(response["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(response["result"]["serverInfo"]["name"], "q2-dash");
+        assert_eq!(response["result"]["serverInfo"]["name"], "q2dash");
         assert!(response["result"]["capabilities"]["tools"].is_object());
 
         let fallback = parse(handle_message_line(
