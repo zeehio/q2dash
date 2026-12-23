@@ -160,11 +160,13 @@
   it exposes `qmd_inspect`, `qmd_apply_operation`, `skill_text` and
   `shiny_bundle_python` for hosted authoring apps. Generate a Connect-ready
   bundle that imports the installed wheel instead of bundling a `.so` via
-  `generate_shiny_python_installed_app`. `.github/workflows/wheels.yml` builds
-  manylinux x86_64 wheels and publishes tagged releases with PyPI trusted
-  publishing. Build locally with `cd crates/dash-python && maturin build --out
-  ../../dist` (the wheel tag matches the build platform; Connect needs the
-  manylinux x86_64 wheel).
+  `generate_shiny_python_installed_app`. It also exposes
+  `export_dashboard` for standalone interactive HTML. `.github/workflows/wheels.yml`
+  builds abi3 wheels for Linux x86_64/aarch64 (manylinux 2014), macOS
+  x86_64/arm64 and Windows x86_64, smoke-tests each, and publishes all tagged
+  releases with PyPI trusted publishing. Build locally with `cd
+  crates/dash-python && maturin build --out ../../dist` (the wheel tag matches
+  the build platform; Connect needs the manylinux x86_64 wheel).
 - `crates/dash-studio`: **`q2dash studio <dashboard.qmd|project-dir>`** local
   single-user graphical editor: a Rust HTTP backend + browser SPA. QMD is the
   single source of truth; the SPA has a drag/resize 12-column canvas with
