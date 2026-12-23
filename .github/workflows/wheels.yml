@@ -36,9 +36,9 @@ jobs:
           before-script-linux: |
             export GGSQL_SKIP_GENERATE=1
             if command -v yum >/dev/null 2>&1; then
-              yum install -y cmake clang pkgconfig openssl-devel unixODBC-devel
+              yum install -y cmake clang pkgconfig openssl-devel
             else
-              apt-get update && apt-get install -y cmake clang pkg-config libssl-dev unixodbc-dev
+              apt-get update && apt-get install -y cmake clang pkg-config libssl-dev
             fi
       - name: Smoke-test wheel
         run: |
