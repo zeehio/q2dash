@@ -25,6 +25,10 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Build abi3 wheel
         uses: PyO3/maturin-action@v1
+        env:
+          # tree-sitter-ggsql 0.6.0 ships src/parser.c; skip regenerating it
+          # (the manylinux image has no tree-sitter-cli/npm).
+          GGSQL_SKIP_GENERATE: "1"
         with:
           working-directory: q2dash
           args: --release --out dist --manifest-path crates/dash-python/Cargo.toml
