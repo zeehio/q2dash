@@ -34,6 +34,7 @@ jobs:
           args: --release --out dist --manifest-path crates/dash-python/Cargo.toml
           manylinux: "2014"
           before-script-linux: |
+            export GGSQL_SKIP_GENERATE=1
             if command -v yum >/dev/null 2>&1; then
               yum install -y cmake clang pkgconfig openssl-devel unixODBC-devel
             else
