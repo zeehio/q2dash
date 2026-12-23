@@ -9,7 +9,7 @@ dash-exec = { path = "../dash-exec" }
 dash-ir = { path = "../dash-ir" }
 dash-semantics = { path = "../dash-semantics" }
 dash-runtime = { path = "../dash-runtime" }
-ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
+ggsql = { version = "0.6.0", default-features = false, features = ["sqlite", "adbc", "odbc"] }
 
 [dev-dependencies]
 dash-q2-adapter = { path = "../dash-q2-adapter" }

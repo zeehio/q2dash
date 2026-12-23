@@ -10,4 +10,10 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 dash-bindings = { path = "../dash-bindings" }
-pyo3 = { version = "0.30", features = ["extension-module"] }
+dash-ir = { path = "../dash-ir" }
+dash-q2-adapter = { path = "../dash-q2-adapter" }
+dash-semantics = { path = "../dash-semantics" }
+dash-shiny = { path = "../dash-shiny" }
+dash-studio = { path = "../dash-studio" }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
+serde_json.workspace = true

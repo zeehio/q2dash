@@ -8,11 +8,11 @@ license.workspace = true
 dash-ir = { path = "../dash-ir" }
 dash-semantics = { path = "../dash-semantics" }
 hashlink = "0.11"
-pampa = { path = "../../../q2/crates/pampa", default-features = false }
-quarto-pandoc-types = { path = "../../../q2/crates/quarto-pandoc-types" }
+pampa = { git = "https://github.com/quarto-dev/q2", rev = "71504271af551a3c082a2889b477fff17a460241", default-features = false }
+quarto-pandoc-types = { git = "https://github.com/quarto-dev/q2", rev = "71504271af551a3c082a2889b477fff17a460241" }
 quarto-source-map = "0.3.1"
 quarto-error-reporting = "0.4.1"
-quarto-error-catalog = { path = "../../../q2/crates/quarto-error-catalog" }
+quarto-error-catalog = { git = "https://github.com/quarto-dev/q2", rev = "71504271af551a3c082a2889b477fff17a460241" }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

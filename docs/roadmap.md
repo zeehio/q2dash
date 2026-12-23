@@ -5,8 +5,7 @@
 - [x] Rust `nightly-2026-04-28` + `wasm32-unknown-unknown` target.
 - [x] Alpine: `build-base`, `clang`, `lld`, `mold`, `cmake`, `pkgconf`,
   `openssl-dev`, `sqlite-dev`, Node 24.
-- [x] `~/src/q2` pinned at `8bd346a5`.
-- [x] `~/src/ggsql` pinned at `25d44a8`.
+- [x] q2 Rust crates via git `quarto-dev/q2` pinned at tag `v2.0.55` (`71504271`); ggsql `0.6.0` from crates.io.
 
 ## Phase 1 — IR and QMD adapter (done, MVP)
 

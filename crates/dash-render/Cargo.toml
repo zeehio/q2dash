@@ -10,8 +10,8 @@ dash-graph = { path = "../dash-graph" }
 dash-ir = { path = "../dash-ir" }
 dash-runtime = { path = "../dash-runtime" }
 arrow = { version = "58", default-features = false }
-ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc", "html", "svg"] }
-quarto-brand = { path = "../../../q2/crates/quarto-brand" }
+ggsql = { version = "0.6.0", default-features = false, features = ["sqlite", "adbc", "odbc", "html", "svg"] }
+quarto-brand = { git = "https://github.com/quarto-dev/q2", rev = "71504271af551a3c082a2889b477fff17a460241" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

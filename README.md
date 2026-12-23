@@ -156,6 +156,18 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
     verified with `shiny.testserver`.
   The legacy JSON-lines `dash-shiny-worker` binary remains for protocol tests
   and compatibility, but generated apps use the direct bindings.
+- **Python package (`q2dash` wheel)**: `crates/dash-python` builds an
+  `abi3-py39` PyO3 extension with maturin (`crates/dash-python/pyproject.toml`,
+  Python wrapper in `python/q2dash/`). Besides the session bindings used by
+  generated Shiny for Python apps (`from q2dash import dash_python as native`),
+  it exposes `qmd_inspect`, `qmd_apply_operation`, `skill_text` and
+  `shiny_bundle_python` for hosted authoring apps. Generate a Connect-ready
+  bundle that imports the installed wheel instead of bundling a `.so` via
+  `generate_shiny_python_installed_app`. `.github/workflows/wheels.yml` builds
+  manylinux x86_64 wheels and publishes tagged releases with PyPI trusted
+  publishing. Build locally with `cd crates/dash-python && maturin build --out
+  ../../dist` (the wheel tag matches the build platform; Connect needs the
+  manylinux x86_64 wheel).
 - `crates/dash-studio`: **`q2dash studio <dashboard.qmd|project-dir>`** local
   single-user graphical editor: a Rust HTTP backend + browser SPA. QMD is the
   single source of truth; the SPA has a drag/resize 12-column canvas with
@@ -207,10 +219,16 @@ See [docs/roadmap.md](docs/roadmap.md).
 
 ## Workspace
 
-Pinned development checkouts:
+External Rust dependencies are fetched by Cargo (no sibling checkouts
+required):
 
-- `~/src/q2` — commit `8bd346a5` (2026-12-20)
-- `~/src/ggsql` — commit `25d44a8` (2026-12-18)
+- **q2** (`pampa`, `quarto-pandoc-types`, `quarto-error-catalog`,
+  `quarto-brand`): git dependency pinned to tag `v2.0.55`, commit
+  `71504271af551a3c082a2889b477fff17a460241` (`quarto-dev/q2`). These are
+  internal interfaces without a crates.io release.
+- **ggsql**: crates.io crate `0.6.0` with features `sqlite`, `adbc`, `odbc`,
+  `html`, `svg`. The PyPI `ggsql` package is separate Python bindings and is
+  not used by this Rust build.
 
 Workspace crates:
 
@@ -250,9 +268,8 @@ crates/
 ## CI and coverage
 
 `.github/workflows/ci.yml` runs on pushes to `main`, pull requests and manual
-dispatches. It checks out `q2dash` together with the pinned `ggsql` and `q2`
-commits as sibling checkouts (the Rust crates reference them by relative
-path), then runs four jobs:
+dispatches. Cargo fetches the pinned q2 git revision and crates.io ggsql, then
+runs four jobs:
 
 - **rust**: `cargo fmt --check`, `cargo clippy --workspace --all-targets --
   -D warnings`, `cargo test --workspace`, example checks and a render smoke
@@ -261,10 +278,9 @@ path), then runs four jobs:
   `npm run build:assets`.
 - **shiny**: builds the worker and generated Shiny app, then runs
   `shiny::testServer` (`crates/dash-shiny/tests/shiny_server_test.R`).
-- **coverage**: runs `cargo llvm-cov --workspace --all-targets` (excluding the
-  pinned q2/ggsql sources) and publishes the text summary in the workflow job
-  summary plus `lcov.info`, `coverage.txt` and `coverage-html/` as the
-  `coverage-report` artifact.
+- **coverage**: runs `cargo llvm-cov --workspace --all-targets` and publishes
+  the text summary in the workflow job summary plus `lcov.info`,
+  `coverage.txt` and `coverage-html/` as the `coverage-report` artifact.
 
 Run the same coverage report locally:
 
