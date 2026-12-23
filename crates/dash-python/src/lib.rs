@@ -46,8 +46,114 @@ fn dash_state(handle: u64) -> String {
     dash_bindings::state(handle)
 }
 
+/// Static inspection of a draft QMD: parsed dashboard view + diagnostics.
+#[pyfunction]
+fn qmd_inspect(source: &str, base_dir: &str) -> String {
+    use dash_semantics::validate;
+    use dash_studio::view::{dashboard_view, diagnostics_json, parse_error_diagnostics};
+    let base = std::path::Path::new(base_dir);
+    match dash_q2_adapter::parse_dashboard_with_base(source, base) {
+        Ok(dashboard) => {
+            let report = validate(&dashboard);
+            let (diagnostics, lsp) = diagnostics_json(&report, &dashboard);
+            serde_json::json!({
+                "ok": true,
+                "parse_ok": true,
+                "valid": report.is_valid(),
+                "dashboard": dashboard_view(&dashboard),
+                "raw_dashboard": dashboard,
+                "diagnostics": diagnostics,
+                "lsp_diagnostics": lsp,
+            })
+            .to_string()
+        }
+        Err(err) => {
+            let message = err.to_string();
+            let diagnostics = parse_error_diagnostics(&message);
+            serde_json::json!({
+                "ok": false,
+                "parse_ok": false,
+                "valid": false,
+                "parse_error": message,
+                "dashboard": serde_json::Value::Null,
+                "diagnostics": diagnostics,
+                "lsp_diagnostics": [],
+            })
+            .to_string()
+        }
+    }
+}
+
+/// Apply one visual QMD studio operation (see `docs/studio.md`).
+#[pyfunction]
+fn qmd_apply_operation(source: &str, base_dir: &str, op_json: &str) -> String {
+    let result = serde_json::from_str::<serde_json::Value>(op_json)
+        .map_err(|err| format!("invalid operation JSON: {err}"))
+        .and_then(|op| {
+            dash_studio::qmd::apply_operation(source, std::path::Path::new(base_dir), &op)
+        });
+    match result {
+        Ok(text) => serde_json::json!({ "ok": true, "text": text }).to_string(),
+        Err(error) => serde_json::json!({ "ok": false, "error": error }).to_string(),
+    }
+}
+
+/// Generate a Connect-ready Shiny for Python bundle that imports the
+/// installed `q2dash` wheel instead of shipping a native `.so`.
+#[pyfunction]
+fn shiny_bundle_python(
+    source: &str,
+    base_dir: &str,
+    app_dir: &str,
+    init_sql: Option<&str>,
+    requirements: Option<&str>,
+) -> String {
+    let base = std::path::Path::new(base_dir);
+    let app_path = std::path::Path::new(app_dir);
+    let result = dash_q2_adapter::parse_dashboard_with_base(source, base)
+        .map_err(|err| format!("could not parse dashboard: {err}"))
+        .and_then(|dashboard| {
+            let requirements = requirements.unwrap_or("shiny\nq2dash\n");
+            dash_shiny::generate_shiny_python_installed_app(
+                &dashboard,
+                init_sql,
+                None,
+                app_path,
+                requirements,
+            )
+            .map_err(|err| err.to_string())
+        });
+    match result {
+        Ok(path) => serde_json::json!({
+            "ok": true,
+            "app_dir": path.parent().map(|p| p.display().to_string()),
+            "entrypoint": path.display().to_string(),
+            "requirements": app_path.join("requirements.txt").display().to_string(),
+        })
+        .to_string(),
+        Err(error) => serde_json::json!({ "ok": false, "error": error }).to_string(),
+    }
+}
+
+/// The bundled q2dash authoring Skill (for LLM system prompts / resources).
+#[pyfunction]
+fn skill_text() -> &'static str {
+    include_str!("../../../skills/q2dash-dashboard/SKILL.md")
+}
+
+/// Package version advertised by the wheel.
+#[pyfunction]
+fn package_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 #[pymodule]
 fn dash_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(qmd_inspect, m)?)?;
+    m.add_function(wrap_pyfunction!(qmd_apply_operation, m)?)?;
+    m.add_function(wrap_pyfunction!(shiny_bundle_python, m)?)?;
+    m.add_function(wrap_pyfunction!(skill_text, m)?)?;
+    m.add_function(wrap_pyfunction!(package_version, m)?)?;
     m.add_function(wrap_pyfunction!(dash_create, m)?)?;
     m.add_function(wrap_pyfunction!(dash_destroy, m)?)?;
     m.add_function(wrap_pyfunction!(dash_metadata, m)?)?;

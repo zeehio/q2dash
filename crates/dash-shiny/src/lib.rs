@@ -49,6 +49,21 @@ pub struct ShinyPythonTargetOptions {
     pub title: Option<String>,
 }
 
+fn write_dashboard_assets(dashboard: &Dashboard, app_dir: &Path) -> Result<(), ShinyError> {
+    fs::create_dir_all(app_dir.join("www"))?;
+    fs::write(
+        app_dir.join("dashboard.json"),
+        serde_json::to_string_pretty(dashboard)?,
+    )?;
+    let selections =
+        serde_json::to_string(&dashboard.frontmatter.selections)?.replace('<', "\\u003c");
+    let selection_js = SELECTION_JS.replace("__SELECTIONS__", &selections);
+    fs::write(app_dir.join("www/dash-selection.js"), selection_js)?;
+    fs::write(app_dir.join("www/dash-search-select.js"), SEARCH_SELECT_JS)?;
+    fs::write(app_dir.join("www/dash-layout.js"), dash_render::layout_js())?;
+    Ok(())
+}
+
 fn write_common_app_files(
     dashboard: &Dashboard,
     init_sql: Option<&PathBuf>,
@@ -61,11 +76,7 @@ fn write_common_app_files(
             native_library.to_path_buf(),
         ));
     }
-    fs::create_dir_all(app_dir.join("www"))?;
-    fs::write(
-        app_dir.join("dashboard.json"),
-        serde_json::to_string_pretty(dashboard)?,
-    )?;
+    write_dashboard_assets(dashboard, app_dir)?;
     let library_dst = app_dir.join(library_filename);
     fs::copy(native_library, &library_dst)?;
     #[cfg(unix)]
@@ -79,12 +90,6 @@ fn write_common_app_files(
         fs::copy(init_sql, app_dir.join("init.sql"))?;
     }
     fs::write(app_dir.join("www/dash.css"), dashboard_css())?;
-    let selections =
-        serde_json::to_string(&dashboard.frontmatter.selections)?.replace('<', "\\u003c");
-    let selection_js = SELECTION_JS.replace("__SELECTIONS__", &selections);
-    fs::write(app_dir.join("www/dash-selection.js"), selection_js)?;
-    fs::write(app_dir.join("www/dash-search-select.js"), SEARCH_SELECT_JS)?;
-    fs::write(app_dir.join("www/dash-layout.js"), dash_render::layout_js())?;
     Ok(())
 }
 
@@ -133,6 +138,39 @@ pub fn generate_shiny_python_app(
     let title = app_title(dashboard, options.title.as_ref());
     let app_py = APP_PY.replace("__TITLE__", &py_string_escape(&title));
     fs::write(app_dir.join("app.py"), app_py)?;
+    Ok(app_dir.join("app.py"))
+}
+
+/// Generate a Shiny for Python app that imports the `q2dash` PyPI package
+/// (`from q2dash import dash_python as native`) instead of bundling a native
+/// shared library. Suitable for Connect deployments using the q2dash wheel.
+pub fn generate_shiny_python_installed_app(
+    dashboard: &Dashboard,
+    init_sql: Option<&str>,
+    title: Option<&String>,
+    app_dir: &Path,
+    requirements: &str,
+) -> Result<PathBuf, ShinyError> {
+    fs::create_dir_all(app_dir.join("www"))?;
+    write_dashboard_assets(dashboard, app_dir)?;
+    fs::write(app_dir.join("www/dash.css"), dashboard_css())?;
+    if let Some(sql) = init_sql.filter(|sql| !sql.trim().is_empty()) {
+        fs::write(app_dir.join("init.sql"), sql)?;
+    }
+    let app_title = app_title(dashboard, title);
+    let bundled_import = "APP_DIR = Path(__file__).resolve().parent\nif str(APP_DIR) not in sys.path:\n    sys.path.insert(0, str(APP_DIR))\nimport dash_python as native";
+    let installed_import =
+        "APP_DIR = Path(__file__).resolve().parent\nfrom q2dash import dash_python as native";
+    if !APP_PY.contains(bundled_import) {
+        return Err(ShinyError::Io(std::io::Error::other(
+            "Shiny Python template lost its native import marker",
+        )));
+    }
+    let app_py = APP_PY
+        .replacen(bundled_import, installed_import, 1)
+        .replace("__TITLE__", &py_string_escape(&app_title));
+    fs::write(app_dir.join("app.py"), app_py)?;
+    fs::write(app_dir.join("requirements.txt"), requirements)?;
     Ok(app_dir.join("app.py"))
 }
 
@@ -1495,6 +1533,55 @@ mod tests {
             fs::read_to_string(app_dir.join("www/dash.css")).unwrap(),
             dashboard_css()
         );
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn generates_shiny_python_app_importing_installed_q2dash_package() {
+        let temp = temp_dir("py-wheel");
+        let qmd = r#"---
+title: Wheel App
+sources:
+  local: { reader: "sqlite://:memory:" }
+---
+::: {.tabs}
+::: {.tab id="overview" title="Overview"}
+::: {.card title="Notes" col=1 row=1 w=6 h=2}
+Hello wheel.
+:::
+:::
+:::
+"#;
+        let dashboard = dash_q2_adapter::parse_dashboard(qmd).unwrap();
+        let app_dir = temp.join("wheel-app");
+        let app_py = generate_shiny_python_installed_app(
+            &dashboard,
+            Some("CREATE TABLE t (x INTEGER);"),
+            None,
+            &app_dir,
+            "shiny\nq2dash==0.1.0\n",
+        )
+        .unwrap();
+        assert_eq!(app_py, app_dir.join("app.py"));
+        let source = fs::read_to_string(&app_py).unwrap();
+        assert!(
+            source.contains("from q2dash import dash_python as native"),
+            "{source}"
+        );
+        assert!(
+            !source.contains("\nimport dash_python as native"),
+            "{source}"
+        );
+        assert!(!source.contains("sys.path.insert"), "{source}");
+        assert!(app_dir.join("dashboard.json").is_file());
+        assert!(app_dir.join("www/dash.css").is_file());
+        assert!(app_dir.join("www/dash-layout.js").is_file());
+        assert!(app_dir.join("init.sql").is_file());
+        assert_eq!(
+            fs::read_to_string(app_dir.join("requirements.txt")).unwrap(),
+            "shiny\nq2dash==0.1.0\n"
+        );
+        assert!(!app_dir.join("dash_python.so").exists());
         let _ = fs::remove_dir_all(&temp);
     }
 

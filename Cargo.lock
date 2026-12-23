@@ -901,7 +901,13 @@ name = "dash-python"
 version = "0.1.0"
 dependencies = [
  "dash-bindings",
+ "dash-ir",
+ "dash-q2-adapter",
+ "dash-semantics",
+ "dash-shiny",
+ "dash-studio",
  "pyo3",
+ "serde_json",
 ]
 
 [[package]]

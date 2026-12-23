@@ -156,6 +156,18 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
     verified with `shiny.testserver`.
   The legacy JSON-lines `dash-shiny-worker` binary remains for protocol tests
   and compatibility, but generated apps use the direct bindings.
+- **Python package (`q2dash` wheel)**: `crates/dash-python` builds an
+  `abi3-py39` PyO3 extension with maturin (`crates/dash-python/pyproject.toml`,
+  Python wrapper in `python/q2dash/`). Besides the session bindings used by
+  generated Shiny for Python apps (`from q2dash import dash_python as native`),
+  it exposes `qmd_inspect`, `qmd_apply_operation`, `skill_text` and
+  `shiny_bundle_python` for hosted authoring apps. Generate a Connect-ready
+  bundle that imports the installed wheel instead of bundling a `.so` via
+  `generate_shiny_python_installed_app`. `.github/workflows/wheels.yml` builds
+  manylinux x86_64 wheels and publishes tagged releases with PyPI trusted
+  publishing. Build locally with `cd crates/dash-python && maturin build --out
+  ../../dist` (the wheel tag matches the build platform; Connect needs the
+  manylinux x86_64 wheel).
 - `crates/dash-studio`: **`q2dash studio <dashboard.qmd|project-dir>`** local
   single-user graphical editor: a Rust HTTP backend + browser SPA. QMD is the
   single source of truth; the SPA has a drag/resize 12-column canvas with
