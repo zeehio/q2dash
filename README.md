@@ -181,6 +181,7 @@ See [docs/roadmap.md](docs/roadmap.md).
 - [Reactivity, selection/cross-filter and planner](docs/reactive.md)
 - [AI authoring: MCP server, CLI and Skill](docs/mcp.md)
 - [Editor integration: LSP server](docs/lsp.md)
+- [Dashboard studio and grid/tab layout](docs/studio.md)
 - [Roadmap and status](docs/roadmap.md)
 - [Error codes](docs/errors.md)
 

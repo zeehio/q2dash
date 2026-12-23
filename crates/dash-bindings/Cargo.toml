@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 dash-exec = { path = "../dash-exec" }
+dash-graph = { path = "../dash-graph" }
 dash-ir = { path = "../dash-ir" }
 dash-render = { path = "../dash-render" }
 dash-runtime = { path = "../dash-runtime" }

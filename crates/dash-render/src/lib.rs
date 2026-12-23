@@ -6,6 +6,10 @@ use arrow::array::{
     Int64Array, LargeStringArray, StringArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
 };
 use dash_exec::{ChangeKind, ExecError, Executor};
+use dash_ir::grid::{
+    GRID_COLUMNS, GridPlacement, dashboard_uses_grid, grid_item_kind, grid_layout,
+    is_sidebar as is_sidebar_node, node_placement,
+};
 use dash_ir::{
     CardNode, Component, Dashboard, GgsqlBlock, GroupNode, LayoutNode, Metric, SectionNode,
     SelectionGesture,
@@ -401,10 +405,13 @@ pub fn render_dashboard_with_executor<R: Reader>(
         .map(|sub| format!("<p class=\"subtitle\">{}</p>", escape_html(sub)))
         .unwrap_or_default();
 
+    let grid_mode = dashboard_uses_grid(dashboard);
     // Top-level nodes: sections with class `sidebar` become an aside, the
-    // rest goes into the content column.
-    let (sidebars, content): (Vec<&LayoutNode>, Vec<&LayoutNode>) =
-        dashboard.layout.iter().partition(|node| is_sidebar(node));
+    // rest goes into the content column (or the grid/tab canvas in grid mode).
+    let (sidebars, content): (Vec<&LayoutNode>, Vec<&LayoutNode>) = dashboard
+        .layout
+        .iter()
+        .partition(|node| is_sidebar(node) || is_sidebar_node(node));
 
     let sidebar_html = if sidebars.is_empty() {
         String::new()
@@ -414,14 +421,41 @@ pub fn render_dashboard_with_executor<R: Reader>(
             .map(|node| render_node(&ctx, node, false))
             .collect::<Result<Vec<_>, _>>()?
             .join("\n");
-        format!("<aside class=\"sidebar\" aria-label=\"Dashboard controls\">{inner}</aside>")
+        if grid_mode {
+            format!(
+                "<aside id=\"dash-sidebar\" class=\"sidebar dash-sidebar\" aria-label=\"Dashboard controls\">{inner}</aside>"
+            )
+        } else {
+            format!("<aside class=\"sidebar\" aria-label=\"Dashboard controls\">{inner}</aside>")
+        }
     };
 
-    let content_html = content
-        .iter()
-        .map(|node| render_node(&ctx, node, false))
-        .collect::<Result<Vec<_>, _>>()?
-        .join("\n");
+    let content_html = if grid_mode {
+        render_grid_content(&ctx)?
+    } else {
+        content
+            .iter()
+            .map(|node| render_node(&ctx, node, false))
+            .collect::<Result<Vec<_>, _>>()?
+            .join("\n")
+    };
+    let sidebar_toggle = if grid_mode && !sidebar_html.is_empty() {
+        "<button type=\"button\" class=\"dash-sidebar-toggle\" data-dash-sidebar-toggle aria-expanded=\"true\" aria-controls=\"dash-sidebar\">Filters</button>\n"
+    } else {
+        ""
+    };
+    let layout_class = if grid_mode {
+        format!(
+            "layout bslib-sidebar-layout dash-grid-layout{}",
+            if sidebar_html.is_empty() {
+                " no-sidebar"
+            } else {
+                ""
+            }
+        )
+    } else {
+        "layout bslib-sidebar-layout".to_string()
+    };
 
     let extras = render_embeds(&ctx)?;
     let brand_css = options.brand.as_ref().map(brand_css).unwrap_or_default();
@@ -437,11 +471,13 @@ pub fn render_dashboard_with_executor<R: Reader>(
          <title>{}</title>\n<style>{CSS}{brand_css}</style>\n</head>\n<body class=\"{body_class}\">\n\
          <a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n\
          <header class=\"dash-header\"><h1>{}</h1>{}</header>\n\
-         <div class=\"layout bslib-sidebar-layout\">{}{}<main id=\"main-content\" class=\"content main\" tabindex=\"-1\">{}</main></div>\n\
+         <div class=\"{}\">{}{}{}<main id=\"main-content\" class=\"content main\" tabindex=\"-1\">{}</main></div>\n\
          {}\n</body>\n</html>\n",
         escape_html(&title),
         escape_html(&title),
         subtitle,
+        layout_class,
+        sidebar_toggle,
         sidebar_html,
         if sidebar_html.is_empty() { "" } else { "\n" },
         content_html,
@@ -469,13 +505,17 @@ pub fn render_dashboard_fragment<R: Reader>(
     options: &RenderOptions,
 ) -> Result<String, RenderError> {
     let ctx = RenderCtx::new(dashboard, runtime, executor, options);
-    let content = dashboard
-        .layout
-        .iter()
-        .filter(|node| !is_sidebar(node))
-        .map(|node| render_node(&ctx, node, false))
-        .collect::<Result<Vec<_>, _>>()?
-        .join("\n");
+    let content = if dashboard_uses_grid(dashboard) {
+        render_grid_content(&ctx)?
+    } else {
+        dashboard
+            .layout
+            .iter()
+            .filter(|node| !is_sidebar(node) && !is_sidebar_node(node))
+            .map(|node| render_node(&ctx, node, false))
+            .collect::<Result<Vec<_>, _>>()?
+            .join("\n")
+    };
     let plot_data = plot_data_script(&ctx.plot_data.borrow())?;
     let brand_css = options.brand.as_ref().map(brand_css).unwrap_or_default();
     Ok(format!(
@@ -559,6 +599,13 @@ pub fn dashboard_css() -> &'static str {
     CSS
 }
 
+/// Client-side layout behavior for grid dashboards: tab switching, per-tab
+/// sidebar input filtering and the collapsible sidebar. Also written as
+/// `www/dash-layout.js` by the Shiny targets.
+pub fn layout_js() -> &'static str {
+    GRID_LAYOUT_JS
+}
+
 fn render_embeds<R: Reader>(ctx: &RenderCtx<'_, R>) -> Result<String, RenderError> {
     let dashboard = ctx.dashboard;
     let executor = ctx.executor;
@@ -584,6 +631,16 @@ fn render_embeds<R: Reader>(ctx: &RenderCtx<'_, R>) -> Result<String, RenderErro
         "<script type=\"application/json\" id=\"dash-state\">{state}</script>\n"
     ));
     out.push_str(&plot_data_script(&ctx.plot_data.borrow())?);
+    if dashboard_uses_grid(dashboard) {
+        let tab_params = dash_graph::tab_param_map(dashboard);
+        let json = serde_json::to_string(&tab_params)?.replace('<', "\\u003c");
+        out.push_str(&format!(
+            "<script type=\"application/json\" id=\"dash-tab-params\">{json}</script>\n"
+        ));
+        out.push_str("<script>\n");
+        out.push_str(GRID_LAYOUT_JS);
+        out.push_str("</script>\n");
+    }
     let client_mode = options.client_assets.is_some();
     if options.interactive || client_mode {
         out.push_str("<div class=\"dash-toolbar\"><span class=\"dash-chips\" data-selection-chips></span><button type=\"button\" data-clear-selections>Clear selections</button></div>\n");
@@ -687,7 +744,168 @@ table tbody tr:nth-child(even) { background: #fafcfd; }
 .plan-debug { margin-top: 20px; background: var(--dash-surface); border: 1px solid var(--dash-border); border-radius: 10px; padding: 12px 16px; }
 .plan-debug pre { margin: 8px 0 0; white-space: pre-wrap; font-size: 0.85rem; }
 @media (max-width: 900px) { body { padding: 14px; } .layout, .bslib-sidebar-layout { flex-direction: column; align-items: stretch; } .sidebar { flex: 1 1 auto; width: 100%; } .content { width: 100%; } .row:not(.kpi-row), .bslib-grid:not(.kpi-row) { flex-direction: column; } .row.kpi-row { grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr)); gap: 8px; } .row.kpi-row > .kpi-card { padding: 8px; min-height: 72px; border-radius: 8px; } .row.kpi-row .kpi-label { font-size: clamp(0.6rem, 2.2vw, 0.75rem); letter-spacing: 0.01em; line-height: 1.15; overflow-wrap: anywhere; } .row.kpi-row .kpi-value { font-size: clamp(1.05rem, 3.6vw, 1.35rem); margin-top: 3px; } }
+.dash-grid-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: auto 1fr; grid-template-areas: "toggle main" "sidebar main"; gap: 10px 20px; align-items: start; }
+.dash-grid-layout > .dash-sidebar { grid-area: sidebar; }
+.dash-grid-layout > main { grid-area: main; min-width: 0; }
+.dash-grid-layout.no-sidebar, .dash-grid-layout.sidebar-hidden { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "main"; }
+.dash-grid-layout.no-sidebar > .dash-sidebar, .dash-grid-layout.no-sidebar > .dash-sidebar-toggle, .dash-grid-layout.sidebar-hidden > .dash-sidebar, .dash-grid-layout.sidebar-hidden > .dash-sidebar-toggle { display: none; }
+.dash-grid-layout.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; grid-template-areas: "toggle" "main"; }
+.dash-grid-layout.sidebar-collapsed > .dash-sidebar { display: none; }
+.dash-sidebar-toggle { grid-area: toggle; justify-self: start; margin: 0; padding: 6px 10px; border: 1px solid var(--dash-border); border-radius: 6px; background: var(--dash-surface); color: var(--dash-fg); cursor: pointer; font: inherit; font-size: 0.85rem; }
+.dash-sidebar-toggle::before { content: "▾ "; }
+.dash-grid-layout.sidebar-collapsed > .dash-sidebar-toggle::before { content: "▸ "; }
+.dash-tabs { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.dash-tablist { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--dash-border); padding-bottom: 6px; }
+.dash-tab-button { padding: 6px 12px; border: 1px solid transparent; border-radius: 6px 6px 0 0; background: transparent; color: var(--dash-muted); font: inherit; cursor: pointer; }
+.dash-tab-button[aria-selected="true"] { background: var(--dash-surface); border-color: var(--dash-border); color: var(--dash-fg); font-weight: 600; }
+.dash-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: 48px; gap: 16px; width: 100%; min-width: 0; }
+.dash-grid[hidden] { display: none; }
+.dash-grid > .grid-item { min-width: 0; min-height: 0; display: flex; }
+.dash-grid > .grid-item.kpi { --dash-min-w: 2; --dash-min-h: 112px; }
+.dash-grid > .grid-item.markdown { --dash-min-w: 3; --dash-min-h: 112px; }
+.dash-grid > .grid-item.table, .dash-grid > .grid-item.plot { --dash-min-w: 4; --dash-min-h: 240px; }
+.dash-grid > .grid-item.other { --dash-min-w: 1; --dash-min-h: 48px; }
+.dash-grid > .grid-item > .card { width: 100%; height: 100%; min-width: 0; min-height: 0; }
+.dash-grid > .grid-item > .plot-card, .dash-grid > .grid-item > .table-card { display: flex; flex-direction: column; overflow: hidden; }
+.dash-grid > .grid-item > .plot-card > .component-output { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.dash-grid > .grid-item > .table-card > .component-output { flex: 1 1 auto; min-height: 0; overflow: auto; display: block; }
+.dash-grid > .grid-item .plot-card svg { width: 100%; height: 100%; min-height: 0; }
+.dash-grid > .grid-item.markdown > .card { overflow: auto; }
+.dash-grid > .grid-item.below-min { overflow: auto; }
+.dash-grid > .grid-item.below-min > .card { overflow: visible; min-width: calc(var(--dash-min-w, 1) * 90px); min-height: var(--dash-min-h, 48px); }
+@media (max-width: 900px) {
+  .dash-grid-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; grid-template-areas: "toggle" "sidebar" "main"; gap: 10px 0; }
+  .dash-grid-layout .dash-sidebar { width: 100%; }
+  .dash-grid { display: flex; flex-direction: column; gap: 14px; }
+  .dash-grid > .grid-item { width: 100%; height: max(calc(var(--dash-h, 2) * 64px - 16px), var(--dash-min-h, 0px)); }
+}
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; animation: none !important; } }
+"#;
+
+const GRID_LAYOUT_JS: &str = r#"
+(function () {
+  function readTabMap() {
+    var element = document.getElementById("dash-tab-params");
+    if (element) {
+      try { return JSON.parse(element.textContent || "{}"); } catch (_) {}
+    }
+    var root = document.querySelector("[data-dash-tab-params]");
+    if (root) {
+      try { return JSON.parse(root.getAttribute("data-dash-tab-params") || "{}"); } catch (_) {}
+    }
+    return {};
+  }
+
+  function initAll() {
+    var layout = document.querySelector(".dash-grid-layout");
+    var buttons = Array.prototype.slice.call(document.querySelectorAll("[data-dash-tab-target]"));
+    var panels = Array.prototype.slice.call(document.querySelectorAll("[data-dash-panel]"));
+    var sidebar = document.getElementById("dash-sidebar");
+    var toggle = document.querySelector("[data-dash-sidebar-toggle]");
+    var tabMap = readTabMap();
+    var STORAGE_KEY = "q2dash-sidebar-collapsed";
+
+    function applySidebar(tabId) {
+      if (!layout || !sidebar) return;
+      var params = tabMap && Object.prototype.hasOwnProperty.call(tabMap, tabId) ? tabMap[tabId] : null;
+      var hideSidebar = false;
+      if (params !== null) {
+        hideSidebar = params.length === 0;
+        var placeholders = sidebar.querySelectorAll(".input-placeholder[data-param]");
+        for (var i = 0; i < placeholders.length; i += 1) {
+          var param = placeholders[i].getAttribute("data-param");
+          placeholders[i].hidden = params.indexOf(param) === -1;
+        }
+      }
+      layout.classList.toggle("sidebar-hidden", hideSidebar);
+    }
+
+    function restoreCollapsed() {
+      if (!layout || !sidebar) return;
+      var stored = null;
+      try { stored = window.localStorage.getItem(STORAGE_KEY); } catch (_) {}
+      var collapsed = stored === "true" || (stored === null && window.innerWidth < 900);
+      layout.classList.toggle("sidebar-collapsed", collapsed);
+      if (toggle) toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    }
+
+    function activate(tabId, focus) {
+      buttons.forEach(function (button) {
+        var active = button.getAttribute("data-dash-tab-target") === tabId;
+        button.setAttribute("aria-selected", active ? "true" : "false");
+        button.setAttribute("tabindex", active ? "0" : "-1");
+        button.classList.toggle("active", active);
+        if (active && focus) button.focus();
+      });
+      panels.forEach(function (panel) {
+        panel.hidden = panel.getAttribute("data-dash-panel") !== tabId;
+      });
+      applySidebar(tabId);
+    }
+
+    buttons.forEach(function (button, index) {
+      if (button.getAttribute("data-dash-layout-bound") === "true") return;
+      button.setAttribute("data-dash-layout-bound", "true");
+      button.addEventListener("click", function () {
+        activate(button.getAttribute("data-dash-tab-target"), false);
+      });
+      button.addEventListener("keydown", function (event) {
+        var next = null;
+        if (event.key === "ArrowRight") next = (index + 1) % buttons.length;
+        else if (event.key === "ArrowLeft") next = (index - 1 + buttons.length) % buttons.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = buttons.length - 1;
+        if (next !== null) {
+          event.preventDefault();
+          activate(buttons[next].getAttribute("data-dash-tab-target"), true);
+        }
+      });
+    });
+
+    if (toggle && toggle.getAttribute("data-dash-layout-bound") !== "true") {
+      toggle.setAttribute("data-dash-layout-bound", "true");
+      toggle.addEventListener("click", function () {
+        if (!layout) return;
+        var collapsed = !layout.classList.contains("sidebar-collapsed");
+        layout.classList.toggle("sidebar-collapsed", collapsed);
+        toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+        try { window.localStorage.setItem(STORAGE_KEY, collapsed ? "true" : "false"); } catch (_) {}
+      });
+    }
+
+    restoreCollapsed();
+    if (buttons.length) {
+      var initial = buttons.find(function (button) {
+        return button.getAttribute("aria-selected") === "true";
+      }) || buttons[0];
+      activate(initial.getAttribute("data-dash-tab-target"), false);
+    } else if (panels.length) {
+      applySidebar(panels[0].getAttribute("data-dash-panel"));
+    }
+    return Boolean(layout);
+  }
+
+  window.dashLayoutInit = initAll;
+  var ready = initAll();
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initAll);
+  if (window.jQuery) {
+    window.jQuery(document).on("shiny:value", function (event) {
+      if (event && (event.name === "dashboard_content" || event.name === "param_controls")) {
+        window.setTimeout(initAll, 0);
+      }
+    });
+  }
+  if (window.Shiny && window.Shiny.addCustomMessageHandler) {
+    window.Shiny.addCustomMessageHandler("dash-layout-init", function () { initAll(); });
+  }
+  if (!ready && window.MutationObserver) {
+    var observer = new MutationObserver(function () {
+      if (initAll()) observer.disconnect();
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    window.setTimeout(function () { observer.disconnect(); }, 5000);
+  }
+})();
 "#;
 
 const INTERACTIVE_JS: &str = r#"
@@ -1239,6 +1457,121 @@ fn component_key_for_block(dashboard: &Dashboard, target: &GgsqlBlock) -> Option
     walk(&dashboard.layout, "layout", target)
 }
 
+fn safe_grid_placement(node: &LayoutNode, fallback_row: usize) -> GridPlacement {
+    match node_placement(node) {
+        Ok(Some(placement)) => placement,
+        _ => {
+            let (_, height) = grid_item_kind(node).default_size();
+            GridPlacement {
+                col: 1,
+                row: fallback_row as u32 + 1,
+                w: GRID_COLUMNS,
+                h: height,
+            }
+        }
+    }
+}
+
+fn render_grid_item<R: Reader>(
+    ctx: &RenderCtx<'_, R>,
+    item: &dash_ir::grid::GridItemRef<'_>,
+    fallback_row: usize,
+) -> Result<String, RenderError> {
+    let placement = safe_grid_placement(item.node, fallback_row);
+    let kind = grid_item_kind(item.node);
+    let (min_w, min_h) = kind.min_size();
+    let below_min = placement.w < min_w || placement.h < min_h;
+    let inner = render_node(ctx, item.node, false)?;
+    let class = if below_min {
+        format!("grid-item {} below-min", kind.css_name())
+    } else {
+        format!("grid-item {}", kind.css_name())
+    };
+    Ok(format!(
+        "<div class=\"{class}\" style=\"grid-column: {} / span {}; grid-row: {} / span {}; --dash-h: {};\" data-dash-grid-item data-grid-kind=\"{}\" data-col=\"{}\" data-row=\"{}\" data-w=\"{}\" data-h=\"{}\">\n{inner}\n</div>",
+        placement.col,
+        placement.w,
+        placement.row,
+        placement.h,
+        placement.h,
+        kind.css_name(),
+        placement.col,
+        placement.row,
+        placement.w,
+        placement.h
+    ))
+}
+
+fn render_grid_panel<R: Reader>(
+    ctx: &RenderCtx<'_, R>,
+    tab: &dash_ir::grid::GridTab<'_>,
+    index: usize,
+    explicit_tabs: bool,
+) -> Result<String, RenderError> {
+    let mut items: Vec<(GridPlacement, &dash_ir::grid::GridItemRef<'_>)> = tab
+        .items
+        .iter()
+        .enumerate()
+        .map(|(item_index, item)| (safe_grid_placement(item.node, item_index), item))
+        .collect();
+    items.sort_by_key(|(placement, item)| (placement.row, placement.col, item.path.clone()));
+    let mut body = String::new();
+    for (_, item) in items {
+        body.push_str(&render_grid_item(ctx, item, 0)?);
+        body.push('\n');
+    }
+    if explicit_tabs {
+        let hidden = if index == 0 { "" } else { " hidden" };
+        Ok(format!(
+            "<div class=\"dash-grid bslib-grid\" role=\"tabpanel\" id=\"dash-tab-panel-{index}\" aria-labelledby=\"dash-tab-button-{index}\" data-dash-panel=\"{}\"{hidden}>\n{body}</div>",
+            escape_attr(&tab.id)
+        ))
+    } else {
+        Ok(format!(
+            "<div class=\"dash-grid bslib-grid\" data-dash-panel=\"{}\" data-dash-implicit-tab=\"true\">\n{body}</div>",
+            escape_attr(&tab.id)
+        ))
+    }
+}
+
+fn render_grid_content<R: Reader>(ctx: &RenderCtx<'_, R>) -> Result<String, RenderError> {
+    let layout = grid_layout(ctx.dashboard);
+    if !layout.explicit_tabs {
+        let tab = layout
+            .tabs
+            .first()
+            .cloned()
+            .unwrap_or(dash_ir::grid::GridTab {
+                id: "main".to_string(),
+                title: String::new(),
+                path: "layout".to_string(),
+                items: Vec::new(),
+            });
+        return render_grid_panel(ctx, &tab, 0, false);
+    }
+    let mut out = String::from(
+        "<div class=\"dash-tabs\" data-dash-tabs>\n<div class=\"dash-tablist\" role=\"tablist\" aria-label=\"Dashboard tabs\">\n",
+    );
+    for (index, tab) in layout.tabs.iter().enumerate() {
+        let selected = index == 0;
+        out.push_str(&format!(
+            "<button type=\"button\" class=\"dash-tab-button{}\" id=\"dash-tab-button-{index}\" role=\"tab\" aria-selected=\"{}\" aria-controls=\"dash-tab-panel-{index}\" tabindex=\"{}\" data-dash-tab-target=\"{}\">{}</button>\n",
+            if selected { " active" } else { "" },
+            if selected { "true" } else { "false" },
+            if selected { "0" } else { "-1" },
+            escape_attr(&tab.id),
+            escape_html(&tab.title)
+        ));
+    }
+    out.push_str("</div>\n<div class=\"dash-tab-panels\">\n");
+    for (index, tab) in layout.tabs.iter().enumerate() {
+        out.push_str(&render_grid_panel(ctx, tab, index, true)?);
+        out.push('\n');
+    }
+    out.push_str("</div>\n</div>\n");
+    Ok(out)
+}
+
 fn render_node<R: Reader>(
     ctx: &RenderCtx<'_, R>,
     node: &LayoutNode,
@@ -1321,6 +1654,9 @@ fn render_group<R: Reader>(
         .map(|child| render_node(ctx, child, false))
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
+    if group.classes.iter().any(|class| class == "sidebar") {
+        return Ok(format!("<div class=\"sidebar-inner\">{children}</div>"));
+    }
     let classes = group.classes.join(" ");
     Ok(format!(
         "<div class=\"group {}\">{children}</div>",
@@ -1639,7 +1975,9 @@ fn render_input<R: Reader>(
             )
         }
     };
-    Ok(format!("<div class=\"input-placeholder\">{body}</div>"))
+    Ok(format!(
+        "<div class=\"input-placeholder\" data-param=\"{param_name}\">{body}</div>"
+    ))
 }
 
 fn metric_value<R: Reader>(
@@ -2662,5 +3000,190 @@ typography:
         let plain = render_dashboard(&dashboard, &runtime, &reader).unwrap();
         assert!(plain.contains("--dash-primary: #0067a5"));
         assert!(!plain.contains("--dash-primary: #123456"));
+    }
+
+    const GRID_QMD: &str = r#"---
+title: "Grid dashboard"
+sources:
+  local:
+    reader: "sqlite://:memory:"
+params:
+  region:
+    type: select
+    label: Region
+    choices: [all, North, South]
+    default: all
+  min_revenue:
+    type: slider
+    label: Min revenue
+    min: 0
+    max: 1000
+    default: 0
+models:
+  sales:
+    sql: |
+      SELECT week, region, revenue, order_id
+      FROM fct_orders
+      WHERE ({{params.region}} = 'all' OR region = {{params.region}})
+metrics:
+  revenue:
+    model: sales
+    expr: "sum(revenue)"
+    format: usd
+    label: Revenue
+---
+::: {.sidebar}
+::: {.input param="region"}
+:::
+::: {.input param="min_revenue"}
+:::
+:::
+
+::: {.tabs}
+::: {.tab id="overview" title="Overview"}
+::: {.kpi metric="revenue" title="Revenue" col=1 row=1 w=2 h=2}
+:::
+::: {.card title="About" col=3 row=1 w=6 h=2}
+Hello **grid**.
+:::
+```{ggsql}
+#| id: trend
+#| title: "Weekly revenue"
+#| col: 1
+#| row: 3
+#| w: 6
+#| h: 6
+SELECT week, region, revenue FROM {{models.sales}} VISUALISE week AS x, revenue AS y DRAW bar
+```
+:::
+::: {.tab id="detail" title="Detail"}
+```{ggsql}
+#| id: detail
+#| col: 1
+#| row: 1
+#| w: 12
+#| h: 6
+SELECT region, revenue FROM {{models.sales}} WHERE revenue >= {{params.min_revenue}} TABULATE *
+```
+:::
+::: {.tab id="notes" title="Notes"}
+::: {.card title="Tiny notes" col=1 row=1 w=2 h=1}
+Only static text.
+:::
+:::
+:::
+"#;
+
+    #[test]
+    fn renders_grid_tabs_sidebar_filter_metadata_and_layout_script() {
+        let dashboard = parse_dashboard(GRID_QMD).expect("grid qmd parses");
+        let report = validate(&dashboard);
+        assert!(
+            report.is_valid(),
+            "invalid grid dashboard: {:#?}",
+            report.diagnostics
+        );
+        let reader = memory_reader();
+        let runtime = Runtime::new(dashboard.clone());
+        let html = render_dashboard(&dashboard, &runtime, &reader).expect("render works");
+
+        assert!(
+            html.contains("bslib-sidebar-layout dash-grid-layout"),
+            "grid layout wrapper missing"
+        );
+        assert!(
+            !html.contains("bslib-sidebar-layout dash-grid-layout no-sidebar"),
+            "sidebar present on dashboard"
+        );
+        let toggle = html
+            .find("data-dash-sidebar-toggle")
+            .expect("toggle button");
+        let aside = html.find("id=\"dash-sidebar\"").expect("sidebar aside");
+        assert!(toggle < aside, "toggle must precede the sidebar");
+        let main_start = html.find("<main id=\"main-content\"").unwrap();
+        let main_end = html[main_start..].find("</main>").unwrap() + main_start;
+        assert!(
+            !html[main_start..main_end].contains("data-dash-sidebar-toggle"),
+            "toggle lives outside main so it sits above the sidebar on narrow screens"
+        );
+
+        for tab in ["overview", "detail", "notes"] {
+            assert!(
+                html.contains(&format!("data-dash-tab-target=\"{tab}\"")),
+                "tab button {tab}"
+            );
+            assert!(
+                html.contains(&format!("data-dash-panel=\"{tab}\"")),
+                "tab panel {tab}"
+            );
+        }
+        assert!(html.contains("aria-selected=\"true\""));
+        assert!(html.contains("class=\"dash-tab-button active\""));
+        // First tab starts visible, later panels are hidden until clicked.
+        let overview_panel = html.find("data-dash-panel=\"overview\"").unwrap();
+        let detail_panel = html.find("data-dash-panel=\"detail\"").unwrap();
+        assert!(!html[overview_panel..overview_panel + 160].contains(" hidden"));
+        assert!(html[detail_panel..detail_panel + 160].contains(" hidden"));
+
+        // Grid items carry span placement, GridItemKind data (not data-kind,
+        // which is reserved for component output hooks) and below-min hints.
+        assert!(html.contains("data-dash-grid-item data-grid-kind=\"kpi\" data-col=\"1\" data-row=\"1\" data-w=\"2\" data-h=\"2\""));
+        assert!(
+            html.contains("style=\"grid-column: 1 / span 2; grid-row: 1 / span 2; --dash-h: 2;\"")
+        );
+        assert!(html.contains("grid-column: 1 / span 6; grid-row: 3 / span 6; --dash-h: 6;"));
+        assert!(
+            html.contains("grid-item markdown below-min"),
+            "small markdown card should scroll internally"
+        );
+        assert!(!html.contains("grid-item kpi below-min"));
+        assert!(
+            !html.contains("data-dash-grid-item data-kind="),
+            "grid items must not collide with component data-kind hooks"
+        );
+        assert_eq!(
+            html.matches("data-kind=\"plot\" data-component=").count(),
+            1,
+            "one component plot hook"
+        );
+
+        // Markdown card and tab params metadata.
+        assert!(
+            html.contains("<p>Hello grid.</p>"),
+            "card markdown body rendered as a paragraph"
+        );
+        let marker = "id=\"dash-tab-params\">";
+        let start = html.find(marker).unwrap() + marker.len();
+        let end = html[start..].find("</script>").unwrap() + start;
+        let tab_params: BTreeMap<String, Vec<String>> =
+            serde_json::from_str(&html[start..end]).unwrap();
+        assert_eq!(tab_params["overview"], vec!["region"]);
+        assert_eq!(tab_params["detail"], vec!["min_revenue", "region"]);
+        assert!(tab_params["notes"].is_empty());
+
+        // The collapsible sidebar, per-tab filtering, responsive CSS and tab
+        // script are embedded in the static page.
+        assert!(
+            html.contains("window.dashLayoutInit"),
+            "layout JS marker missing"
+        );
+        assert!(html.contains("q2dash-sidebar-collapsed"));
+        assert!(html.contains("sidebar-hidden"));
+        assert!(html.contains("@media (max-width: 900px)"));
+        assert!(html.contains("grid-template-areas: \"toggle\" \"sidebar\" \"main\""));
+        assert!(html.contains("data-param=\"region\""));
+        assert!(html.contains("data-param=\"min_revenue\""));
+        assert!(!html.contains("async function post(payload)"));
+
+        // Shiny-style content fragment stays grid/tab aware and excludes the sidebar.
+        let mut executor = Executor::new(&dashboard, &reader).unwrap();
+        executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+        let fragment =
+            render_dashboard_fragment(&dashboard, &runtime, &executor, &RenderOptions::default())
+                .unwrap();
+        assert!(fragment.contains("data-dash-tabs"));
+        assert!(fragment.contains("data-dash-grid-item"));
+        assert!(!fragment.contains("id=\"dash-sidebar\""));
+        assert!(!fragment.contains("data-param=\"region\""));
     }
 }

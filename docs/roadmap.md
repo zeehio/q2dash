@@ -250,6 +250,21 @@
   (CRDT document state), static serverless export and deployment (Posit
   Connect), benchmarks.
 
+## Phase 8 — Grid/tabs and studio
+
+- [x] Phase 1 grid/tabs/sidebar parity (see `docs/studio.md`): 12-column grid
+  placement (`col`/`row`/`w`/`h`) with default/minimum sizes and free
+  placement, `.tabs`/`.tab` containers in grid mode, legacy flow fallback,
+  per-tab input relevance from the dependency graph (including `reset_on`),
+  collapsible sidebar with persisted state and narrow-screen collapsed default,
+  responsive single-column stacking, and matching markup/CSS/JS in static
+  HTML, `dash-serve`/preview, Shiny for R/Python and the WASM client. Tests
+  cover IR/adapter, semantics diagnostics, render/golden, bindings metadata,
+  `dash-serve`, generated Shiny R/Python UI helpers and jsdom layout behavior.
+- [ ] Phase 2 `q2dash studio`: local single-user Rust backend + browser SPA
+  for visual QMD authoring (project picker, drag/resize grid canvas, inspectors,
+  two-way source editor, sources/credentials and CSV import).
+
 ## Risks
 
 - **q2 under development**: 2.0 release expected January 2027 and not fully

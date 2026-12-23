@@ -77,6 +77,17 @@ const DASH_CODES: &[(&str, &str)] = &[
     ("selection_unused", "Selection is not consumed by any model"),
     ("source_empty_reader", "Source reader URI is empty"),
     ("table_missing_tabulate", "Table query lacks TABULATE"),
+    (
+        "grid_placement_missing",
+        "Grid item is missing placement attributes",
+    ),
+    ("grid_placement_invalid", "Grid placement is invalid"),
+    ("grid_overlap", "Grid items overlap"),
+    (
+        "grid_unsupported_node",
+        "Node is not supported inside a grid",
+    ),
+    ("tab_invalid", "Tab layout is invalid"),
     ("template_error", "Template expression is malformed"),
     ("unknown_dimension", "Unknown semantic dimension"),
     ("unknown_metric", "Unknown metric"),

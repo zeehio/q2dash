@@ -4,6 +4,10 @@
 //   npm install
 //   npm test
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { JSDOM } from "jsdom";
 import { bindDashboardDom } from "../client/dash-client.mjs";
 
@@ -575,6 +579,135 @@ binding.dispose();
   assert(comboState.params.gene === "BRCA2", "selection commits parameter");
   assert(comboList.hidden === true, "list closes after selection");
   comboBinding.dispose();
+}
+
+
+// ---------------------------------------------------------------------------
+// WASM/static grid layout script: tabs, per-tab sidebar filtering, collapse.
+// The script is read from dash-render so the embedded and test runs use the
+// exact same code that the WASM page embeds.
+// ---------------------------------------------------------------------------
+{
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const renderSource = fs.readFileSync(
+    path.resolve(here, "../../dash-render/src/lib.rs"),
+    "utf8",
+  );
+  const marker = 'const GRID_LAYOUT_JS: &str = r#"';
+  const start = renderSource.indexOf(marker);
+  assert(start >= 0, "GRID_LAYOUT_JS found in dash-render");
+  const bodyStart = start + marker.length;
+  const end = renderSource.indexOf('"#;', bodyStart);
+  const layoutJs = renderSource.slice(bodyStart, end);
+
+  const fixture = `<!DOCTYPE html><html><body>
+    <script type="application/json" id="dash-tab-params">{"overview":["region"],"detail":["min_revenue","region"],"notes":[]}</script>
+    <div class="layout bslib-sidebar-layout dash-grid-layout">
+      <button type="button" class="dash-sidebar-toggle" data-dash-sidebar-toggle aria-expanded="true" aria-controls="dash-sidebar">Filters</button>
+      <aside id="dash-sidebar" class="sidebar dash-sidebar">
+        <div class="input-placeholder" data-param="region"><select data-param="region"><option value="all">all</option><option value="North">North</option><option value="South">South</option></select></div>
+        <div class="input-placeholder" data-param="min_revenue"><input type="range" data-param="min_revenue" min="0" max="100" value="10"></div>
+      </aside>
+      <main id="main-content" class="content main">
+        <div class="dash-tabs" data-dash-tabs>
+          <div class="dash-tablist" role="tablist">
+            <button type="button" class="dash-tab-button active" data-dash-tab-target="overview" aria-selected="true" tabindex="0">Overview</button>
+            <button type="button" class="dash-tab-button" data-dash-tab-target="detail" aria-selected="false" tabindex="-1">Detail</button>
+            <button type="button" class="dash-tab-button" data-dash-tab-target="notes" aria-selected="false" tabindex="-1">Notes</button>
+          </div>
+          <div class="dash-tab-panels">
+            <div class="dash-grid" data-dash-panel="overview"></div>
+            <div class="dash-grid" data-dash-panel="detail" hidden></div>
+            <div class="dash-grid" data-dash-panel="notes" hidden></div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </body></html>`;
+
+  const layoutDom = new JSDOM(fixture, {
+    runScripts: "outside-only",
+    url: "http://localhost/dashboard.html",
+  });
+  const layoutWindow = layoutDom.window;
+  layoutWindow.eval(layoutJs);
+  const layoutDoc = layoutWindow.document;
+  const layout = layoutDoc.querySelector(".dash-grid-layout");
+  const toggle = layoutDoc.querySelector("[data-dash-sidebar-toggle]");
+  const buttons = Array.from(layoutDoc.querySelectorAll("[data-dash-tab-target]"));
+  const panels = Array.from(layoutDoc.querySelectorAll("[data-dash-panel]"));
+  const regionWrap = layoutDoc.querySelector('.input-placeholder[data-param="region"]');
+  const revenueWrap = layoutDoc.querySelector('.input-placeholder[data-param="min_revenue"]');
+  const regionSelect = regionWrap.querySelector("select");
+  const revenueInput = revenueWrap.querySelector("input");
+
+  assert(typeof layoutWindow.dashLayoutInit === "function", "layout JS exported init");
+  assert(buttons[0].getAttribute("aria-selected") === "true", "first tab selected on load");
+  assert(layoutDoc.querySelector('[data-dash-panel="overview"]').hidden === false, "overview visible");
+  assert(layoutDoc.querySelector('[data-dash-panel="detail"]').hidden === true, "detail hidden initially");
+  assert(layoutDoc.querySelector('[data-dash-panel="notes"]').hidden === true, "notes hidden initially");
+  assert(!layout.classList.contains("sidebar-collapsed"), "sidebar expanded on desktop");
+  assert(toggle.getAttribute("aria-expanded") === "true", "toggle expanded state");
+  assert(!regionWrap.hidden && revenueWrap.hidden, "overview shows only its referenced input");
+  assert(!layout.classList.contains("sidebar-hidden"), "sidebar visible on overview");
+
+  // Switch tabs; hidden inputs keep their values and only referenced ones show.
+  regionSelect.value = "South";
+  regionSelect.dispatchEvent(new layoutWindow.Event("change", { bubbles: true }));
+  revenueInput.value = "42";
+  buttons[1].dispatchEvent(new layoutWindow.MouseEvent("click", { bubbles: true }));
+  assert(buttons[1].getAttribute("aria-selected") === "true", "detail tab selected");
+  assert(layoutDoc.querySelector('[data-dash-panel="overview"]').hidden === true, "overview hidden");
+  assert(layoutDoc.querySelector('[data-dash-panel="detail"]').hidden === false, "detail visible");
+  assert(!regionWrap.hidden && !revenueWrap.hidden, "detail shows both inputs");
+  revenueInput.value = "57";
+  buttons[0].dispatchEvent(new layoutWindow.MouseEvent("click", { bubbles: true }));
+  assert(regionSelect.value === "South", "region value survives tab switches");
+  assert(revenueInput.value === "57", "hidden revenue value survives tab switches");
+  assert(revenueWrap.hidden, "revenue hidden again on overview");
+  assert(regionSelect.value === "South", "hidden select retains selection");
+
+  // Keyboard navigation across tabs.
+  buttons[0].dispatchEvent(
+    new layoutWindow.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+  );
+  assert(buttons[1].getAttribute("aria-selected") === "true", "ArrowRight selects next tab");
+  assert(layoutDoc.querySelector('[data-dash-panel="detail"]').hidden === false, "keyboard switched panel");
+  buttons[1].dispatchEvent(
+    new layoutWindow.KeyboardEvent("keydown", { key: "End", bubbles: true }),
+  );
+  assert(buttons[2].getAttribute("aria-selected") === "true", "End selects last tab");
+  buttons[2].dispatchEvent(new layoutWindow.MouseEvent("click", { bubbles: true }));
+  assert(layoutDoc.querySelector('[data-dash-panel="notes"]').hidden === false, "notes visible");
+  assert(layout.classList.contains("sidebar-hidden"), "no-input tab hides sidebar");
+  assert(buttons[2].getAttribute("aria-selected") === "true", "notes selected");
+
+  // Back to a tab with inputs restores the sidebar; collapse persists.
+  buttons[0].dispatchEvent(new layoutWindow.MouseEvent("click", { bubbles: true }));
+  assert(!layout.classList.contains("sidebar-hidden"), "sidebar restored for overview");
+  toggle.dispatchEvent(new layoutWindow.MouseEvent("click", { bubbles: true }));
+  assert(layout.classList.contains("sidebar-collapsed"), "toggle collapses sidebar");
+  assert(toggle.getAttribute("aria-expanded") === "false", "toggle reports collapsed");
+  assert(layoutWindow.localStorage.getItem("q2dash-sidebar-collapsed") === "true", "collapse stored");
+  // Calling init again (as Shiny/WASM rerender hooks do) restores saved state.
+  layoutWindow.dashLayoutInit();
+  assert(layout.classList.contains("sidebar-collapsed"), "collapse restored from storage");
+  assert(buttons[0].getAttribute("aria-selected") === "true", "init resets to first tab");
+
+  // Narrow viewport: collapsed by default, toggle expands and remembers.
+  const narrowDom = new JSDOM(fixture, {
+    runScripts: "outside-only",
+    url: "http://localhost/narrow.html",
+  });
+  Object.defineProperty(narrowDom.window, "innerWidth", { value: 600, configurable: true });
+  narrowDom.window.eval(layoutJs);
+  const narrowLayout = narrowDom.window.document.querySelector(".dash-grid-layout");
+  const narrowToggle = narrowDom.window.document.querySelector("[data-dash-sidebar-toggle]");
+  assert(narrowLayout.classList.contains("sidebar-collapsed"), "narrow starts collapsed");
+  assert(narrowToggle.getAttribute("aria-expanded") === "false", "narrow toggle collapsed");
+  narrowToggle.dispatchEvent(new narrowDom.window.MouseEvent("click", { bubbles: true }));
+  assert(!narrowLayout.classList.contains("sidebar-collapsed"), "narrow toggle expands");
+  assert(narrowDom.window.localStorage.getItem("q2dash-sidebar-collapsed") === "false", "narrow expand stored");
 }
 
 console.log("dash-wasm DOM binding test passed");

@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
+use dash_ir::grid::grid_layout;
 use dash_ir::{Component, Dashboard, LayoutNode};
 use dash_semantics::{RefKind, scan_refs};
 
@@ -394,7 +395,13 @@ impl<'a> Builder<'a> {
         for (name, selection) in &fm.selections {
             let dependent = NodeId::Selection(name.clone());
             if let Some(source) = self.component_ids.get(&selection.from) {
-                self.graph.add_edge(source.clone(), dependent);
+                self.graph.add_edge(source.clone(), dependent.clone());
+            }
+            for param in &selection.reset_on {
+                if fm.params.contains_key(param) {
+                    self.graph
+                        .add_edge(NodeId::Param(param.clone()), dependent.clone());
+                }
             }
         }
     }
@@ -497,12 +504,62 @@ fn has_explicit_id(component: &Component) -> bool {
     }
 }
 
+/// Map each grid tab id to the parameter names transitively referenced by
+/// components inside that tab (through models, dimensions, metrics, selections
+/// and component templates). Inputs in the sidebar use this to show only the
+/// filters relevant to the active tab.
+pub fn tab_param_map(dashboard: &Dashboard) -> BTreeMap<String, Vec<String>> {
+    let graph = DependencyGraph::build(dashboard);
+    let mut params_by_tab = BTreeMap::new();
+    for tab in grid_layout(dashboard).tabs {
+        let mut params = BTreeSet::new();
+        for item in &tab.items {
+            collect_node_params(&graph, item.node, &item.path, &mut params);
+        }
+        params_by_tab.insert(tab.id, params.into_iter().collect());
+    }
+    params_by_tab
+}
+
+fn collect_node_params(
+    graph: &DependencyGraph,
+    node: &LayoutNode,
+    path: &str,
+    params: &mut BTreeSet<String>,
+) {
+    match node {
+        LayoutNode::Section(section) => {
+            for (index, child) in section.children.iter().enumerate() {
+                collect_node_params(graph, child, &format!("{path}.children[{index}]"), params);
+            }
+        }
+        LayoutNode::Card(card) => {
+            for (index, child) in card.children.iter().enumerate() {
+                collect_node_params(graph, child, &format!("{path}.children[{index}]"), params);
+            }
+        }
+        LayoutNode::Group(group) => {
+            for (index, child) in group.children.iter().enumerate() {
+                collect_node_params(graph, child, &format!("{path}.children[{index}]"), params);
+            }
+        }
+        LayoutNode::Component(component) => {
+            let id = component_id(component, path);
+            for dependency in graph.transitive_dependencies(&NodeId::Component(id)) {
+                if let NodeId::Param(name) = dependency {
+                    params.insert(name);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use dash_ir::{
-        CardNode, Component, Dashboard, Dimension, Frontmatter, GgsqlBlock, LayoutNode, Metric,
-        MetricCard, Model, Param, ParamKind, Selection, SelectionGesture, SelectionMode, SelfMode,
-        StringMap,
+        CardNode, Component, Dashboard, Dimension, Frontmatter, GgsqlBlock, GroupNode, LayoutNode,
+        Metric, MetricCard, Model, Param, ParamKind, Selection, SelectionGesture, SelectionMode,
+        SelfMode, StringMap,
     };
 
     use super::*;
@@ -710,6 +767,69 @@ mod tests {
         assert!(deps.contains(&NodeId::Component("trend".into())));
         assert!(deps.contains(&NodeId::Model("sales".into())));
         assert!(deps.contains(&NodeId::Param("region".into())));
+    }
+
+    #[test]
+    fn tab_params_follow_transitive_references_and_selection_reset_inputs() {
+        let mut dash = dashboard();
+        let extra_param = |label: &str| Param {
+            label: Some(label.into()),
+            kind: ParamKind::Text,
+            default: None,
+            from: None,
+            choices: vec![],
+            min: None,
+            max: None,
+            step: None,
+            min_chars: None,
+            limit: None,
+        };
+        dash.frontmatter
+            .params
+            .insert("period".into(), extra_param("Period"));
+        dash.frontmatter
+            .params
+            .insert("unused".into(), extra_param("Unused"));
+        dash.frontmatter
+            .selections
+            .get_mut("region_pick")
+            .unwrap()
+            .reset_on = vec!["period".into()];
+        let tab = |id: &str, title: &str, children: Vec<LayoutNode>| {
+            LayoutNode::Group(GroupNode {
+                id: Some(id.into()),
+                classes: vec!["tab".into()],
+                attrs: [("title".to_string(), title.to_string())]
+                    .into_iter()
+                    .collect(),
+                children,
+            })
+        };
+        let overview = dash.layout[0].clone();
+        let detail = dash.layout[1].clone();
+        let notes = LayoutNode::Card(CardNode {
+            title: Some("Notes".into()),
+            attrs: StringMap::new(),
+            children: vec![LayoutNode::Component(Component::Text(dash_ir::TextBlock {
+                text: "Static notes".into(),
+            }))],
+        });
+        dash.layout = vec![LayoutNode::Group(GroupNode {
+            id: None,
+            classes: vec!["tabs".into()],
+            attrs: StringMap::new(),
+            children: vec![
+                tab("overview", "Overview", vec![overview]),
+                tab("detail", "Detail", vec![detail]),
+                tab("notes", "Notes", vec![notes]),
+            ],
+        })];
+        let params = tab_param_map(&dash);
+        assert_eq!(params["overview"], vec!["region"]);
+        assert_eq!(params["detail"], vec!["period", "region"]);
+        assert!(params["notes"].is_empty());
+        assert!(!params["overview"].contains(&"period".to_string()));
+        assert!(!params.values().flatten().any(|name| name == "unused"));
     }
 
     #[test]

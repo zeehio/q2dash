@@ -28,5 +28,6 @@ duckdb = ["ggsql/duckdb"]
 parquet = ["ggsql/parquet"]
 
 [dev-dependencies]
+dash-bindings = { path = "../dash-bindings" }
 dash-q2-adapter = { path = "../dash-q2-adapter" }
 dash-semantics = { path = "../dash-semantics" }

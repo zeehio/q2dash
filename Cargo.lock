@@ -799,6 +799,7 @@ name = "dash-bindings"
 version = "0.1.0"
 dependencies = [
  "dash-exec",
+ "dash-graph",
  "dash-ir",
  "dash-q2-adapter",
  "dash-render",
@@ -1007,6 +1008,7 @@ dependencies = [
 name = "dash-shiny"
 version = "0.1.0"
 dependencies = [
+ "dash-bindings",
  "dash-exec",
  "dash-ir",
  "dash-q2-adapter",

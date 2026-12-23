@@ -6,8 +6,12 @@ pub use template::{RefKind, SqlContext, TemplateError, TemplateRef, render_templ
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dash_ir::grid::{
+    GridPlacement, dashboard_uses_grid, is_sidebar, is_tab_group, is_tabs_group, node_placement,
+    tab_identity,
+};
 use dash_ir::{
-    Component, Dashboard, LayoutNode, ParamKind, SelectionGesture, SelfMode, SourceSpan,
+    Component, Dashboard, GroupNode, LayoutNode, ParamKind, SelectionGesture, SelfMode, SourceSpan,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +131,7 @@ impl<'a> Validator<'a> {
         self.check_models();
         self.check_model_cycles();
         self.check_selections();
+        self.check_grid_layout();
     }
 
     fn check_sources(&mut self) {
@@ -605,6 +610,203 @@ impl<'a> Validator<'a> {
             }
         }
     }
+    fn check_grid_layout(&mut self) {
+        let grid_mode = dashboard_uses_grid(self.dashboard);
+        let content: Vec<(usize, &LayoutNode)> = self
+            .dashboard
+            .layout
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| !is_sidebar(node))
+            .collect();
+        let tabs_positions: Vec<usize> = content
+            .iter()
+            .filter(|(_, node)| is_tabs_group(node))
+            .map(|(index, _)| *index)
+            .collect();
+        let has_stray_tab = content
+            .iter()
+            .any(|(_, node)| is_tab_group(node) && !is_tabs_group(node));
+        if !grid_mode {
+            if !tabs_positions.is_empty() || has_stray_tab {
+                self.error(
+                    "tab_invalid",
+                    "layout",
+                    "`.tabs`/`.tab` require grid placement attributes on charts",
+                );
+            }
+            return;
+        }
+        if tabs_positions.len() > 1 {
+            for index in &tabs_positions[1..] {
+                self.error(
+                    "tab_invalid",
+                    format!("layout[{index}]"),
+                    "a dashboard may contain only one `.tabs` container",
+                );
+            }
+        }
+        if let Some(&tabs_index) = tabs_positions.first() {
+            for (index, node) in &content {
+                if *index != tabs_index && !is_tabs_group(node) {
+                    self.error(
+                        "tab_invalid",
+                        format!("layout[{index}]"),
+                        "a tabbed grid dashboard cannot mix content outside `.tabs`",
+                    );
+                }
+            }
+            if let LayoutNode::Group(tabs) = &self.dashboard.layout[tabs_index] {
+                self.validate_tabs(tabs, &format!("layout[{tabs_index}].children"));
+            }
+        } else {
+            let items: Vec<(String, &LayoutNode)> = content
+                .iter()
+                .map(|(index, node)| (format!("layout[{index}]"), *node))
+                .collect();
+            self.validate_grid_items(&items);
+        }
+    }
+
+    fn validate_tabs(&mut self, tabs: &GroupNode, prefix: &str) {
+        if tabs.children.is_empty() {
+            self.error(
+                "tab_invalid",
+                prefix,
+                "`.tabs` must contain at least one `.tab`",
+            );
+            return;
+        }
+        let mut seen_ids = BTreeSet::new();
+        for (index, child) in tabs.children.iter().enumerate() {
+            let path = format!("{prefix}[{index}]");
+            let LayoutNode::Group(tab) = child else {
+                self.error(
+                    "tab_invalid",
+                    path,
+                    "`.tabs` children must be `.tab` groups",
+                );
+                continue;
+            };
+            if !is_tab_group(child) {
+                self.error(
+                    "tab_invalid",
+                    path,
+                    "`.tabs` children must be `.tab` groups",
+                );
+                continue;
+            }
+            let explicit_id = tab.id.clone().or_else(|| tab.attrs.get("id").cloned());
+            if explicit_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+                self.error(
+                    "tab_invalid",
+                    format!("{path}.id"),
+                    "each `.tab` needs a non-empty id (e.g. `::: {.tab id=\"overview\"}`)",
+                );
+            }
+            let (id, _) = tab_identity(tab, index);
+            if !seen_ids.insert(id.clone()) {
+                self.error(
+                    "tab_invalid",
+                    format!("{path}.id"),
+                    format!("duplicate tab id {id:?}"),
+                );
+            }
+            let items: Vec<(String, &LayoutNode)> = tab
+                .children
+                .iter()
+                .enumerate()
+                .map(|(item_index, node)| (format!("{path}.children[{item_index}]"), node))
+                .collect();
+            self.validate_grid_items(&items);
+        }
+    }
+
+    fn validate_grid_items(&mut self, items: &[(String, &LayoutNode)]) {
+        let mut placed: Vec<(String, GridPlacement)> = Vec::new();
+        for (path, node) in items {
+            let supported = matches!(
+                node,
+                LayoutNode::Card(_)
+                    | LayoutNode::Component(
+                        Component::Metric(_)
+                            | Component::Plot(_)
+                            | Component::Table(_)
+                            | Component::Code(_)
+                    )
+            );
+            if !supported {
+                self.error(
+                    "grid_unsupported_node",
+                    path.clone(),
+                    "grid items must be `.card` (Markdown), `.kpi`, plot/table ggsql blocks or code blocks; inputs belong in the `.sidebar`",
+                );
+                continue;
+            }
+            if let LayoutNode::Card(card) = node {
+                self.validate_grid_card_children(&card.children, &format!("{path}.children"));
+            }
+            match node_placement(node) {
+                Ok(Some(placement)) => {
+                    if let Some((other, _)) = placed
+                        .iter()
+                        .find(|(_, existing)| placement.overlaps(existing))
+                    {
+                        self.error(
+                            "grid_overlap",
+                            path.clone(),
+                            format!("grid item overlaps {other}"),
+                        );
+                    }
+                    placed.push((path.clone(), placement));
+                }
+                Ok(None) => self.error(
+                    "grid_placement_missing",
+                    path.clone(),
+                    "grid items need `col`, `row`, `w` and `h` attributes",
+                ),
+                Err(message) => self.error("grid_placement_invalid", path.clone(), message),
+            }
+        }
+    }
+
+    /// Inputs and tabs cannot be nested inside a grid item's Markdown card:
+    /// inputs belong in the top-level sidebar and tabs at the top level.
+    fn validate_grid_card_children(&mut self, nodes: &[LayoutNode], prefix: &str) {
+        for (index, node) in nodes.iter().enumerate() {
+            let path = format!("{prefix}[{index}]");
+            match node {
+                LayoutNode::Component(Component::Input(_)) => self.error(
+                    "grid_unsupported_node",
+                    path.clone(),
+                    "input placeholders must be top-level `.sidebar` children, not inside a grid item",
+                ),
+                LayoutNode::Section(section) => {
+                    self.validate_grid_card_children(
+                        &section.children,
+                        &format!("{path}.children"),
+                    );
+                }
+                LayoutNode::Card(card) => {
+                    self.validate_grid_card_children(&card.children, &format!("{path}.children"));
+                }
+                LayoutNode::Group(group) => {
+                    if is_tabs_group(node) || is_tab_group(node) {
+                        self.error(
+                            "tab_invalid",
+                            path.clone(),
+                            "`.tabs`/`.tab` must be top-level containers, not nested inside a grid item",
+                        );
+                    }
+                    self.validate_grid_card_children(
+                        &group.children,
+                        &format!("{path}.children"),
+                    );
+                }
+                LayoutNode::Component(_) => {}
+            }
+        }
+    }
 }
 
 fn collect_ids(nodes: &[LayoutNode], prefix: &str, out: &mut Vec<(String, String, String)>) {
@@ -669,9 +871,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use dash_ir::{
-        CardNode, Component, Dashboard, Dimension, Frontmatter, GgsqlBlock, InputControl,
-        LayoutNode, Metric, MetricCard, Model, Param, ParamKind, SectionNode, Selection,
-        SelectionGesture, SelfMode, Source, StringMap,
+        CardNode, Component, Dashboard, Dimension, Frontmatter, GgsqlBlock, GroupNode,
+        InputControl, LayoutNode, Metric, MetricCard, Model, Param, ParamKind, SectionNode,
+        Selection, SelectionGesture, SelfMode, Source, StringMap,
     };
 
     use super::*;
@@ -966,6 +1168,208 @@ mod tests {
             .filter(|d| d.code == "model_cycle")
             .collect::<Vec<_>>();
         assert_eq!(cycles.len(), 1, "diagnostics: {:#?}", report.diagnostics);
+    }
+
+    fn grid_attrs(pairs: &[(&str, &str)]) -> StringMap {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    fn grid_tab(id: &str, title: &str, children: Vec<LayoutNode>) -> LayoutNode {
+        LayoutNode::Group(GroupNode {
+            id: Some(id.into()),
+            classes: vec!["tab".into()],
+            attrs: grid_attrs(&[("title", title)]),
+            children,
+        })
+    }
+
+    fn grid_dashboard() -> Dashboard {
+        let mut dash = base_dashboard();
+        let sidebar = dash.layout[0].clone();
+        let plot = match &dash.layout[1] {
+            LayoutNode::Section(section) => section.children[0].clone(),
+            _ => unreachable!(),
+        };
+        let plot = match plot {
+            LayoutNode::Component(Component::Plot(mut block)) => {
+                block.attrs = grid_attrs(&[("col", "1"), ("row", "3"), ("w", "6"), ("h", "6")]);
+                LayoutNode::Component(Component::Plot(block))
+            }
+            _ => unreachable!(),
+        };
+        let kpi = LayoutNode::Component(Component::Metric(MetricCard {
+            id: Some("kpi".into()),
+            title: Some("Revenue".into()),
+            metric: "revenue".into(),
+            attrs: grid_attrs(&[("col", "1"), ("row", "1"), ("w", "2"), ("h", "2")]),
+        }));
+        let notes = LayoutNode::Card(CardNode {
+            title: Some("Notes".into()),
+            attrs: grid_attrs(&[("col", "3"), ("row", "1"), ("w", "6"), ("h", "2")]),
+            children: vec![],
+        });
+        let detail = LayoutNode::Component(Component::Plot(GgsqlBlock {
+            id: Some("detail_plot".into()),
+            title: None,
+            query: "SELECT week, revenue FROM {{models.sales}} VISUALISE week AS x, revenue AS y DRAW line".into(),
+            attrs: grid_attrs(&[("col", "1"), ("row", "1"), ("w", "12"), ("h", "4")]),
+        }));
+        dash.layout = vec![
+            sidebar,
+            LayoutNode::Group(GroupNode {
+                id: None,
+                classes: vec!["tabs".into()],
+                attrs: StringMap::new(),
+                children: vec![
+                    grid_tab("overview", "Overview", vec![kpi, notes, plot]),
+                    grid_tab("detail", "Detail", vec![detail]),
+                ],
+            }),
+        ];
+        dash
+    }
+
+    #[test]
+    fn valid_grid_with_tabs_has_no_errors() {
+        let dash = grid_dashboard();
+        let report = validate(&dash);
+        assert!(
+            report.is_valid(),
+            "unexpected errors: {:#?}",
+            report.diagnostics
+        );
+    }
+
+    #[test]
+    fn grid_reports_overlaps_missing_and_invalid_placements() {
+        let mut dash = grid_dashboard();
+        let LayoutNode::Group(tabs) = &mut dash.layout[1] else {
+            unreachable!();
+        };
+        let LayoutNode::Group(overview) = &mut tabs.children[0] else {
+            unreachable!();
+        };
+        // Notes overlaps the KPI despite being on the same row.
+        let LayoutNode::Card(notes) = &mut overview.children[1] else {
+            unreachable!();
+        };
+        notes.attrs = grid_attrs(&[("col", "2"), ("row", "1"), ("w", "6"), ("h", "2")]);
+        // Missing `h` is incomplete placement; missing all attrs is reported separately.
+        let LayoutNode::Component(Component::Plot(plot)) = &mut overview.children[2] else {
+            unreachable!();
+        };
+        plot.attrs = grid_attrs(&[("col", "1"), ("row", "5"), ("w", "6")]);
+        let LayoutNode::Group(tabs) = &mut dash.layout[1] else {
+            unreachable!();
+        };
+        let LayoutNode::Group(detail) = &mut tabs.children[1] else {
+            unreachable!();
+        };
+        let LayoutNode::Component(Component::Plot(detail_plot)) = &mut detail.children[0] else {
+            unreachable!();
+        };
+        detail_plot.attrs = StringMap::new();
+        let report = validate(&dash);
+        let codes: Vec<_> = report.errors().map(|d| d.code.as_str()).collect();
+        assert!(codes.contains(&"grid_overlap"), "codes: {codes:?}");
+        assert!(
+            codes.contains(&"grid_placement_invalid"),
+            "codes: {codes:?}"
+        );
+        assert!(
+            codes.contains(&"grid_placement_missing"),
+            "codes: {codes:?}"
+        );
+    }
+
+    #[test]
+    fn grid_reports_invalid_tabs_and_inputs_outside_the_sidebar() {
+        let mut dash = grid_dashboard();
+        let LayoutNode::Group(tabs) = &mut dash.layout[1] else {
+            unreachable!();
+        };
+        tabs.children
+            .push(grid_tab("overview", "Duplicate", vec![]));
+        let LayoutNode::Group(duplicate) = tabs.children.last_mut().unwrap() else {
+            unreachable!();
+        };
+        duplicate.id = Some("overview".into());
+        let LayoutNode::Group(overview) = &mut tabs.children[0] else {
+            unreachable!();
+        };
+        overview
+            .children
+            .push(LayoutNode::Component(Component::Input(InputControl {
+                param: "region".into(),
+                attrs: StringMap::new(),
+            })));
+        let report = validate(&dash);
+        let codes: Vec<_> = report.errors().map(|d| d.code.as_str()).collect();
+        assert!(codes.contains(&"tab_invalid"), "codes: {codes:?}");
+        assert!(codes.contains(&"grid_unsupported_node"), "codes: {codes:?}");
+    }
+
+    #[test]
+    fn grid_cards_cannot_hide_inputs_or_tabs() {
+        let mut dash = grid_dashboard();
+        let LayoutNode::Group(tabs) = &mut dash.layout[1] else {
+            unreachable!();
+        };
+        let LayoutNode::Group(overview) = &mut tabs.children[0] else {
+            unreachable!();
+        };
+        let LayoutNode::Card(notes) = &mut overview.children[1] else {
+            unreachable!();
+        };
+        notes
+            .children
+            .push(LayoutNode::Component(Component::Input(InputControl {
+                param: "region".into(),
+                attrs: StringMap::new(),
+            })));
+        notes.children.push(grid_tab("hidden", "Hidden", vec![]));
+        let report = validate(&dash);
+        let messages: Vec<_> = report
+            .errors()
+            .map(|d| (d.code.as_str(), d.message.as_str()))
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|(code, message)| *code == "grid_unsupported_node"
+                    && message.contains("top-level `.sidebar`")),
+            "diagnostics: {messages:#?}"
+        );
+        assert!(
+            messages.iter().any(|(code, message)| *code == "tab_invalid"
+                && message.contains("nested inside a grid item")),
+            "diagnostics: {messages:#?}"
+        );
+    }
+
+    #[test]
+    fn tabs_require_grid_mode_and_a_single_top_level_container() {
+        let mut legacy = base_dashboard();
+        legacy.layout.push(LayoutNode::Group(GroupNode {
+            id: None,
+            classes: vec!["tabs".into()],
+            attrs: StringMap::new(),
+            children: vec![grid_tab("one", "One", vec![])],
+        }));
+        let report = validate(&legacy);
+        assert!(report.errors().any(|d| d.code == "tab_invalid"));
+
+        let mut mixed = grid_dashboard();
+        mixed.layout.push(LayoutNode::Card(CardNode {
+            title: Some("Stray".into()),
+            attrs: grid_attrs(&[("col", "1"), ("row", "10"), ("w", "2"), ("h", "2")]),
+            children: vec![],
+        }));
+        let report = validate(&mixed);
+        assert!(report.errors().any(|d| d.code == "tab_invalid"));
     }
 
     #[test]

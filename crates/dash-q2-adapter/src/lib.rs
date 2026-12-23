@@ -858,6 +858,110 @@ TABULATE region, category, revenue
     }
 
     #[test]
+    fn parses_tabs_and_grid_placement_attributes() {
+        let qmd = r#"---
+title: Grid
+---
+::: {.sidebar}
+::: {.input param="region"}
+:::
+:::
+
+::: {.tabs}
+::: {.tab id="overview" title="Overview"}
+::: {.kpi id="kpi" metric="revenue" title="Revenue" col=1 row=1 w=2 h=2}
+:::
+::: {.card title="Notes" col=3 row=1 w=6 h=2}
+Some **markdown** notes.
+:::
+```{ggsql}
+#| id: trend
+#| title: "Trend"
+#| col: 1
+#| row: 3
+#| w: 6
+#| h: 6
+SELECT week, revenue FROM sales VISUALISE week AS x, revenue AS y DRAW line
+```
+:::
+::: {.tab id="detail" title="Detail"}
+::: {.kpi metric="revenue" title="Total" col=1 row=1 w=2 h=2}
+:::
+:::
+:::
+"#;
+        let dash = parse_dashboard(qmd).expect("grid dashboard parses");
+        assert_eq!(dash.layout.len(), 2, "sidebar + tabs: {:#?}", dash.layout);
+        let sidebar = match &dash.layout[0] {
+            LayoutNode::Group(group) => group,
+            other => panic!("expected sidebar group, got {other:#?}"),
+        };
+        assert!(sidebar.classes.iter().any(|class| class == "sidebar"));
+        let tabs = match &dash.layout[1] {
+            LayoutNode::Group(group) => group,
+            other => panic!("expected tabs group, got {other:#?}"),
+        };
+        assert!(tabs.classes.iter().any(|class| class == "tabs"));
+        assert_eq!(tabs.children.len(), 2);
+        let overview = match &tabs.children[0] {
+            LayoutNode::Group(group) => group,
+            other => panic!("expected overview tab, got {other:#?}"),
+        };
+        assert_eq!(overview.id.as_deref(), Some("overview"));
+        assert_eq!(
+            overview.attrs.get("title").map(String::as_str),
+            Some("Overview")
+        );
+        assert!(overview.classes.iter().any(|class| class == "tab"));
+        assert_eq!(overview.children.len(), 3);
+        match &overview.children[0] {
+            LayoutNode::Component(Component::Metric(card)) => {
+                assert_eq!(card.metric, "revenue");
+                assert_eq!(card.attrs.get("col").map(String::as_str), Some("1"));
+                assert_eq!(card.attrs.get("h").map(String::as_str), Some("2"));
+            }
+            other => panic!("expected kpi card, got {other:#?}"),
+        }
+        match &overview.children[1] {
+            LayoutNode::Card(card) => {
+                assert_eq!(card.title.as_deref(), Some("Notes"));
+                assert_eq!(card.attrs.get("col").map(String::as_str), Some("3"));
+                assert_eq!(card.attrs.get("w").map(String::as_str), Some("6"));
+                assert!(card.children.iter().any(|child| matches!(
+                    child,
+                    LayoutNode::Component(Component::Text(text)) if text.text.contains("markdown")
+                )));
+            }
+            other => panic!("expected markdown card, got {other:#?}"),
+        }
+        match &overview.children[2] {
+            LayoutNode::Component(Component::Plot(block)) => {
+                assert_eq!(block.id.as_deref(), Some("trend"));
+                assert_eq!(block.title.as_deref(), Some("Trend"));
+                for (key, value) in [("col", "1"), ("row", "3"), ("w", "6"), ("h", "6")] {
+                    assert_eq!(
+                        block.attrs.get(key).map(String::as_str),
+                        Some(value),
+                        "{key}"
+                    );
+                }
+                assert!(!block.query.contains("#| col"));
+            }
+            other => panic!("expected plot block, got {other:#?}"),
+        }
+        let detail = match &tabs.children[1] {
+            LayoutNode::Group(group) => group,
+            other => panic!("expected detail tab, got {other:#?}"),
+        };
+        assert_eq!(detail.id.as_deref(), Some("detail"));
+        assert_eq!(
+            detail.attrs.get("title").map(String::as_str),
+            Some("Detail")
+        );
+        assert_eq!(detail.children.len(), 1);
+    }
+
+    #[test]
     fn preserves_quotes_in_metadata_strings() {
         let qmd = r#"---
 title: "Quotes"

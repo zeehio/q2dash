@@ -38,6 +38,11 @@ diagnostics carry a `codeDescription.href` pointing at the anchors below.
 | `selection_dimension_schema_error` | A selection dimension does not resolve against its filtered model. |
 | `component_ggsql_error` / `component_sql_schema_error` | A component ggsql/SQL query is invalid against the schema. |
 | `component_ggsql_warning` | A component ggsql query produced a validation warning. |
+| `grid_placement_missing` | A grid-mode chart has no `col`/`row`/`w`/`h` attributes. |
+| `grid_placement_invalid` | A placement attribute is incomplete, non-numeric, zero or outside the 12-column grid. |
+| `grid_overlap` | Two grid items overlap on the same tab. |
+| `grid_unsupported_node` | A node that cannot be a grid item (e.g. an input or loose text) appears on the grid. |
+| `tab_invalid` | `.tabs`/`.tab` misuse: not in grid mode, multiple `.tabs`, missing/duplicate tab ids, non-tab children or content mixed outside `.tabs`. |
 
 The LSP server additionally reports document-level parsing failures at the
 start of the file with `qmd_parse_error` (QMD/pampa parse failure),

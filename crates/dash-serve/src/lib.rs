@@ -1071,6 +1071,121 @@ TABULATE region, category, revenue
     }
 
     #[test]
+    fn interactive_grid_dashboard_page_includes_tabs_sidebar_filtering_and_layout_script() {
+        let qmd = r#"---
+title: "Grid serve"
+sources:
+  local: { reader: "sqlite://:memory:" }
+params:
+  region:
+    type: select
+    label: Region
+    choices: [all, North, South]
+    default: all
+  note:
+    type: text
+    label: Note
+    default: hi
+models:
+  sales:
+    sql: "SELECT week, region, revenue FROM fct_orders WHERE ({{params.region}} = 'all' OR region = {{params.region}})"
+metrics:
+  revenue: { model: sales, expr: "sum(revenue)", format: usd, label: Revenue }
+---
+::: {.sidebar}
+::: {.input param="region"}
+:::
+::: {.input param="note"}
+:::
+:::
+::: {.tabs}
+::: {.tab id="overview" title="Overview"}
+::: {.kpi metric="revenue" title="Revenue" col=1 row=1 w=2 h=2}
+:::
+```{ggsql}
+#| id: trend
+#| title: "Weekly revenue"
+#| col: 3
+#| row: 1
+#| w: 6
+#| h: 6
+SELECT week, region, revenue FROM {{models.sales}}
+VISUALISE week AS x, revenue AS y, region AS fill
+DRAW bar
+```
+:::
+::: {.tab id="detail" title="Detail"}
+```{ggsql}
+#| id: detail
+#| title: "Detail"
+#| col: 1
+#| row: 1
+#| w: 12
+#| h: 4
+SELECT region, revenue FROM {{models.sales}} TABULATE region, revenue
+```
+:::
+:::
+"#;
+        let dashboard = parse_dashboard(qmd).expect("qmd parses");
+        let mut app = DashboardApp::new(dashboard, memory_reader()).unwrap();
+        let html = app.render_page().unwrap();
+        assert!(
+            html.contains("bslib-sidebar-layout dash-grid-layout"),
+            "grid layout: {html}"
+        );
+        assert!(html.contains("data-dash-tabs"), "tabs markup: {html}");
+        assert!(
+            html.contains("data-dash-tab-target=\"overview\""),
+            "overview tab"
+        );
+        assert!(
+            html.contains("data-dash-tab-target=\"detail\""),
+            "detail tab"
+        );
+        assert!(html.contains("data-dash-panel=\"overview\""), "tab panels");
+        assert!(html.contains("data-dash-panel=\"detail\""), "detail panel");
+        assert!(html.contains("data-dash-grid-item"), "grid items");
+        assert!(html.contains("data-dash-sidebar-toggle"), "sidebar toggle");
+        assert!(html.contains("window.dashLayoutInit"), "layout script");
+        let marker = "id=\"dash-tab-params\">";
+        let start = html.find(marker).expect("tab params script") + marker.len();
+        let end = html[start..].find("</script>").unwrap() + start;
+        let tab_params: serde_json::Value = serde_json::from_str(&html[start..end]).unwrap();
+        assert_eq!(tab_params["overview"], serde_json::json!(["region"]));
+        assert_eq!(tab_params["detail"], serde_json::json!(["region"]));
+        assert!(
+            !tab_params
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|v| v == &serde_json::json!(["note"]))
+        );
+        assert!(html.contains("sidebar-hidden"), "sidebar hiding CSS/JS");
+        assert!(
+            !html.contains("data-dash-grid-item data-kind="),
+            "grid wrappers don't collide with data-kind hooks"
+        );
+        assert!(html.contains("$550"), "initial KPI: {html}");
+
+        app.apply(StateEvent::SetParam {
+            name: "region".into(),
+            value: serde_json::json!("South"),
+        })
+        .unwrap();
+        let html = app.render_page().unwrap();
+        assert!(html.contains("$200"), "filtered KPI: {html}");
+        assert!(
+            html.contains("data-dash-tab-target=\"overview\""),
+            "tabs survive state update"
+        );
+        assert!(
+            html.contains("data-dash-grid-item"),
+            "grid survives state update"
+        );
+    }
+
+    #[test]
     fn applying_param_and_selection_events_updates_state_and_html() {
         let mut app = app();
 

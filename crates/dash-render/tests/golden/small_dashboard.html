@@ -82,13 +82,48 @@ table tbody tr:nth-child(even) { background: #fafcfd; }
 .plan-debug { margin-top: 20px; background: var(--dash-surface); border: 1px solid var(--dash-border); border-radius: 10px; padding: 12px 16px; }
 .plan-debug pre { margin: 8px 0 0; white-space: pre-wrap; font-size: 0.85rem; }
 @media (max-width: 900px) { body { padding: 14px; } .layout, .bslib-sidebar-layout { flex-direction: column; align-items: stretch; } .sidebar { flex: 1 1 auto; width: 100%; } .content { width: 100%; } .row:not(.kpi-row), .bslib-grid:not(.kpi-row) { flex-direction: column; } .row.kpi-row { grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr)); gap: 8px; } .row.kpi-row > .kpi-card { padding: 8px; min-height: 72px; border-radius: 8px; } .row.kpi-row .kpi-label { font-size: clamp(0.6rem, 2.2vw, 0.75rem); letter-spacing: 0.01em; line-height: 1.15; overflow-wrap: anywhere; } .row.kpi-row .kpi-value { font-size: clamp(1.05rem, 3.6vw, 1.35rem); margin-top: 3px; } }
+.dash-grid-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: auto 1fr; grid-template-areas: "toggle main" "sidebar main"; gap: 10px 20px; align-items: start; }
+.dash-grid-layout > .dash-sidebar { grid-area: sidebar; }
+.dash-grid-layout > main { grid-area: main; min-width: 0; }
+.dash-grid-layout.no-sidebar, .dash-grid-layout.sidebar-hidden { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "main"; }
+.dash-grid-layout.no-sidebar > .dash-sidebar, .dash-grid-layout.no-sidebar > .dash-sidebar-toggle, .dash-grid-layout.sidebar-hidden > .dash-sidebar, .dash-grid-layout.sidebar-hidden > .dash-sidebar-toggle { display: none; }
+.dash-grid-layout.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; grid-template-areas: "toggle" "main"; }
+.dash-grid-layout.sidebar-collapsed > .dash-sidebar { display: none; }
+.dash-sidebar-toggle { grid-area: toggle; justify-self: start; margin: 0; padding: 6px 10px; border: 1px solid var(--dash-border); border-radius: 6px; background: var(--dash-surface); color: var(--dash-fg); cursor: pointer; font: inherit; font-size: 0.85rem; }
+.dash-sidebar-toggle::before { content: "▾ "; }
+.dash-grid-layout.sidebar-collapsed > .dash-sidebar-toggle::before { content: "▸ "; }
+.dash-tabs { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.dash-tablist { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--dash-border); padding-bottom: 6px; }
+.dash-tab-button { padding: 6px 12px; border: 1px solid transparent; border-radius: 6px 6px 0 0; background: transparent; color: var(--dash-muted); font: inherit; cursor: pointer; }
+.dash-tab-button[aria-selected="true"] { background: var(--dash-surface); border-color: var(--dash-border); color: var(--dash-fg); font-weight: 600; }
+.dash-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: 48px; gap: 16px; width: 100%; min-width: 0; }
+.dash-grid[hidden] { display: none; }
+.dash-grid > .grid-item { min-width: 0; min-height: 0; display: flex; }
+.dash-grid > .grid-item.kpi { --dash-min-w: 2; --dash-min-h: 112px; }
+.dash-grid > .grid-item.markdown { --dash-min-w: 3; --dash-min-h: 112px; }
+.dash-grid > .grid-item.table, .dash-grid > .grid-item.plot { --dash-min-w: 4; --dash-min-h: 240px; }
+.dash-grid > .grid-item.other { --dash-min-w: 1; --dash-min-h: 48px; }
+.dash-grid > .grid-item > .card { width: 100%; height: 100%; min-width: 0; min-height: 0; }
+.dash-grid > .grid-item > .plot-card, .dash-grid > .grid-item > .table-card { display: flex; flex-direction: column; overflow: hidden; }
+.dash-grid > .grid-item > .plot-card > .component-output { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.dash-grid > .grid-item > .table-card > .component-output { flex: 1 1 auto; min-height: 0; overflow: auto; display: block; }
+.dash-grid > .grid-item .plot-card svg { width: 100%; height: 100%; min-height: 0; }
+.dash-grid > .grid-item.markdown > .card { overflow: auto; }
+.dash-grid > .grid-item.below-min { overflow: auto; }
+.dash-grid > .grid-item.below-min > .card { overflow: visible; min-width: calc(var(--dash-min-w, 1) * 90px); min-height: var(--dash-min-h, 48px); }
+@media (max-width: 900px) {
+  .dash-grid-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; grid-template-areas: "toggle" "sidebar" "main"; gap: 10px 0; }
+  .dash-grid-layout .dash-sidebar { width: 100%; }
+  .dash-grid { display: flex; flex-direction: column; gap: 14px; }
+  .dash-grid > .grid-item { width: 100%; height: max(calc(var(--dash-h, 2) * 64px - 16px), var(--dash-min-h, 0px)); }
+}
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body class="">
 <a class="skip-link" href="#main-content">Skip to main content</a>
 <header class="dash-header"><h1>Golden</h1></header>
-<div class="layout bslib-sidebar-layout"><main id="main-content" class="content main" tabindex="-1"><div class="input-placeholder"><label for="control-region">Region</label><select id="control-region" data-param="region" disabled><option value="all" selected>all</option><option value="North">North</option><option value="South">South</option></select></div>
+<div class="layout bslib-sidebar-layout"><main id="main-content" class="content main" tabindex="-1"><div class="input-placeholder" data-param="region"><label for="control-region">Region</label><select id="control-region" data-param="region" disabled><option value="all" selected>all</option><option value="North">North</option><option value="South">South</option></select></div>
 <div class="row bslib-grid" data-height=""><div class="card plot-card bslib-card card-body"><h3>Revenue by region</h3><div class="component-output" data-kind="plot" data-component="trend" data-width="900" data-height="420" role="figure" aria-label="Revenue by region"><svg data-golden-plot="true"></svg></div></div>
 <div class="card table-card bslib-card card-body"><h3>Detail</h3><div class="component-output" data-kind="table" data-component="detail" aria-label="Detail"><table data-quarto-disable-processing="true" data-quarto-bootstrap="false" style="display: table; border-collapse: collapse; margin-left: auto; margin-right: auto; color: #333333; font-size: 16px; font-weight: normal; background-color: #FFFFFF; width: auto; border-top-style: solid; border-top-width: 2px; border-top-color: #A8A8A8; border-right-style: none; border-right-width: 2px; border-right-color: #D3D3D3; border-bottom-style: solid; border-bottom-width: 2px; border-bottom-color: #A8A8A8; border-left-style: none; border-left-width: 2px; border-left-color: #D3D3D3">
 <thead>

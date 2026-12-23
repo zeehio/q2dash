@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 dash-exec = { path = "../dash-exec" }
+dash-graph = { path = "../dash-graph" }
 dash-ir = { path = "../dash-ir" }
 dash-runtime = { path = "../dash-runtime" }
 arrow = { version = "58", default-features = false }
@@ -21,7 +22,6 @@ duckdb = ["ggsql/duckdb"]
 parquet = ["ggsql/parquet"]
 
 [dev-dependencies]
-dash-graph = { path = "../dash-graph" }
 dash-pred = { path = "../dash-pred" }
 dash-q2-adapter = { path = "../dash-q2-adapter" }
 dash-schema = { path = "../dash-schema" }

@@ -5,6 +5,8 @@
 //! later stages (semantic checks, reactive graph, planner, codegen) consume
 //! them.
 
+pub mod grid;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

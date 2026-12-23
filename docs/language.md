@@ -215,6 +215,88 @@ Heading classes and attributes are preserved on `SectionNode` (`level`,
 - **Group** — any other `:::` div with classes/attributes; keeps its
   children.
 
+### Grid and tabs
+
+Dashboards can use a 12-column grid with tabs. Without any `col`/`row`/`w`/`h`
+placement attribute the dashboard keeps the legacy flow layout above. As soon
+as a chart has a placement attribute, the dashboard switches to **grid mode**:
+all charts must be placed on the grid, either at the top level (one implicit
+grid) or inside `.tab` containers of a single `.tabs` div.
+
+```qmd
+::: {.sidebar}
+::: {.input param="region"}
+:::
+:::
+
+::: {.tabs}
+::: {.tab id="overview" title="Overview"}
+::: {.kpi metric="revenue" title="Revenue" col=1 row=1 w=2 h=2}
+:::
+::: {.card title="Notes" col=3 row=1 w=6 h=2}
+Markdown **notes** live in a card.
+:::
+```{ggsql}
+#| id: trend
+#| title: "Weekly revenue"
+#| col: 1
+#| row: 3
+#| w: 6
+#| h: 6
+SELECT week, revenue FROM {{models.sales}}
+VISUALISE week AS x, revenue AS y DRAW bar
+```
+:::
+::: {.tab id="detail" title="Detail"}
+```{ggsql}
+#| id: detail
+#| col: 1
+#| row: 1
+#| w: 12
+#| h: 6
+SELECT region, revenue FROM {{models.sales}} TABULATE region, revenue
+```
+:::
+:::
+```
+
+- Placement attributes are 1-based: `col` 1–12, `row` ≥ 1, `w` ≥ 1 and
+  `h` ≥ 1, with `col + w - 1 <= 12`. They can be set on `.card`, `.kpi` and
+  ggsql chunks (`#| col: 1`, `#| row: 1`, `#| w: 6`, `#| h: 6`). A partially
+  specified or out-of-range placement is an error, and placed items may not
+  overlap.
+- Each tab owns its own grid. Every `.tab` needs a unique `id` and may set a
+  `title` (defaults to the id). A tabbed grid dashboard cannot mix content
+  outside `.tabs`; an un-tabbed grid dashboard has one implicit grid. `.tabs`
+  and `.tab` require grid mode, so a flow dashboard using them is an error.
+- Grid geometry: 12 columns, 48px row unit, 16px gap, vertical page scroll.
+  Empty cells are allowed. Charts are placed freely; moving/resizing charts in
+  the studio pushes overlapped charts down instead of swapping them.
+- Minimum and default sizes (columns × rows):
+
+  | Component | Minimum | Default |
+  | --- | --- | --- |
+  | KPI | 2×2 | 2×2 |
+  | Markdown `.card` | 3×2 | 6×2 |
+  | Table | 4×4 | 6×6 |
+  | Plot | 4×4 | 6×6 |
+
+  Below the minimum size a chart keeps its minimum content size and scrolls
+  internally; at or above it the chart fills the assigned cells.
+- Inputs belong in the top-level `.sidebar` (a heading section or `:::`
+  group) and are never grid items. Their order follows declaration order.
+- On viewports narrower than 900px the grid collapses to a single full-width
+  column in `(row, col)` reading order, keeping row heights with the minimum
+  enforced, and the sidebar becomes a collapsible panel above the grid.
+- In published dashboards (static HTML, `dash-serve`, Shiny and WASM) the
+  sidebar is a left collapsible drawer, expanded on desktop and collapsed on
+  narrow screens; its collapse state is stored per browser and a reload always
+  starts on the first tab. Only inputs transitively referenced by charts,
+  models or metrics on the active tab are shown (inputs read through
+  selections and `reset_on` included). Inputs with no consumer on the active
+  tab stay hidden with their values preserved, and a tab with no referenced
+  inputs hides the sidebar entirely.
+
 ## SQL templates
 
 `models.sql`, `dimensions.from`, `metrics.expr`, `params.from` and `{ggsql}`

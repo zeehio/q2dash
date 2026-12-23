@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use dash_exec::{UriReader, open_dashboard_reader_with_env};
+use dash_ir::grid::dashboard_uses_grid;
 use dash_ir::{Component, Dashboard, LayoutNode, ParamKind};
 use dash_render::{RenderOptions, render_component_fragment, render_dashboard_fragment};
 use dash_serve::{DashboardApp, ServeError, StateEvent};
@@ -245,6 +246,8 @@ pub fn metadata_for_app<R: Reader>(app: &DashboardApp<R>) -> Result<Value, Strin
         "selections": dashboard.frontmatter.selections,
         "layout": layout,
         "outputs": outputs,
+        "grid_mode": dashboard_uses_grid(dashboard),
+        "tab_params": dash_graph::tab_param_map(dashboard),
     }))
 }
 
@@ -323,6 +326,7 @@ impl LayoutBuilder<'_> {
                         let children = self.nodes(&group.children, &format!("{path}.children"));
                         json!({
                             "kind": "group",
+                            "id": group.id,
                             "classes": group.classes,
                             "attrs": group.attrs,
                             "children": children,
@@ -337,6 +341,7 @@ impl LayoutBuilder<'_> {
                             "component_id": component_id,
                             "output_id": output_id,
                             "title": block.title,
+                            "attrs": block.attrs,
                         })
                     }
                     LayoutNode::Component(Component::Table(block)) => {
@@ -348,6 +353,7 @@ impl LayoutBuilder<'_> {
                             "component_id": component_id,
                             "output_id": output_id,
                             "title": block.title,
+                            "attrs": block.attrs,
                         })
                     }
                     LayoutNode::Component(Component::Metric(card)) => {
@@ -366,6 +372,7 @@ impl LayoutBuilder<'_> {
                             "output_id": output_id,
                             "title": title,
                             "metric": card.metric,
+                            "attrs": card.attrs,
                         })
                     }
                     LayoutNode::Component(Component::Input(input)) => {
@@ -379,6 +386,7 @@ impl LayoutBuilder<'_> {
                             "kind": "code",
                             "language": code.language,
                             "code": code.code,
+                            "attrs": code.attrs,
                         })
                     }
                 }
@@ -525,6 +533,8 @@ INSERT INTO genes VALUES ('TP53'),('BRCA1'),('BRCA2');
         assert_eq!(meta["title"], "Retail");
         assert_eq!(meta["params"]["gene"]["kind"], "search_select");
         assert_eq!(meta["params"]["gene"]["limit"], 5);
+        assert_eq!(meta["grid_mode"], false);
+        assert_eq!(meta["tab_params"]["main"], json!(["region"]));
         let outputs = meta["outputs"].as_array().unwrap();
         let ids: Vec<&str> = outputs
             .iter()

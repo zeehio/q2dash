@@ -84,6 +84,7 @@ fn write_common_app_files(
     let selection_js = SELECTION_JS.replace("__SELECTIONS__", &selections);
     fs::write(app_dir.join("www/dash-selection.js"), selection_js)?;
     fs::write(app_dir.join("www/dash-search-select.js"), SEARCH_SELECT_JS)?;
+    fs::write(app_dir.join("www/dash-layout.js"), dash_render::layout_js())?;
     Ok(())
 }
 
@@ -315,10 +316,116 @@ build_control <- function(name, p) {
 }
 
 # Build the dashboard layout with first-class Shiny outputs per component.
+node_classes <- function(node) unlist(node$classes %||% list())
+node_attrs <- function(node) node$attrs %||% list()
+
+node_placement <- function(node) {
+  attrs <- node_attrs(node)
+  keys <- c("col", "row", "w", "h")
+  if (!all(keys %in% names(attrs))) return(NULL)
+  values <- suppressWarnings(as.integer(c(attrs$col, attrs$row, attrs$w, attrs$h)))
+  if (any(is.na(values)) || any(values < 1)) return(NULL)
+  names(values) <- keys
+  values
+}
+
+grid_kind <- function(node) {
+  kind <- node$kind %||% ""
+  if (identical(kind, "metric")) return("kpi")
+  if (identical(kind, "plot")) return("plot")
+  if (identical(kind, "table")) return("table")
+  if (identical(kind, "card")) return("markdown")
+  "other"
+}
+
+grid_min_size <- function(kind) {
+  if (identical(kind, "kpi")) return(c(2L, 2L))
+  if (identical(kind, "markdown")) return(c(3L, 2L))
+  if (kind %in% c("table", "plot")) return(c(4L, 4L))
+  c(1L, 1L)
+}
+
+grid_item_ui <- function(node) {
+  p <- node_placement(node)
+  if (is.null(p)) p <- c(col = 1L, row = 1L, w = 12L, h = 2L)
+  kind <- grid_kind(node)
+  minimum <- grid_min_size(kind)
+  below <- p[["w"]] < minimum[1] || p[["h"]] < minimum[2]
+  classes <- paste(c("grid-item", kind, if (below) "below-min"), collapse = " ")
+  style <- sprintf(
+    "grid-column: %d / span %d; grid-row: %d / span %d; --dash-h: %d;",
+    p[["col"]], p[["w"]], p[["row"]], p[["h"]], p[["h"]]
+  )
+  div(
+    class = classes, style = style,
+    `data-dash-grid-item` = "", `data-grid-kind` = kind,
+    `data-col` = p[["col"]], `data-row` = p[["row"]],
+    `data-w` = p[["w"]], `data-h` = p[["h"]],
+    node_ui(node, FALSE)
+  )
+}
+
+grid_order <- function(nodes) {
+  rows <- vapply(nodes, function(node) { p <- node_placement(node); if (is.null(p)) 1e9 else p[["row"]] }, numeric(1))
+  cols <- vapply(nodes, function(node) { p <- node_placement(node); if (is.null(p)) 1e9 else p[["col"]] }, numeric(1))
+  order(rows, cols)
+}
+
+grid_items_ui <- function(nodes) {
+  if (length(nodes) == 0) return(tagList())
+  tagList(lapply(nodes[grid_order(nodes)], grid_item_ui))
+}
+
+grid_layout_ui <- function(nodes) {
+  content <- Filter(function(node) !("sidebar" %in% node_classes(node)), nodes)
+  tabs <- Filter(function(node) identical(node$kind %||% "", "group") && "tabs" %in% node_classes(node), content)
+  if (length(tabs) > 0) {
+    tab_nodes <- Filter(function(node) "tab" %in% node_classes(node), tabs[[1]]$children %||% list())
+    ids <- vapply(seq_along(tab_nodes), function(i) {
+      tab <- tab_nodes[[i]]
+      explicit <- tab$id %||% node_attrs(tab)$id
+      if (!is.null(explicit) && nzchar(explicit)) explicit else paste0("tab-", i)
+    }, character(1))
+    buttons <- tagList(lapply(seq_along(tab_nodes), function(i) {
+      title <- node_attrs(tab_nodes[[i]])$title %||% ids[i]
+      if (!nzchar(title)) title <- ids[i]
+      selected <- i == 1
+      tags$button(
+        type = "button", class = paste(c("dash-tab-button", if (selected) "active"), collapse = " "),
+        id = paste0("dash-tab-button-", i - 1), role = "tab",
+        `aria-selected` = if (selected) "true" else "false",
+        `aria-controls` = paste0("dash-tab-panel-", i - 1),
+        tabindex = if (selected) "0" else "-1",
+        `data-dash-tab-target` = ids[i], title
+      )
+    }))
+    panels <- tagList(lapply(seq_along(tab_nodes), function(i) {
+      attrs <- list(
+        class = "dash-grid bslib-grid", role = "tabpanel",
+        id = paste0("dash-tab-panel-", i - 1),
+        `aria-labelledby` = paste0("dash-tab-button-", i - 1),
+        `data-dash-panel` = ids[i]
+      )
+      if (i > 1) attrs$hidden <- "hidden"
+      do.call(div, c(attrs, list(grid_items_ui(tab_nodes[[i]]$children %||% list()))))
+    }))
+    return(div(
+      class = "dash-tabs", `data-dash-tabs` = "",
+      div(class = "dash-tablist", role = "tablist", `aria-label` = "Dashboard tabs", buttons),
+      div(class = "dash-tab-panels", panels)
+    ))
+  }
+  div(
+    class = "dash-grid bslib-grid",
+    `data-dash-panel` = "main", `data-dash-implicit-tab` = "true",
+    grid_items_ui(content)
+  )
+}
+
 node_ui <- function(node, in_card = FALSE) {
   kind <- node$kind %||% ""
   if (identical(kind, "section")) {
-    classes <- unlist(node$classes %||% list())
+    classes <- node_classes(node)
     if ("sidebar" %in% classes) return(NULL)
     children <- layout_ui(node$children %||% list(), FALSE)
     level <- as.integer(node$level %||% 1)
@@ -339,7 +446,7 @@ node_ui <- function(node, in_card = FALSE) {
     return(div(class = "card", tagList(if (nzchar(title)) tags$h3(title), layout_ui(node$children %||% list(), TRUE))))
   }
   if (identical(kind, "group")) {
-    classes <- c("group", unlist(node$classes %||% list()))
+    classes <- c("group", node_classes(node))
     return(div(class = paste(classes, collapse = " "), layout_ui(node$children %||% list(), in_card)))
   }
   if (kind %in% c("plot", "table", "metric")) {
@@ -348,7 +455,10 @@ node_ui <- function(node, in_card = FALSE) {
     card_class <- switch(kind, plot = "card plot-card", table = "card table-card", metric = "card kpi-card")
     return(div(class = card_class, output))
   }
-  if (identical(kind, "text")) return(div(class = "card text-card", tags$p(node$text %||% "")))
+  if (identical(kind, "text")) {
+    if (isTRUE(in_card)) return(tags$p(node$text %||% ""))
+    return(div(class = "card text-card", tags$p(node$text %||% "")))
+  }
   if (identical(kind, "code")) return(div(class = "card", tags$pre(tags$code(class = paste0("language-", node$language %||% ""), node$code %||% ""))))
   NULL
 }
@@ -361,16 +471,26 @@ ui <- fluidPage(
   tags$head(
     tags$link(rel = "stylesheet", type = "text/css", href = "dash.css"),
     tags$script(src = "dash-selection.js"),
-    tags$script(src = "dash-search-select.js")
+    tags$script(src = "dash-search-select.js"),
+    tags$script(src = "dash-layout.js")
   ),
   titlePanel(app_title),
-  sidebarLayout(
-    sidebarPanel(
+  div(
+    class = "layout bslib-sidebar-layout dash-grid-layout",
+    tags$button(
+      "Filters", type = "button", class = "dash-sidebar-toggle", `data-dash-sidebar-toggle` = "",
+      `aria-expanded` = "true", `aria-controls` = "dash-sidebar"
+    ),
+    tags$aside(
+      id = "dash-sidebar", class = "sidebar dash-sidebar", `aria-label` = "Dashboard controls",
       uiOutput("param_controls"),
       uiOutput("selection_chips"),
       actionButton("clear_selections", "Clear selections")
     ),
-    mainPanel(uiOutput("dashboard_content"), width = 9)
+    tags$main(
+      id = "main-content", class = "content main", tabindex = "-1",
+      uiOutput("dashboard_content")
+    )
   )
 )
 
@@ -395,12 +515,14 @@ server <- function(input, output, session) {
 
   output$param_controls <- renderUI({
     tagList(lapply(names(meta$params), function(name) {
-      build_control(name, meta$params[[name]])
+      div(class = "input-placeholder", `data-param` = name, build_control(name, meta$params[[name]]))
     }))
   })
 
   output$dashboard_content <- renderUI({
-    layout_ui(meta$layout)
+    tab_params <- jsonlite::toJSON(meta$tab_params %||% list(), auto_unbox = TRUE)
+    content <- if (isTRUE(meta$grid_mode)) grid_layout_ui(meta$layout) else layout_ui(meta$layout)
+    tags$div(class = "dash-content-root", `data-dash-tab-params` = tab_params, content)
   })
 
   # First-class Shiny outputs: one renderUI per Plot/Table/KPI component.
@@ -631,6 +753,143 @@ def build_control(name, p):
     return ui.input_text(input_id, label, value=value)
 
 
+def node_classes(node):
+    return [str(value) for value in (node.get("classes") or [])]
+
+
+def node_attrs(node):
+    return node.get("attrs") or {}
+
+
+def node_placement(node):
+    attrs = node_attrs(node)
+    try:
+        placement = {key: int(attrs[key]) for key in ("col", "row", "w", "h")}
+    except Exception:
+        return None
+    if any(value < 1 for value in placement.values()):
+        return None
+    return placement
+
+
+def grid_kind(node):
+    kind = node.get("kind") or ""
+    return {"metric": "kpi", "plot": "plot", "table": "table", "card": "markdown"}.get(
+        kind, "other"
+    )
+
+
+def grid_min_size(kind):
+    return {
+        "kpi": (2, 2),
+        "markdown": (3, 2),
+        "table": (4, 4),
+        "plot": (4, 4),
+    }.get(kind, (1, 1))
+
+
+def grid_item_ui(node):
+    p = node_placement(node) or {"col": 1, "row": 1, "w": 12, "h": 2}
+    kind = grid_kind(node)
+    min_w, min_h = grid_min_size(kind)
+    below = p["w"] < min_w or p["h"] < min_h
+    classes = "grid-item " + kind + (" below-min" if below else "")
+    style = (
+        f"grid-column: {p['col']} / span {p['w']}; "
+        f"grid-row: {p['row']} / span {p['h']}; --dash-h: {p['h']};"
+    )
+    return ui.div(
+        node_ui(node, False),
+        class_=classes,
+        style=style,
+        **{
+            "data-dash-grid-item": "",
+            "data-grid-kind": kind,
+            "data-col": str(p["col"]),
+            "data-row": str(p["row"]),
+            "data-w": str(p["w"]),
+            "data-h": str(p["h"]),
+        },
+    )
+
+
+def grid_items_ui(nodes):
+    def sort_key(node):
+        p = node_placement(node)
+        return (p["row"], p["col"]) if p else (10**9, 10**9)
+
+    return ui.TagList(*[grid_item_ui(node) for node in sorted(nodes, key=sort_key)])
+
+
+def _tab_id(tab, index):
+    explicit = tab.get("id") or node_attrs(tab).get("id")
+    return explicit if explicit else f"tab-{index + 1}"
+
+
+def grid_layout_ui(nodes):
+    content = [node for node in (nodes or []) if "sidebar" not in node_classes(node)]
+    tabs = [
+        node
+        for node in content
+        if (node.get("kind") == "group" and "tabs" in node_classes(node))
+    ]
+    if tabs:
+        tab_nodes = [
+            node for node in (tabs[0].get("children") or []) if "tab" in node_classes(node)
+        ]
+        ids = [_tab_id(tab, index) for index, tab in enumerate(tab_nodes)]
+        buttons = ui.TagList(
+            *[
+                ui.tags.button(
+                    node_attrs(tab).get("title") or ids[index],
+                    type="button",
+                    class_="dash-tab-button" + (" active" if index == 0 else ""),
+                    id=f"dash-tab-button-{index}",
+                    role="tab",
+                    **{
+                        "aria-selected": "true" if index == 0 else "false",
+                        "aria-controls": f"dash-tab-panel-{index}",
+                        "tabindex": "0" if index == 0 else "-1",
+                        "data-dash-tab-target": ids[index],
+                    },
+                )
+                for index, tab in enumerate(tab_nodes)
+            ]
+        )
+        panels = ui.TagList(
+            *[
+                ui.div(
+                    grid_items_ui(tab.get("children") or []),
+                    class_="dash-grid bslib-grid",
+                    role="tabpanel",
+                    id=f"dash-tab-panel-{index}",
+                    **{
+                        "aria-labelledby": f"dash-tab-button-{index}",
+                        "data-dash-panel": ids[index],
+                        **({"hidden": "hidden"} if index > 0 else {}),
+                    },
+                )
+                for index, tab in enumerate(tab_nodes)
+            ]
+        )
+        return ui.div(
+            ui.div(
+                buttons,
+                class_="dash-tablist",
+                role="tablist",
+                **{"aria-label": "Dashboard tabs"},
+            ),
+            ui.div(panels, class_="dash-tab-panels"),
+            class_="dash-tabs",
+            **{"data-dash-tabs": ""},
+        )
+    return ui.div(
+        grid_items_ui(content),
+        class_="dash-grid bslib-grid",
+        **{"data-dash-panel": "main", "data-dash-implicit-tab": "true"},
+    )
+
+
 def layout_ui(nodes, in_card=False):
     children = [
         child
@@ -643,7 +902,7 @@ def layout_ui(nodes, in_card=False):
 def node_ui(node, in_card=False):
     kind = node.get("kind") or ""
     if kind == "section":
-        classes = node.get("classes") or []
+        classes = node_classes(node)
         if "sidebar" in classes:
             return None
         children = layout_ui(node.get("children") or [], False)
@@ -656,7 +915,7 @@ def node_ui(node, in_card=False):
         if level == 2:
             return ui.div(children, class_="row")
         if level == 3:
-            attrs = node.get("attrs") or {}
+            attrs = node_attrs(node)
             width = attrs.get("width")
             if width:
                 return ui.div(children, class_="col", style="flex: 0 0 " + str(width))
@@ -670,9 +929,7 @@ def node_ui(node, in_card=False):
             class_="card",
         )
     if kind == "group":
-        classes = " ".join(
-            ["group"] + [str(value) for value in (node.get("classes") or [])]
-        )
+        classes = " ".join(["group"] + node_classes(node))
         return ui.div(layout_ui(node.get("children") or [], in_card), class_=classes)
     if kind in ("plot", "table", "metric"):
         output = ui.output_ui(node["output_id"])
@@ -685,6 +942,8 @@ def node_ui(node, in_card=False):
         }[kind]
         return ui.div(output, class_=card_class)
     if kind == "text":
+        if in_card:
+            return ui.tags.p(node.get("text") or "")
         return ui.div(ui.tags.p(node.get("text") or ""), class_="card text-card")
     if kind == "code":
         code_class = "language-" + str(node.get("language") or "")
@@ -693,7 +952,6 @@ def node_ui(node, in_card=False):
             class_="card",
         )
     return None
-
 
 def selection_chips_ui(state):
     chips = []
@@ -720,15 +978,35 @@ app_ui = ui.page_fluid(
         ui.tags.link(rel="stylesheet", type="text/css", href="dash.css"),
         ui.tags.script(src="dash-selection.js"),
         ui.tags.script(src="dash-search-select.js"),
+        ui.tags.script(src="dash-layout.js"),
     ),
     ui.tags.h1(TITLE),
-    ui.layout_sidebar(
-        ui.sidebar(
+    ui.div(
+        ui.tags.button(
+            "Filters",
+            type="button",
+            class_="dash-sidebar-toggle",
+            **{
+                "data-dash-sidebar-toggle": "",
+                "aria-expanded": "true",
+                "aria-controls": "dash-sidebar",
+            },
+        ),
+        ui.tags.aside(
             ui.output_ui("param_controls"),
             ui.output_ui("selection_chips"),
             ui.input_action_button("clear_selections", "Clear selections"),
+            id="dash-sidebar",
+            class_="sidebar dash-sidebar",
+            **{"aria-label": "Dashboard controls"},
         ),
-        ui.output_ui("dashboard_content"),
+        ui.tags.main(
+            ui.output_ui("dashboard_content"),
+            id="main-content",
+            class_="content main",
+            tabindex="-1",
+        ),
+        class_="layout bslib-sidebar-layout dash-grid-layout",
     ),
 )
 
@@ -754,14 +1032,29 @@ def server(input, output, session):
 
     def render_param_controls():
         controls = [
-            build_control(name, meta["params"][name]) for name in meta["params"]
+            ui.div(
+                build_control(name, meta["params"][name]),
+                class_="input-placeholder",
+                **{"data-param": name},
+            )
+            for name in meta["params"]
         ]
         return ui.div(*controls)
 
     output(id="param_controls")(render.ui(render_param_controls))
 
     def render_dashboard_content():
-        return layout_ui(meta["layout"])
+        tab_params = json.dumps(meta.get("tab_params") or {})
+        content = (
+            grid_layout_ui(meta["layout"])
+            if meta.get("grid_mode")
+            else layout_ui(meta["layout"])
+        )
+        return ui.div(
+            content,
+            class_="dash-content-root",
+            **{"data-dash-tab-params": tab_params},
+        )
 
     output(id="dashboard_content")(render.ui(render_dashboard_content))
 
@@ -1092,6 +1385,8 @@ mod tests {
 
     use dash_ir::{Dashboard, Frontmatter};
     use dash_render::dashboard_css;
+    use dash_serve::DashboardApp;
+    use ggsql::reader::Reader;
 
     use super::*;
 
@@ -1278,6 +1573,275 @@ params:
             assert!(js.contains("addCustomMessageHandler"));
             assert!(js.contains("Shiny.setInputValue"));
             assert!(js.contains("latestNonce"));
+        }
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn generates_grid_tabs_apps_with_data_hooks_and_valid_syntax() {
+        let temp = temp_dir("grid-gen");
+        let library = temp.join("fake-native.so");
+        fs::write(&library, b"fake").unwrap();
+        let qmd = r#"---
+title: Grid Retail
+sources:
+  local: { reader: "sqlite://:memory:" }
+params:
+  region:
+    type: select
+    label: Region
+    choices: [all, North, South]
+    default: all
+  note:
+    type: text
+    label: Note
+    default: hi
+models:
+  sales:
+    sql: "SELECT region, revenue FROM fct_orders WHERE ({{params.region}} = 'all' OR region = {{params.region}})"
+metrics:
+  revenue: { model: sales, expr: "sum(revenue)", format: usd, label: Revenue }
+---
+::: {.sidebar}
+::: {.input param="region"}
+:::
+::: {.input param="note"}
+:::
+:::
+::: {.tabs}
+::: {.tab id="overview" title="Overview"}
+::: {.kpi metric="revenue" title="Revenue" col=1 row=1 w=2 h=2}
+:::
+::: {.card title="Notes" col=3 row=1 w=6 h=2}
+Static **notes**.
+:::
+```{ggsql}
+#| id: trend
+#| title: "Weekly revenue"
+#| col: 1
+#| row: 3
+#| w: 6
+#| h: 6
+SELECT region, revenue FROM {{models.sales}} VISUALISE region AS x, revenue AS y DRAW bar
+```
+:::
+::: {.tab id="detail" title="Detail"}
+```{ggsql}
+#| id: detail
+#| title: "Detail"
+#| col: 1
+#| row: 1
+#| w: 12
+#| h: 6
+SELECT region, revenue FROM {{models.sales}} TABULATE region, revenue
+```
+:::
+:::
+"#;
+        let dashboard = dash_q2_adapter::parse_dashboard(qmd).expect("grid qmd parses");
+        // Build the real Shiny metadata (simplified layout tree, outputs,
+        // grid_mode and tab_params) as the native bindings would return it.
+        let reader =
+            ggsql::reader::SqliteReader::from_connection_string("sqlite://:memory:").unwrap();
+        reader
+            .execute_sql(
+                "CREATE TABLE fct_orders (region TEXT, revenue REAL);
+                 INSERT INTO fct_orders VALUES ('North', 100), ('South', 75);",
+            )
+            .unwrap();
+        let meta_app = DashboardApp::new(dashboard.clone(), reader).unwrap();
+        let meta_json =
+            serde_json::to_string_pretty(&dash_bindings::metadata_for_app(&meta_app).unwrap())
+                .unwrap();
+        assert!(
+            meta_json.contains("\"grid_mode\": true"),
+            "meta: {meta_json}"
+        );
+        assert!(meta_json.contains("\"tab_params\""), "meta: {meta_json}");
+        let r_dir = temp.join("r-grid");
+        generate_shiny_app(
+            &dashboard,
+            &ShinyTargetOptions {
+                native_library: library.clone(),
+                init_sql: None,
+                title: None,
+            },
+            &r_dir,
+        )
+        .unwrap();
+        fs::write(r_dir.join("meta.json"), &meta_json).unwrap();
+        let app_r = fs::read_to_string(r_dir.join("app.R")).unwrap();
+        assert!(app_r.contains("grid_layout_ui <- function(nodes)"));
+        assert!(app_r.contains("grid_item_ui <- function(node)"));
+        assert!(app_r.contains("data-dash-grid-item"));
+        assert!(app_r.contains("data-grid-kind"));
+        assert!(app_r.contains("data-dash-tab-target"));
+        assert!(app_r.contains("data-dash-tab-params"));
+        assert!(app_r.contains("isTRUE(meta$grid_mode)"));
+        assert!(app_r.contains("grid_layout_ui(meta$layout)"));
+        assert!(app_r.contains("dash-layout.js"));
+        assert!(
+            app_r.contains("node_ui(node, FALSE)"),
+            "grid items keep their card wrapper"
+        );
+        assert!(!app_r.contains("data-dash-grid-item` = \"\", `data-kind`"));
+        let layout_js = fs::read_to_string(r_dir.join("www/dash-layout.js")).unwrap();
+        assert_eq!(layout_js, dash_render::layout_js());
+        let metadata: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(r_dir.join("dashboard.json")).unwrap())
+                .unwrap();
+        let tabs = &metadata["layout"][1]["Group"];
+        assert_eq!(tabs["classes"], serde_json::json!(["tabs"]));
+        assert_eq!(tabs["children"][0]["Group"]["id"], "overview");
+        assert_eq!(
+            tabs["children"][0]["Group"]["children"][0]["Component"]["Metric"]["attrs"]["col"],
+            "1"
+        );
+        assert_eq!(
+            tabs["children"][0]["Group"]["children"][2]["Component"]["Plot"]["attrs"]["h"],
+            "6"
+        );
+
+        let py_dir = temp.join("py-grid");
+        generate_shiny_python_app(
+            &dashboard,
+            &ShinyPythonTargetOptions {
+                native_library: library,
+                init_sql: None,
+                title: None,
+            },
+            &py_dir,
+        )
+        .unwrap();
+        fs::write(py_dir.join("meta.json"), &meta_json).unwrap();
+        let app_py = fs::read_to_string(py_dir.join("app.py")).unwrap();
+        assert!(app_py.contains("def grid_layout_ui(nodes):"));
+        assert!(app_py.contains("def grid_item_ui(node):"));
+        assert!(app_py.contains("data-dash-grid-item"));
+        assert!(app_py.contains("data-grid-kind"));
+        assert!(app_py.contains("data-dash-tab-target"));
+        assert!(app_py.contains("data-dash-tab-params"));
+        assert!(app_py.contains("grid_layout_ui(meta[\"layout\"])"));
+        assert!(
+            app_py.contains("node_ui(node, False)"),
+            "grid items keep their card wrapper"
+        );
+        assert!(app_py.contains("dash-layout.js"));
+
+        // Exercise the generated UI helpers with the real metadata when R and
+        // Python (and their Shiny packages) are available in this environment.
+        let r_check = r_dir.join("check_grid.R");
+        fs::write(
+            &r_check,
+            r#"if (!requireNamespace("shiny", quietly = TRUE)) quit(status = 0)
+suppressPackageStartupMessages(library(shiny))
+setwd(commandArgs(TRUE)[1])
+source_lines <- readLines("app.R")
+source_lines <- source_lines[seq_len(grep("^server <- function", source_lines) - 1)]
+source_lines <- source_lines[!grepl("^dash_dll <- dyn.load", source_lines)]
+eval(parse(text = source_lines))
+meta <- jsonlite::fromJSON("meta.json", simplifyVector = FALSE)
+stopifnot(isTRUE(meta$grid_mode))
+html <- paste(as.character(grid_layout_ui(meta$layout)), collapse = "\n")
+stopifnot(grepl("data-dash-tabs", html, fixed = TRUE))
+stopifnot(grepl("data-dash-grid-item", html, fixed = TRUE))
+stopifnot(grepl('data-grid-kind="kpi"', html, fixed = TRUE))
+stopifnot(grepl('data-grid-kind="markdown"', html, fixed = TRUE))
+stopifnot(grepl('data-dash-tab-target="overview"', html, fixed = TRUE))
+stopifnot(grepl('data-dash-tab-target="detail"', html, fixed = TRUE))
+stopifnot(grepl("grid-column: 1 / span 2; grid-row: 1 / span 2", html, fixed = TRUE))
+stopifnot(grepl('class="card kpi-card"', html, fixed = TRUE))
+stopifnot(grepl('class="card plot-card"', html, fixed = TRUE))
+tp <- as.character(jsonlite::toJSON(meta$tab_params, auto_unbox = TRUE))
+stopifnot(grepl('"overview":["region"]', tp, fixed = TRUE))
+stopifnot(grepl('"detail":["region"]', tp, fixed = TRUE))
+stopifnot(!grepl('"note"', tp, fixed = TRUE))
+cat("R GRID UI OK\n")
+"#,
+        )
+        .unwrap();
+        if let Ok(status) = std::process::Command::new("Rscript")
+            .arg(&r_check)
+            .arg(&r_dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            assert!(status.success(), "generated R grid UI helpers work");
+        }
+
+        let py_check = py_dir.join("check_grid.py");
+        fs::write(
+            &py_check,
+            r#"import json
+import sys
+from pathlib import Path
+
+try:
+    from shiny import ui
+except Exception:
+    sys.exit(0)
+
+app_dir = Path(sys.argv[1]).resolve()
+source = (app_dir / "app.py").read_text(encoding="utf-8").splitlines()
+cut = next(i for i, line in enumerate(source) if line.startswith("def server("))
+snippet = "\n".join(
+    line
+    for line in source[:cut]
+    if not line.startswith("import dash_python")
+)
+ns = {"__file__": str(app_dir / "app.py"), "__name__": "grid_test_app"}
+exec(compile(snippet, "app.py", "exec"), ns)
+meta = json.loads((app_dir / "meta.json").read_text(encoding="utf-8"))
+assert meta["grid_mode"] is True
+html = str(ns["grid_layout_ui"](meta["layout"]))
+assert "data-dash-tabs" in html, html
+assert "data-dash-grid-item" in html, html
+assert 'data-grid-kind="kpi"' in html, html
+assert 'data-grid-kind="markdown"' in html, html
+assert 'data-dash-tab-target="overview"' in html, html
+assert 'data-dash-tab-target="detail"' in html, html
+assert "grid-column: 1 / span 2; grid-row: 1 / span 2" in html, html
+assert 'class="card kpi-card"' in html, html
+assert 'class="card plot-card"' in html, html
+tp = json.dumps(meta["tab_params"])
+assert '"overview": ["region"]' in tp, tp
+assert '"detail": ["region"]' in tp, tp
+assert "note" not in tp, tp
+print("PY GRID UI OK")
+"#,
+        )
+        .unwrap();
+        if let Ok(status) = std::process::Command::new("python3")
+            .arg(&py_check)
+            .arg(&py_dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            assert!(status.success(), "generated Python grid UI helpers work");
+        }
+
+        // Syntax-check the generated apps when the runtimes are available.
+        if let Ok(status) = std::process::Command::new("Rscript")
+            .arg("-e")
+            .arg("parse(file=commandArgs(TRUE)[1])")
+            .arg(r_dir.join("app.R"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            assert!(status.success(), "generated app.R parses");
+        }
+        if let Ok(status) = std::process::Command::new("python3")
+            .arg("-c")
+            .arg("import ast, sys; ast.parse(open(sys.argv[1], encoding='utf-8').read())")
+            .arg(py_dir.join("app.py"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            assert!(status.success(), "generated app.py parses");
         }
         let _ = fs::remove_dir_all(&temp);
     }
