@@ -23,7 +23,7 @@ required):
   not used by this Rust build.
 - **q2dash-assets**: prebuilt browser runtime bundle (`dash_wasm.wasm`,
   `dash-client.mjs`, pinned `ggsql-wasm@0.6.0` JS/WASM/fonts) from
-  <https://github.com/zeehio/q2dash-assets>, pinned by git tag `v0.1.0`. It is
+  <https://github.com/zeehio/q2dash-assets>, pinned by git tag `v0.1.1`. It is
   embedded in the `q2dash` binary and Python wheel and powers `q2dash export`.
 
 Workspace crates:
