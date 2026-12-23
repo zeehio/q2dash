@@ -101,7 +101,7 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   (syntax via `ggsql::validate` + schema probe). **Done.**
 - `crates/dash-mcp`: shared AI authoring core + `q2dash` CLI (`describe`,
   `validate`, `render`, `plan`, `sources`, `describe-table`, `snapshot`,
-  `choices`, `preview`, `skill`) and a local stdio **MCP server**
+  `choices`, `preview`, `studio`, `skill`) and a local stdio **MCP server**
   (`q2dash mcp`: `initialize`, `ping`, `tools/list`, `tools/call`) exposing
   eight authoring tools. Data-plane tools report explicit
   `reachable`/`cached`/`unavailable` statuses: live database first, then
@@ -156,6 +156,27 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
     verified with `shiny.testserver`.
   The legacy JSON-lines `dash-shiny-worker` binary remains for protocol tests
   and compatibility, but generated apps use the direct bindings.
+- `crates/dash-studio`: **`q2dash studio <dashboard.qmd|project-dir>`** local
+  single-user graphical editor: a Rust HTTP backend + browser SPA. QMD is the
+  single source of truth; the SPA has a drag/resize 12-column canvas with
+  push-down collision handling, tabs add/rename/reorder/delete, palette for
+  KPI/plot/table/Markdown, chart inspector (title/id/tab/placement, metric +
+  format, SQL/ggsql and Markdown editors), visual Models / Metrics /
+  Interactions / Filters & Inputs panels for all eight parameter types, and a
+  two-way QMD/SQL source editor with schema-aware autocomplete, browser
+  undo/redo, dirty indicator, explicit Save / Save As and confirm-on-leave.
+  Draft canvas rendering reuses the existing `dash-render`/`DashboardApp`
+  stack (interactive iframe backed by `/api/canvas` + `/api/state`), debounced
+  over the in-memory draft and session credentials. Supports project dashboard
+  picker + New Dashboard (`<slug>.qmd` at project root, ignoring
+  subdirectories), structured Add Source forms (SQLite, Databricks,
+  PostgreSQL, MySQL, SQL Server, ODBC, custom URI) with Test connection,
+  editable `${ENV_VAR}` secret placeholders resolved session-memory → server
+  env → credentials panel (never written/logged/persisted), connection-required
+  canvas placeholders plus `.q2dash/schema` autocomplete fallback while
+  offline, and multi-file CSV import (`data/<name>.csv` + project
+  `data/source.sqlite`, inferred integer/real/date/text types, editable table
+  names, replace confirmation). See [docs/studio.md](docs/studio.md).
 - **q2 integration and polish**: `_brand.yml` files load through q2's
   `quarto-brand` model into shared `--dash-*` CSS tokens consumed by layout,
   cards, tables, KPIs and controls, with bslib-compatible dashboard classes
@@ -167,9 +188,8 @@ executes/compiles it to static HTML, Shiny or Wasm. No `reactive({})`, no
   golden HTML test and the jsdom/Shiny server suites run in CI alongside fmt,
   clippy `-D warnings` and coverage.
 - Remaining stages (live warehouse integration tests with per-viewer
-  credentials, Shiny server deployment/RLS, full q2 SASS compilation and
-  graphical webapp authoring): **partially designed, not fully implemented
-  yet.**
+  credentials, Shiny server deployment/RLS and full q2 SASS compilation):
+  **partially designed, not fully implemented yet.**
 
 See [docs/roadmap.md](docs/roadmap.md).
 
@@ -313,6 +333,7 @@ stdio MCP server for AI authoring, live in one binary (`crates/dash-mcp`):
 cargo run -p dash-mcp -- validate path/to/dashboard.qmd --init-sql seed.sql
 cargo run -p dash-mcp -- snapshot path/to/dashboard.qmd --init-sql seed.sql
 cargo run -p dash-mcp -- preview path/to/dashboard.qmd 127.0.0.1:8080 --init-sql seed.sql
+cargo run -p dash-mcp -- studio path/to/dashboard.qmd   # or a project directory; prints http://127.0.0.1:8765/
 cargo run -p dash-mcp -- mcp        # stdio MCP server for AI clients
 cargo run -p dash-mcp -- skill      # print the bundled authoring Skill
 

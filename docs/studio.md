@@ -126,3 +126,36 @@ is split into two phases:
   renderer, no WASM dependency for the editor canvas).
 - Tabs can be added, renamed, reordered and deleted in the studio (at least one
   tab always remains).
+
+
+## Implementation notes (Phase 1 + Phase 2)
+
+- Launch with `q2dash studio <dashboard.qmd|project-dir> [ADDR]` (default
+  `127.0.0.1:8765`). The `dash-studio` crate serves the embedded SPA at `/`
+  plus JSON/HTML endpoints: `/api/state`, `/api/open`, `/api/new`,
+  `/api/save`, `/api/render`, `/api/op`, `/api/canvas`, `/api/state` events
+  for the canvas iframe, `/api/choices`, `/api/credentials`,
+  `/api/source/build`, `/api/source/test`, `/api/csv/preview` and
+  `/api/csv/commit`.
+- Visual edits are QMD transformations (`dash-studio::qmd`): frontmatter
+  entities are updated in the YAML mapping, while body edits use the adapter's
+  source spans to rewrite individual chart/tab blocks and preserve the rest of
+  the Markdown. `add_item`, `update_item` and `move_item` run a deterministic
+  push-down placement pass before rewriting the affected blocks.
+- The canvas is the real interactive dashboard in a same-origin iframe
+  (`/api/canvas`), rendered by `dash-render`/`DashboardApp` from the draft
+  text and session credentials. The SPA injects move/resize handles and source
+  path selection into the iframe and debounces rendering while typing.
+- CSV imports write `data/<filename>.csv` and tables in `data/source.sqlite`,
+  then return the QMD draft with a single active `local` source
+  (`sqlite://data/source.sqlite`); the user confirms the QMD Save explicitly.
+  The studio resolves that relative SQLite path against the project root when
+  opening the reader, so published `q2dash render/preview` runs from the
+  project directory continue to work.
+- Tests live in `crates/dash-studio/src/tests.rs` and
+  `crates/dash-wasm/tests/node_dom_binding.mjs` (the latter exercises the
+  shared grid/tab/sidebar script with jsdom). They cover frontmatter and body
+  operations, push-down collisions, tab lifecycle, CSV inference/replace
+  confirmation/source wiring, source forms and secret hygiene, credential
+  missing/reachable/unreachable canvas states, schema snapshot fallback,
+  project/save/save-as rules, and the HTTP API end to end.

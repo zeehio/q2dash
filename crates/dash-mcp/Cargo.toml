@@ -17,6 +17,7 @@ dash-runtime = { path = "../dash-runtime" }
 dash-schema = { path = "../dash-schema" }
 dash-semantics = { path = "../dash-semantics" }
 dash-serve = { path = "../dash-serve" }
+dash-studio = { path = "../dash-studio" }
 ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { workspace = true, features = ["derive"] }

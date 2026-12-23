@@ -115,6 +115,14 @@ fn cli_validate_describe_render_and_skill() {
     let (code, stdout, _) = run_cli(&["help"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("q2dash mcp"));
+    assert!(stdout.contains("q2dash studio"), "{stdout}");
+
+    let (code, _, stderr) = run_cli(&["studio"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("studio requires"), "{stderr}");
+    let (code, _, stderr) = run_cli(&["studio", dir.join("missing.qmd").to_str().unwrap()]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("does not exist"), "{stderr}");
     let _ = fs::remove_dir_all(&dir);
 }
 

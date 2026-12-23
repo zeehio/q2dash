@@ -873,6 +873,7 @@ dependencies = [
  "dash-schema",
  "dash-semantics",
  "dash-serve",
+ "dash-studio",
  "ggsql",
  "serde",
  "serde_json",
@@ -1019,6 +1020,26 @@ dependencies = [
  "ggsql",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dash-studio"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dash-exec",
+ "dash-ir",
+ "dash-q2-adapter",
+ "dash-render",
+ "dash-schema",
+ "dash-semantics",
+ "dash-serve",
+ "ggsql",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml",
  "thiserror 2.0.21",
 ]
 

@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>q2dash studio</title>
+  <link rel="stylesheet" href="/studio.css">
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="brand">q2dash <span>studio</span></div>
+    <label class="picker">
+      <span class="sr-only">Dashboard</span>
+      <select id="dashboard-picker" title="Open dashboard"></select>
+    </label>
+    <button id="btn-new" type="button" class="top-button" title="Create a new dashboard">New</button>
+    <input id="dash-title" class="title-input" type="text" placeholder="Dashboard title" aria-label="Dashboard title" title="Dashboard title">
+    <span id="dirty-indicator" class="dirty" hidden>● Unsaved changes</span>
+    <span class="spacer"></span>
+    <button id="btn-undo" type="button" class="icon-button" title="Undo (Ctrl/Cmd+Z)" aria-label="Undo">↶</button>
+    <button id="btn-redo" type="button" class="icon-button" title="Redo (Ctrl/Cmd+Shift+Z)" aria-label="Redo">↷</button>
+    <button id="btn-source-panel" type="button" class="top-button" title="Toggle the QMD / SQL source editor">QMD / SQL</button>
+    <button id="btn-save" type="button" class="top-button primary" title="Save (Ctrl/Cmd+S)">Save</button>
+    <button id="btn-save-as" type="button" class="top-button" title="Save As (Ctrl/Cmd+Shift+S)">Save As</button>
+  </header>
+
+  <div class="workspace">
+    <aside class="left-panel" aria-label="Studio palette and declarations">
+      <section class="panel palette-panel">
+        <h2>Add to canvas</h2>
+        <div class="palette-grid">
+          <button type="button" class="palette-item" data-add-kind="kpi" title="Add a KPI card"><span class="palette-icon">Σ</span><span>KPI</span></button>
+          <button type="button" class="palette-item" data-add-kind="plot" title="Add a plot"><span class="palette-icon">▥</span><span>Plot</span></button>
+          <button type="button" class="palette-item" data-add-kind="table" title="Add a table"><span class="palette-icon">▦</span><span>Table</span></button>
+          <button type="button" class="palette-item" data-add-kind="markdown" title="Add a Markdown card"><span class="palette-icon">¶</span><span>Markdown</span></button>
+        </div>
+        <p class="hint">Click to append or drag an item onto a grid cell. Inputs live in Filters &amp; inputs, never on the grid.</p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Tabs</h2>
+          <button id="btn-add-tab" type="button" class="mini">+ Tab</button>
+        </div>
+        <div id="tabs-list" class="list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Filters &amp; inputs</h2>
+          <button id="btn-add-input" type="button" class="mini">+ Input</button>
+        </div>
+        <div id="inputs-list" class="list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Models</h2>
+          <button id="btn-add-model" type="button" class="mini">+ Model</button>
+        </div>
+        <div id="models-list" class="list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Metrics</h2>
+          <button id="btn-add-metric" type="button" class="mini">+ Metric</button>
+        </div>
+        <div id="metrics-list" class="list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Interactions</h2>
+          <button id="btn-add-selection" type="button" class="mini">+ Interaction</button>
+        </div>
+        <div id="selections-list" class="list"></div>
+      </section>
+
+      <section class="panel source-panel-card">
+        <div class="panel-head">
+          <h2>Source</h2>
+        </div>
+        <div id="source-summary" class="source-summary"></div>
+        <div class="button-row">
+          <button id="btn-add-source" type="button" class="mini">Add Source</button>
+          <button id="btn-import-csv" type="button" class="mini">Import CSV</button>
+        </div>
+        <div id="credential-summary" class="credential-summary"></div>
+        <button id="btn-credentials" type="button" class="mini" hidden>Enter credentials</button>
+      </section>
+    </aside>
+
+    <main class="canvas-area" aria-label="Dashboard canvas">
+      <div class="canvas-bar">
+        <span id="canvas-status" class="status">Loading…</span>
+        <span class="canvas-hint">Drag ⋮⋮ to move · bottom-right handle to resize · click a chart to inspect</span>
+        <span class="spacer"></span>
+        <span id="diag-badge" class="diag-badge">No diagnostics</span>
+      </div>
+      <div class="canvas-host" id="canvas-host">
+        <iframe id="canvas-frame" title="Dashboard canvas" src="about:blank"></iframe>
+        <div id="canvas-drop-marker" class="drop-marker" hidden></div>
+      </div>
+    </main>
+
+    <aside class="right-panel" aria-label="Inspector and diagnostics">
+      <section class="panel inspector-panel">
+        <div class="panel-head">
+          <h2>Inspector</h2>
+        </div>
+        <div id="inspector">
+          <p class="hint">Select a chart or Markdown card on the canvas to edit it. Drag the ⋮⋮ handle to move it; drag the bottom-right handle to resize.</p>
+        </div>
+      </section>
+      <section class="panel diagnostics-panel">
+        <div class="panel-head">
+          <h2>Diagnostics</h2>
+          <span id="diag-count" class="hint"></span>
+        </div>
+        <div id="diagnostics-list" class="diagnostics"></div>
+      </section>
+    </aside>
+  </div>
+
+  <section id="source-panel" class="source-panel" hidden aria-label="QMD and SQL source editor">
+    <div class="source-head">
+      <h2>QMD / SQL source</h2>
+      <span class="hint">Two-way editor: edits update the canvas and visual panels; visual edits update this text.</span>
+      <span class="spacer"></span>
+      <span id="source-position" class="hint"></span>
+      <button id="btn-source-close" type="button" class="mini dark">Close</button>
+    </div>
+    <div class="editor-wrap">
+      <textarea id="source-editor" spellcheck="false" wrap="off" aria-label="QMD source" placeholder="QMD source appears here…"></textarea>
+    </div>
+  </section>
+
+  <dialog id="new-dialog" class="dialog">
+    <form id="new-form" method="dialog">
+      <h2>New dashboard</h2>
+      <label class="field">
+        <span>Dashboard name</span>
+        <input id="new-name" type="text" required placeholder="Sales overview" autocomplete="off">
+      </label>
+      <p class="hint">Creates a root <code>&lt;slug&gt;.qmd</code> dashboard in the project.</p>
+      <div class="dialog-actions">
+        <button type="button" class="mini" data-close-dialog>Cancel</button>
+        <button type="submit" class="mini primary">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="saveas-dialog" class="dialog">
+    <form id="saveas-form" method="dialog">
+      <h2>Save dashboard as</h2>
+      <label class="field">
+        <span>Filename</span>
+        <input id="saveas-name" type="text" required placeholder="dashboard.qmd" autocomplete="off">
+      </label>
+      <p class="hint">Dashboards live at the project root with a <code>.qmd</code> extension.</p>
+      <div class="dialog-actions">
+        <button type="button" class="mini" data-close-dialog>Cancel</button>
+        <button type="submit" class="mini primary">Save As</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="entity-dialog" class="dialog wide">
+    <form id="entity-form" method="dialog">
+      <h2 id="entity-dialog-title">Edit</h2>
+      <div id="entity-fields" class="form-grid"></div>
+      <div class="dialog-actions">
+        <span id="entity-error" class="form-error"></span>
+        <button type="button" class="mini" data-close-dialog>Cancel</button>
+        <button type="submit" class="mini primary">Apply</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="source-dialog" class="dialog wide">
+    <form id="source-form" method="dialog">
+      <h2>Add source</h2>
+      <p class="hint">One active source per dashboard. Non-secret settings are saved to the QMD; secrets become editable <code>${ENV_VAR}</code> placeholders and are kept only in this session's memory or the server environment.</p>
+      <label class="field">
+        <span>Backend</span>
+        <select id="source-backend">
+          <option value="sqlite">SQLite file</option>
+          <option value="databricks">Databricks</option>
+          <option value="postgres">PostgreSQL</option>
+          <option value="mysql">MySQL</option>
+          <option value="mssql">SQL Server</option>
+          <option value="odbc">ODBC</option>
+          <option value="custom">Custom URI</option>
+        </select>
+      </label>
+      <div id="source-fields" class="form-grid"></div>
+      <div id="source-test-result" class="test-result" hidden></div>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button id="source-test-btn" type="button" class="mini">Test connection</button>
+        <button type="button" class="mini" data-close-dialog>Cancel</button>
+        <button type="submit" class="mini primary">Save source</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="csv-dialog" class="dialog wide">
+    <form id="csv-form" method="dialog">
+      <h2>Import CSV</h2>
+      <p class="hint">Upload one or more UTF-8 comma-separated files with a header row. Empty cells and <code>NA</code> become NULL; integer, real, date and text types are inferred. Originals are saved under <code>data/</code> and tables in <code>data/source.sqlite</code>.</p>
+      <label class="field">
+        <span>CSV files</span>
+        <input id="csv-files" type="file" accept=".csv,text/csv" multiple>
+      </label>
+      <div class="dialog-actions tight">
+        <button id="csv-preview-btn" type="button" class="mini">Preview import</button>
+        <span id="csv-status" class="hint"></span>
+      </div>
+      <div id="csv-preview" class="csv-preview"></div>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button type="button" class="mini" data-close-dialog>Cancel</button>
+        <button id="csv-import-btn" type="submit" class="mini primary" disabled>Import</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="credentials-dialog" class="dialog">
+    <form id="credentials-form" method="dialog">
+      <h2>Session credentials</h2>
+      <p class="hint">Values are used only for the current studio session and are never written to the QMD, snapshots, logs or rendered files. Server environment variables are used when no session value is set.</p>
+      <div id="credentials-fields" class="form-grid"></div>
+      <div class="dialog-actions">
+        <button type="button" class="mini" data-close-dialog>Cancel</button>
+        <button type="submit" class="mini primary">Use credentials</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+  <script type="module" src="/studio.js"></script>
+</body>
+</html>

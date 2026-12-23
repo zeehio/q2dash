@@ -48,6 +48,10 @@ USAGE:
   q2dash preview <dashboard.qmd> [ADDR] [--init-sql FILE] [--assets DIR] [--debounce-ms N]
       Serve a live-reloading preview (file watcher + SSE reload/diagnostics).
 
+  q2dash studio <dashboard.qmd|project-dir> [ADDR]
+      Open the local graphical dashboard studio (browser SPA + Rust backend).
+      ADDR defaults to 127.0.0.1:8765.
+
   q2dash skill [--install DIR]
       Print the bundled authoring Skill, or install it into DIR/q2dash-dashboard/SKILL.md.
 
@@ -326,6 +330,22 @@ fn command_preview(args: Vec<String>) -> Result<i32, String> {
     Ok(0)
 }
 
+fn command_studio(args: Vec<String>) -> Result<i32, String> {
+    let parsed = parse_args(args, &[], &[])?;
+    let Some(path) = parsed.positionals.first() else {
+        return Err("studio requires <dashboard.qmd|project-dir>".to_string());
+    };
+    if parsed.positionals.len() > 2 {
+        return Err("studio accepts a target path and an optional bind address".to_string());
+    }
+    let mut config = dash_studio::StudioConfig::new(PathBuf::from(path));
+    if let Some(addr) = parsed.positionals.get(1) {
+        config = config.with_bind(addr.clone());
+    }
+    dash_studio::serve_studio(config).map_err(|err| err.to_string())?;
+    Ok(0)
+}
+
 fn command_skill(args: Vec<String>) -> Result<i32, String> {
     let parsed = parse_args(args, &["install"], &[])?;
     match value_opt(&parsed, "install") {
@@ -366,6 +386,7 @@ pub fn run(args: Vec<String>) -> i32 {
         "snapshot" => command_snapshot(rest),
         "choices" => command_choices(rest),
         "preview" => command_preview(rest),
+        "studio" => command_studio(rest),
         "skill" => command_skill(rest),
         other => Err(format!("unknown command {other:?}\n\n{USAGE}")),
     };

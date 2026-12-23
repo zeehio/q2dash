@@ -261,9 +261,11 @@
   HTML, `dash-serve`/preview, Shiny for R/Python and the WASM client. Tests
   cover IR/adapter, semantics diagnostics, render/golden, bindings metadata,
   `dash-serve`, generated Shiny R/Python UI helpers and jsdom layout behavior.
-- [ ] Phase 2 `q2dash studio`: local single-user Rust backend + browser SPA
+- [x] Phase 2 `q2dash studio`: local single-user Rust backend + browser SPA
   for visual QMD authoring (project picker, drag/resize grid canvas, inspectors,
-  two-way source editor, sources/credentials and CSV import).
+  two-way source editor, sources/credentials and CSV import). Implemented in
+  `crates/dash-studio` and exposed as `q2dash studio <dashboard.qmd|project-dir>`;
+  details and tests in `docs/studio.md`.
 
 ## Risks
 

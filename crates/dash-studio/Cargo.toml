@@ -1,0 +1,21 @@
+[package]
+name = "dash-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dash-exec = { path = "../dash-exec" }
+dash-ir = { path = "../dash-ir" }
+dash-q2-adapter = { path = "../dash-q2-adapter" }
+dash-render = { path = "../dash-render" }
+dash-schema = { path = "../dash-schema" }
+dash-semantics = { path = "../dash-semantics" }
+dash-serve = { path = "../dash-serve" }
+ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
+rusqlite = { version = "0.38", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true

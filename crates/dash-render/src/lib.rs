@@ -1488,7 +1488,7 @@ fn render_grid_item<R: Reader>(
         format!("grid-item {}", kind.css_name())
     };
     Ok(format!(
-        "<div class=\"{class}\" style=\"grid-column: {} / span {}; grid-row: {} / span {}; --dash-h: {};\" data-dash-grid-item data-grid-kind=\"{}\" data-col=\"{}\" data-row=\"{}\" data-w=\"{}\" data-h=\"{}\">\n{inner}\n</div>",
+        "<div class=\"{class}\" style=\"grid-column: {} / span {}; grid-row: {} / span {}; --dash-h: {};\" data-dash-grid-item data-grid-kind=\"{}\" data-col=\"{}\" data-row=\"{}\" data-w=\"{}\" data-h=\"{}\" data-dash-path=\"{}\">\n{inner}\n</div>",
         placement.col,
         placement.w,
         placement.row,
@@ -1498,7 +1498,8 @@ fn render_grid_item<R: Reader>(
         placement.col,
         placement.row,
         placement.w,
-        placement.h
+        placement.h,
+        escape_attr(&item.path)
     ))
 }
 
