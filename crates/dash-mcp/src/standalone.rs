@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dash_exec::dialect_for_reader;
+use dash_exec::{UriReader, dialect_for_reader};
 use dash_ir::Source;
 use dash_render::{RenderOptions, load_brand_file, render_dashboard_with_options};
 use dash_runtime::Runtime;
@@ -22,8 +22,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::tools::{
-    diagnostics_payload, discover_tables, open_source_reader, parse_dashboard, read_init_sql,
-    resolve_source, run_init_sql, source_summary,
+    diagnostics_payload, discover_tables, parse_dashboard, read_init_sql, resolve_source,
+    run_init_sql, sanitize_error, source_summary,
 };
 
 const ASSET_URL_PLACEHOLDER: &str = "__q2dash_standalone_assets__";
@@ -34,6 +34,22 @@ struct EmbeddedTable {
     columns: Vec<String>,
     rows: Vec<Vec<Option<String>>>,
     row_count: usize,
+}
+
+/// Options for standalone export (used by previews/tools that need to embed
+/// only a subset of tables or supply per-viewer credentials).
+#[derive(Debug, Clone, Default)]
+pub struct ExportOptions {
+    pub output: Option<PathBuf>,
+    pub init_sql: Option<PathBuf>,
+    pub source: Option<String>,
+    /// Environment/credential values for `${VAR}` placeholders in the source URI.
+    pub credentials: BTreeMap<String, String>,
+    /// Restrict embedded tables to these names (`catalog.schema.table`,
+    /// `schema.table`, or bare table names). `Some(vec![])` embeds no tables.
+    pub tables: Option<Vec<String>>,
+    /// Maximum rows embedded per table (useful for bounded previews).
+    pub max_rows: Option<usize>,
 }
 
 /// Export a dashboard to a self-contained interactive HTML file.
@@ -48,18 +64,41 @@ pub fn export_dashboard(
     init_sql: Option<&Path>,
     source: Option<&str>,
 ) -> Result<Value, String> {
+    export_dashboard_with_options(
+        path,
+        &ExportOptions {
+            output: output.map(Path::to_path_buf),
+            init_sql: init_sql.map(Path::to_path_buf),
+            source: source.map(str::to_string),
+            ..Default::default()
+        },
+    )
+}
+
+/// Like [`export_dashboard`], with explicit table filtering, row caps and
+/// credentials (e.g. for a bounded in-app preview).
+pub fn export_dashboard_with_options(
+    path: &Path,
+    options: &ExportOptions,
+) -> Result<Value, String> {
     let parsed = parse_dashboard(path)?;
     let dashboard = parsed.dashboard.clone();
-    let (name, resolved_source) = resolve_source(&dashboard, source)?;
-    let init_sql_text = read_init_sql(init_sql)?;
-    let reader = match open_source_reader(&resolved_source) {
+    let (name, resolved_source) = resolve_source(&dashboard, options.source.as_deref())?;
+    let init_sql_text = read_init_sql(options.init_sql.as_deref())?;
+    let reader = match UriReader::open_with_env(&resolved_source.reader, &options.credentials) {
         Ok(reader) => reader,
         Err(error) => {
+            let mut message = sanitize_error(&error.to_string(), &resolved_source.reader);
+            for value in options.credentials.values() {
+                if value.len() >= 3 {
+                    message = message.replace(value, "***");
+                }
+            }
             return Ok(json!({
                 "ok": false,
                 "status": "unavailable",
                 "message": "live source unreachable; standalone export requires data access",
-                "error": error,
+                "error": message,
                 "source": source_summary(&name, &resolved_source),
             }));
         }
@@ -95,16 +134,27 @@ pub fn export_dashboard(
     )
     .ok()
     .flatten();
-    let options = RenderOptions {
+    let render_options = RenderOptions {
         debug_plan: false,
         interactive: true,
         client_assets: Some(ASSET_URL_PLACEHOLDER.to_string()),
         brand,
     };
-    let html = render_dashboard_with_options(&dashboard, &runtime, &reader, &options)
+    let html = render_dashboard_with_options(&dashboard, &runtime, &reader, &render_options)
         .map_err(|err| format!("render failed: {err}"))?;
 
-    let (tables, mut warnings) = collect_source_tables(&reader, &resolved_source);
+    let collected = collect_source_tables(
+        &reader,
+        &resolved_source,
+        options.tables.as_deref(),
+        options.max_rows,
+    );
+    let tables = collected.tables;
+    let aliases = collected.aliases;
+    let mut warnings = collected.warnings;
+    if let Some(limit) = options.max_rows {
+        warnings.push(format!("embedded at most {limit} rows per table"));
+    }
     if dashboard
         .frontmatter
         .params
@@ -116,9 +166,9 @@ pub fn export_dashboard(
                 .to_string(),
         );
     }
-    let html = assemble_standalone_html(&html, &tables)?;
+    let html = assemble_standalone_html(&html, &tables, &aliases)?;
 
-    let output_path: PathBuf = match output {
+    let output_path: PathBuf = match options.output.as_deref() {
         Some(output) => output.to_path_buf(),
         None => {
             let stem = path
@@ -184,13 +234,85 @@ fn quote_qualified_table(reader: &dyn Reader, table: &crate::snapshot::SnapshotT
     parts.join(".")
 }
 
+fn requested_table(name: &str, source: &Source) -> crate::snapshot::SnapshotTable {
+    let cleaned = name.trim().replace(['`', '"', '[', ']'], "");
+    let parts: Vec<&str> = cleaned
+        .split('.')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let (catalog, schema, table) = match parts.as_slice() {
+        [catalog, schema, table] => (
+            (*catalog).to_string(),
+            (*schema).to_string(),
+            (*table).to_string(),
+        ),
+        [schema, table] => (
+            source.catalog.clone().unwrap_or_default(),
+            (*schema).to_string(),
+            (*table).to_string(),
+        ),
+        [table] => (
+            source.catalog.clone().unwrap_or_default(),
+            source.schema.clone().unwrap_or_default(),
+            (*table).to_string(),
+        ),
+        _ => (String::new(), String::new(), cleaned.trim().to_string()),
+    };
+    crate::snapshot::SnapshotTable {
+        catalog,
+        schema,
+        name: table,
+        table_type: "table".to_string(),
+        columns: Vec::new(),
+    }
+}
+
+fn table_aliases(table: &crate::snapshot::SnapshotTable) -> Vec<(String, String)> {
+    let mut aliases = Vec::new();
+    let bare = table.name.clone();
+    if !table.schema.is_empty() && !table.name.is_empty() {
+        aliases.push((format!("{}.{}", table.schema, table.name), bare.clone()));
+    }
+    if !table.catalog.is_empty() && !table.schema.is_empty() && !table.name.is_empty() {
+        aliases.push((
+            format!("{}.{}.{}", table.catalog, table.schema, table.name),
+            bare,
+        ));
+    }
+    aliases
+}
+
+struct CollectedTables {
+    tables: BTreeMap<String, EmbeddedTable>,
+    aliases: Vec<(String, String)>,
+    warnings: Vec<String>,
+}
+
 fn collect_source_tables(
     reader: &dyn Reader,
     source: &Source,
-) -> (BTreeMap<String, EmbeddedTable>, Vec<String>) {
+    requested_tables: Option<&[String]>,
+    max_rows: Option<usize>,
+) -> CollectedTables {
     let mut tables = BTreeMap::new();
+    let mut aliases: Vec<(String, String)> = Vec::new();
     let mut warnings = Vec::new();
-    for table in discover_tables(reader, source.catalog.as_deref(), source.schema.as_deref()) {
+    let candidates = match requested_tables {
+        Some([]) => {
+            return CollectedTables {
+                tables,
+                aliases,
+                warnings,
+            };
+        }
+        Some(requested) => requested
+            .iter()
+            .map(|name| requested_table(name, source))
+            .collect::<Vec<_>>(),
+        None => discover_tables(reader, source.catalog.as_deref(), source.schema.as_deref()),
+    };
+    for table in candidates {
         if table.name.to_ascii_lowercase().starts_with("sqlite_") {
             continue;
         }
@@ -202,7 +324,11 @@ fn collect_source_tables(
             continue;
         }
         let qualified = quote_qualified_table(reader, &table);
-        let df = match reader.execute_sql(&format!("SELECT * FROM {qualified}")) {
+        let query = match max_rows {
+            Some(limit) => format!("SELECT * FROM {qualified} LIMIT {limit}"),
+            None => format!("SELECT * FROM {qualified}"),
+        };
+        let df = match reader.execute_sql(&query) {
             Ok(df) => df,
             Err(error) => {
                 warnings.push(format!("could not embed table {:?}: {error}", table.name));
@@ -220,6 +346,7 @@ fn collect_source_tables(
             rows.push(values);
         }
         let row_count = rows.len();
+        aliases.extend(table_aliases(&table));
         tables.insert(
             table.name.clone(),
             EmbeddedTable {
@@ -229,7 +356,85 @@ fn collect_source_tables(
             },
         );
     }
-    (tables, warnings)
+    CollectedTables {
+        tables,
+        aliases,
+        warnings,
+    }
+}
+
+fn table_reference_variants(full_name: &str) -> Vec<String> {
+    let parts: Vec<&str> = full_name.split('.').collect();
+    vec![
+        full_name.to_string(),
+        parts
+            .iter()
+            .map(|part| format!("`{part}`"))
+            .collect::<Vec<_>>()
+            .join("."),
+        parts
+            .iter()
+            .map(|part| format!("\"{part}\""))
+            .collect::<Vec<_>>()
+            .join("."),
+    ]
+}
+
+/// Rewrite `catalog.schema.table` / `schema.table` references to the bare
+/// registered table name in SQL strings embedded for browser execution.
+fn rewrite_table_references(sql: &str, aliases: &[(String, String)]) -> String {
+    let mut out = sql.to_string();
+    for (full_name, bare) in aliases {
+        for variant in table_reference_variants(full_name) {
+            if out.contains(&variant) {
+                out = out.replace(&variant, bare);
+            }
+        }
+    }
+    out
+}
+
+fn rewrite_json_table_references(value: &mut Value, aliases: &[(String, String)]) {
+    match value {
+        Value::String(text) => *text = rewrite_table_references(text, aliases),
+        Value::Array(items) => {
+            for item in items {
+                rewrite_json_table_references(item, aliases);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                rewrite_json_table_references(item, aliases);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_embedded_dashboard(
+    html: &mut String,
+    aliases: &[(String, String)],
+) -> Result<(), String> {
+    if aliases.is_empty() {
+        return Ok(());
+    }
+    let marker = "<script type=\"application/json\" id=\"dash-dashboard\">";
+    let Some(start) = html.find(marker) else {
+        return Ok(());
+    };
+    let json_start = start + marker.len();
+    let Some(end_rel) = html[json_start..].find("</script>") else {
+        return Ok(());
+    };
+    let json_end = json_start + end_rel;
+    let mut value: Value = serde_json::from_str(&html[json_start..json_end])
+        .map_err(|err| format!("could not parse embedded dashboard JSON: {err}"))?;
+    rewrite_json_table_references(&mut value, aliases);
+    let serialized = serde_json::to_string(&value)
+        .map_err(|err| format!("could not serialize embedded dashboard JSON: {err}"))?
+        .replace('<', "\\u003c");
+    html.replace_range(json_start..json_end, &serialized);
+    Ok(())
 }
 
 /// Replace the server-backed client snippet from the static render with the
@@ -237,8 +442,10 @@ fn collect_source_tables(
 fn assemble_standalone_html(
     html: &str,
     tables: &BTreeMap<String, EmbeddedTable>,
+    aliases: &[(String, String)],
 ) -> Result<String, String> {
     let mut html = html.to_string();
+    rewrite_embedded_dashboard(&mut html, aliases)?;
 
     // Remove the generated `<script type="module">` that imports assets from
     // ASSET_URL_PLACEHOLDER; we replace it with the inline boot script below.
@@ -363,10 +570,29 @@ mod tests {
     }
 
     #[test]
+    fn qualified_table_references_are_rewritten_for_browser_sql() {
+        let aliases = vec![
+            ("main.retail.orders".to_string(), "orders".to_string()),
+            ("retail.customers".to_string(), "customers".to_string()),
+        ];
+        assert_eq!(
+            rewrite_table_references(
+                "SELECT * FROM main.retail.orders JOIN `retail`.`customers` ON 1=1",
+                &aliases
+            ),
+            "SELECT * FROM orders JOIN customers ON 1=1"
+        );
+        assert_eq!(
+            rewrite_table_references("SELECT * FROM other.retail.orders", &aliases),
+            "SELECT * FROM other.retail.orders"
+        );
+    }
+
+    #[test]
     fn standalone_assets_are_embedded_once_and_extracts_removed() {
         let html = "<html><head></head><body><script type=\"application/json\" id=\"dash-extracts\">{\"x\":1}</script><script type=\"module\">import x from \"__q2dash_standalone_assets__/ggsql-wasm/ggsql.js\";</script></body></html>";
         let tables = BTreeMap::new();
-        let exported = assemble_standalone_html(html, &tables).unwrap();
+        let exported = assemble_standalone_html(html, &tables, &[]).unwrap();
         assert!(!exported.contains("__q2dash_standalone_assets__"));
         assert!(!exported.contains("dash-extracts"));
         assert!(exported.contains("dash-source-tables"));

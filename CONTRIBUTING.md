@@ -88,19 +88,28 @@ Run the same coverage report locally:
 ## Updating the browser runtime bundle
 
 `q2dash export` embeds the prebuilt bundle from the `q2dash-assets` crate, so
-it works offline without `npm`/WASM at install time. To update it (for example
-after changing `crates/dash-wasm/client/dash-client.mjs` or bumping
-`ggsql-wasm`):
+it works offline without `npm`/WASM at install time. To publish a new bundle
+(for example after changing `crates/dash-wasm/client/dash-client.mjs` or
+bumping `ggsql-wasm`), run the **Publish browser assets** workflow
+(`.github/workflows/publish-assets.yml`) from the Actions tab with a new tag
+such as `v0.1.1`. It builds `target/dash-assets`, syncs it into
+`zeehio/q2dash-assets`, runs that crate's tests, pushes the new commit and tag,
+and opens a q2dash PR bumping `crates/dash-mcp/Cargo.toml` + `Cargo.lock`.
+
+The workflow needs a repository secret `Q2DASH_ASSETS_TOKEN`: a fine-grained
+PAT with `contents: write` access to `zeehio/q2dash-assets`. (The built-in
+`GITHUB_TOKEN` cannot push to the separate repository.) To do the same step
+manually from a checkout with both repositories:
 
 ```sh
 (cd crates/dash-wasm && npm ci && npm run build:wasm && npm run build:assets)
 sh scripts/sync-q2dash-assets.sh ../q2dash-assets
 ```
 
-Commit and tag the result in `q2dash-assets` (for example `v0.1.1`), then bump
-the pinned tag in `crates/dash-mcp/Cargo.toml` and run `cargo update -p
-q2dash-assets` (plus the Rust tests). CI's `wasm` job builds the same bundle so
-changes to the WASM/client are exercised.
+Then bump `version` in `q2dash-assets/Cargo.toml`, commit/tag, and bump the
+pinned tag in `crates/dash-mcp/Cargo.toml` + `cargo update -p q2dash-assets`.
+CI's `wasm` job builds the same bundle so WASM/client changes are exercised,
+and `q2dash-assets` has its own CI workflow for its crate tests.
 
 ## Test
 

@@ -392,6 +392,43 @@ fn export_writes_self_contained_interactive_html_and_reports_unavailable() {
     assert!(!html.contains("__q2dash_standalone_assets__"));
     assert!(!html.contains("id=\"dash-extracts\""));
 
+    // Optional table filter + row cap (used by bounded in-app previews).
+    let filtered_output = project.dir.join("out/filtered.html");
+    let filtered = dash_mcp::standalone::export_dashboard_with_options(
+        &project.local_qmd,
+        &dash_mcp::standalone::ExportOptions {
+            output: Some(filtered_output.clone()),
+            init_sql: Some(project.init_sql.clone()),
+            tables: Some(vec!["main.fct_orders".into()]),
+            max_rows: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(filtered["ok"], true, "{filtered}");
+    assert_eq!(filtered["tables"][0]["rows"], 1);
+    assert!(
+        filtered["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning.as_str().unwrap().contains("at most 1 rows")),
+        "row cap warning missing: {filtered}"
+    );
+    let empty_tables = dash_mcp::standalone::export_dashboard_with_options(
+        &project.local_qmd,
+        &dash_mcp::standalone::ExportOptions {
+            output: Some(project.dir.join("out/no-tables.html")),
+            init_sql: Some(project.init_sql.clone()),
+            tables: Some(vec![]),
+            max_rows: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(empty_tables["ok"], true, "{empty_tables}");
+    assert_eq!(empty_tables["tables"].as_array().unwrap().len(), 0);
+
     // Default output lives under .q2dash/exports next to the QMD.
     let default_export = dash_mcp::standalone::export_dashboard(
         &project.local_qmd,

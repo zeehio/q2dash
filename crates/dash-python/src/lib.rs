@@ -137,28 +137,58 @@ fn shiny_bundle_python(
 
 /// Export one self-contained interactive HTML dashboard (embedded runtime +
 /// embedded source tables) and return the JSON result object.
+///
+/// Prefer the Python wrapper `q2dash.export_dashboard(...)` which accepts
+/// Python dict/list/Path arguments and serializes them for this function.
 #[pyfunction]
-#[pyo3(signature = (path, output=None, init_sql=None, source=None))]
+#[pyo3(signature = (path, output=None, init_sql=None, source=None, credentials_json=None, tables_json=None, max_rows=None))]
 fn export_dashboard(
     path: &str,
     output: Option<&str>,
     init_sql: Option<&str>,
     source: Option<&str>,
+    credentials_json: Option<&str>,
+    tables_json: Option<&str>,
+    max_rows: Option<usize>,
 ) -> String {
-    let result = dash_mcp::standalone::export_dashboard(
-        std::path::Path::new(path),
-        output.map(std::path::Path::new),
-        init_sql.map(std::path::Path::new),
-        source,
-    );
-    match result {
-        Ok(value) => value.to_string(),
-        Err(error) => serde_json::json!({
+    let error_json = |message: String| {
+        serde_json::json!({
             "ok": false,
             "status": "error",
-            "error": error,
+            "error": message,
         })
-        .to_string(),
+        .to_string()
+    };
+    let credentials = match credentials_json {
+        Some(raw) => {
+            match serde_json::from_str::<std::collections::BTreeMap<String, String>>(raw) {
+                Ok(value) => value,
+                Err(err) => {
+                    return error_json(format!("credentials must be a string mapping: {err}"));
+                }
+            }
+        }
+        None => std::collections::BTreeMap::new(),
+    };
+    let tables = match tables_json {
+        Some(raw) => match serde_json::from_str::<Vec<String>>(raw) {
+            Ok(value) => Some(value),
+            Err(err) => return error_json(format!("tables must be a list of table names: {err}")),
+        },
+        None => None,
+    };
+    let options = dash_mcp::standalone::ExportOptions {
+        output: output.map(std::path::PathBuf::from),
+        init_sql: init_sql.map(std::path::PathBuf::from),
+        source: source.map(str::to_string),
+        credentials,
+        tables,
+        max_rows,
+    };
+    match dash_mcp::standalone::export_dashboard_with_options(std::path::Path::new(path), &options)
+    {
+        Ok(value) => value.to_string(),
+        Err(error) => error_json(error),
     }
 }
 

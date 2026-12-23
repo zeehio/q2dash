@@ -1,0 +1,156 @@
+name: Publish browser assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag for zeehio/q2dash-assets (for example v0.1.1)"
+        required: true
+        type: string
+      open_pr:
+        description: "Open a q2dash PR bumping the q2dash-assets dependency tag"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: publish-browser-assets
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: nightly-2026-04-28
+
+jobs:
+  publish:
+    name: Build and publish q2dash-assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out q2dash
+        uses: actions/checkout@v7.0.1
+        with:
+          path: q2dash
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: q2dash/crates/dash-wasm/package-lock.json
+      - name: Build browser asset bundle
+        working-directory: q2dash/crates/dash-wasm
+        run: |
+          npm ci
+          npm run build:wasm
+          npm run build:assets
+      - name: Validate release tag
+        env:
+          ASSETS_TAG: ${{ inputs.tag }}
+        run: |
+          case "$ASSETS_TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::tag must look like v0.1.1 (got $ASSETS_TAG)"; exit 1 ;;
+          esac
+      - name: Check out q2dash-assets
+        env:
+          ASSETS_TOKEN: ${{ secrets.Q2DASH_ASSETS_TOKEN }}
+          ASSETS_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -z "$ASSETS_TOKEN" ]; then
+            echo "::error::Missing repository secret Q2DASH_ASSETS_TOKEN (needs contents:write on zeehio/q2dash-assets)."
+            exit 1
+          fi
+          git clone "https://x-access-token:${ASSETS_TOKEN}@github.com/zeehio/q2dash-assets.git" q2dash-assets
+          cd q2dash-assets
+          if git rev-parse -q --verify "refs/tags/${ASSETS_TAG}" >/dev/null; then
+            echo "::error::Tag ${ASSETS_TAG} already exists in q2dash-assets."
+            exit 1
+          fi
+      - name: Sync assets and bump crate version
+        working-directory: q2dash
+        env:
+          ASSETS_TAG: ${{ inputs.tag }}
+        run: |
+          sh scripts/sync-q2dash-assets.sh ../q2dash-assets
+          VERSION="${ASSETS_TAG#v}"
+          python3 - ../q2dash-assets/Cargo.toml "$VERSION" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          version = sys.argv[2]
+          text = path.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'(?m)^version = "[^"]+"',
+              f'version = "{version}"',
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit("could not find package version in q2dash-assets Cargo.toml")
+          path.write_text(updated, encoding="utf-8")
+          PY
+      - name: Test q2dash-assets crate
+        working-directory: q2dash-assets
+        run: cargo test --manifest-path Cargo.toml
+      - name: Commit and tag q2dash-assets
+        working-directory: q2dash-assets
+        env:
+          ASSETS_TAG: ${{ inputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "::error::No asset or version changes to publish."
+            exit 1
+          fi
+          git commit -m "Publish q2dash browser assets ${ASSETS_TAG}"
+          git tag "$ASSETS_TAG"
+          git push origin HEAD:main
+          git push origin "$ASSETS_TAG"
+      - name: Open q2dash dependency bump PR
+        if: ${{ inputs.open_pr }}
+        working-directory: q2dash
+        env:
+          ASSETS_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          tag = os.environ["ASSETS_TAG"]
+          path = Path("crates/dash-mcp/Cargo.toml")
+          text = path.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'(q2dash-assets\s*=\s*\{[^}]*tag\s*=\s*")[^"]+(")',
+              rf"\g<1>{tag}\g<2>",
+              text,
+          )
+          if count != 1:
+              raise SystemExit("could not find the q2dash-assets tag pin in crates/dash-mcp/Cargo.toml")
+          path.write_text(updated, encoding="utf-8")
+          PY
+          CARGO_NET_GIT_FETCH_WITH_CLI=true cargo update -p q2dash-assets
+          BRANCH="chore/q2dash-assets-${ASSETS_TAG}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add crates/dash-mcp/Cargo.toml Cargo.lock
+          git commit -m "chore: bump bundled browser assets to ${ASSETS_TAG}"
+          git push origin "$BRANCH"
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "chore: bump bundled browser assets to ${ASSETS_TAG}" \
+            --body "Regenerated the browser runtime in zeehio/q2dash-assets ${ASSETS_TAG} via the Publish browser assets workflow, and updated the pinned git dependency."
