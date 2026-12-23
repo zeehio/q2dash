@@ -16,6 +16,6 @@ dash-q2-adapter = { path = "../dash-q2-adapter" }
 dash-runtime = { path = "../dash-runtime" }
 dash-schema = { path = "../dash-schema" }
 dash-semantics = { path = "../dash-semantics" }
-ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
+ggsql = { version = "0.6.0", default-features = false, features = ["sqlite", "adbc", "odbc"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

@@ -17,8 +17,8 @@ or the `q2dash` CLI.
 
 ## Build and run
 
-The workspace depends on the pinned sibling checkouts `~/src/ggsql` and
-`~/src/q2` (see the README).
+The workspace fetches ggsql `0.6.0` from crates.io and the q2 Rust crates
+from a pinned git revision (`v2.0.55`); see the README.
 
 ```sh
 cargo build -p dash-lsp --release

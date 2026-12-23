@@ -12,11 +12,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # q2dash references these checkouts through relative paths
-  # (../../../ggsql/src, ../../../q2/crates/...), so CI checks them out as
-  # siblings of the q2dash checkout inside the workspace.
-  Q2_COMMIT: 8bd346a5abb325a5d88a8bdbc95d34610a3152af
-  GGSQL_COMMIT: 25d44a8629c0e11dfae05e1f192d64f870017b2d
   RUST_TOOLCHAIN: nightly-2026-04-28
 
 jobs:
@@ -33,18 +28,6 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           path: q2dash
-      - name: Check out pinned ggsql
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: posit-dev/ggsql
-          ref: ${{ env.GGSQL_COMMIT }}
-          path: ggsql
-      - name: Check out pinned q2
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: quarto-dev/q2
-          ref: ${{ env.Q2_COMMIT }}
-          path: q2
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -94,18 +77,6 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           path: q2dash
-      - name: Check out pinned ggsql
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: posit-dev/ggsql
-          ref: ${{ env.GGSQL_COMMIT }}
-          path: ggsql
-      - name: Check out pinned q2
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: quarto-dev/q2
-          ref: ${{ env.Q2_COMMIT }}
-          path: q2
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -149,18 +120,6 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           path: q2dash
-      - name: Check out pinned ggsql
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: posit-dev/ggsql
-          ref: ${{ env.GGSQL_COMMIT }}
-          path: ggsql
-      - name: Check out pinned q2
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: quarto-dev/q2
-          ref: ${{ env.Q2_COMMIT }}
-          path: q2
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -222,18 +181,6 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           path: q2dash
-      - name: Check out pinned ggsql
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: posit-dev/ggsql
-          ref: ${{ env.GGSQL_COMMIT }}
-          path: ggsql
-      - name: Check out pinned q2
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: quarto-dev/q2
-          ref: ${{ env.Q2_COMMIT }}
-          path: q2
       - name: Install system dependencies
         run: |
           sudo apt-get update

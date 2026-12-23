@@ -35,8 +35,8 @@ Every data-plane tool reports an explicit `status`:
 
 ## Build and run
 
-The workspace depends on the pinned sibling checkouts `~/src/ggsql` and
-`~/src/q2` (see the README). Build the single binary with:
+The workspace fetches ggsql `0.6.0` from crates.io and the q2 Rust crates
+from a pinned git revision (`v2.0.55`); see the README. Build the single binary with:
 
 ```sh
 cargo build -p dash-mcp --release

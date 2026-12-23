@@ -11,7 +11,7 @@ dash-ir = { path = "../dash-ir" }
 dash-render = { path = "../dash-render" }
 dash-runtime = { path = "../dash-runtime" }
 dash-serve = { path = "../dash-serve" }
-ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
+ggsql = { version = "0.6.0", default-features = false, features = ["sqlite", "adbc", "odbc"] }
 serde.workspace = true
 serde_json.workspace = true
 

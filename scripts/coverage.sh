@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generate the Rust code coverage report locally (requires llvm-tools-preview
 # and cargo-llvm-cov). Writes LCOV, HTML and text reports under
-# target/coverage/, excluding pinned q2/ggsql checkouts and build artifacts.
+# target/coverage/, excluding build artifacts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

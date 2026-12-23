@@ -10,7 +10,7 @@ dash-plan = { path = "../dash-plan" }
 dash-pred = { path = "../dash-pred" }
 dash-runtime = { path = "../dash-runtime" }
 dash-semantics = { path = "../dash-semantics" }
-ggsql = { path = "../../../ggsql/src", default-features = false, features = ["sqlite", "adbc", "odbc"] }
+ggsql = { version = "0.6.0", default-features = false, features = ["sqlite", "adbc", "odbc"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true

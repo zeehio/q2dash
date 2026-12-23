@@ -11,7 +11,7 @@ use dash_ir::{Component, Dashboard, LayoutNode};
 use dash_runtime::Runtime;
 use dash_semantics::{Diagnostic, Severity, ValidationReport};
 use ggsql::reader::Reader;
-use ggsql::validate::{QueryOutcome, validate as validate_ggsql};
+use ggsql::validate::validate as validate_ggsql;
 
 /// Run schema-aware validation only. Returns diagnostics with codes such as
 /// `model_schema_error`, `metric_schema_error`, `param_choices_schema_error`,
@@ -268,7 +268,17 @@ impl<R: Reader> SchemaValidator<'_, R> {
                     continue;
                 }
             };
-            let resolved = validate_ggsql(&query);
+            let resolved = match validate_ggsql(&query) {
+                Ok(resolved) => resolved,
+                Err(err) => {
+                    self.error(
+                        "component_ggsql_error",
+                        format!("{path}.query"),
+                        format!("ggsql validation failed: {err}"),
+                    );
+                    continue;
+                }
+            };
             if !resolved.valid() {
                 let messages = resolved
                     .errors()
@@ -290,10 +300,9 @@ impl<R: Reader> SchemaValidator<'_, R> {
                     warning.message.clone(),
                 );
             }
-            if let QueryOutcome::Resolved { tree, .. } = &resolved.outcome
-                && let Some(sql) = tree.extract_sql()
-                && !sql.trim().is_empty()
-                && let Err(message) = self.probe(&sql)
+            let sql = resolved.sql();
+            if !sql.trim().is_empty()
+                && let Err(message) = self.probe(sql)
             {
                 self.error(
                     "component_sql_schema_error",
