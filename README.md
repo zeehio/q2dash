@@ -8,6 +8,8 @@ q2dash provides a declarative way to create dashboards using Quarto and ggsql. I
 
 A dashboard is a single `.qmd` file declaring its data sources, SQL models, metrics, parameters, interactions and layout. q2dash validates the declarations and renders the same dashboard to static HTML, a live interactive server, Shiny for R/Python, or an interactive browser/WASM page.
 
+**Website & interactive demo:** <https://zeehio.github.io/q2dash/>
+
 ## Quick start
 
 You need a Rust toolchain (the pinned version is in `rust-toolchain.toml`) and a C toolchain. The first build takes a few minutes while Cargo fetches and compiles dependencies.

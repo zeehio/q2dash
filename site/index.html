@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>q2dash — declarative dashboards with Quarto + ggsql</title>
+  <meta name="description" content="q2dash builds interactive dashboards from declarative .qmd files: SQL models, parameters, selections and a 12-column grid with tabs. Preview live, render static HTML, export one offline interactive file, or deploy Shiny for R/Python.">
+  <meta property="og:title" content="q2dash — declarative dashboards with Quarto + ggsql">
+  <meta property="og:description" content="Build interactive dashboards from a single .qmd file, or let an AI agent build one with the q2dash MCP server and Skill.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://zeehio.github.io/q2dash/">
+  <meta property="og:image" content="https://zeehio.github.io/q2dash/assets/penguins.png">
+  <link rel="canonical" href="https://zeehio.github.io/q2dash/">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f2740'/%3E%3Crect x='6' y='7' width='9' height='6' rx='1.5' fill='%238fd0ff'/%3E%3Crect x='17' y='7' width='9' height='6' rx='1.5' fill='%235fc7a3'/%3E%3Crect x='6' y='16' width='20' height='3' rx='1.5' fill='%23ffffff' opacity='.85'/%3E%3Crect x='6' y='22' width='14' height='3' rx='1.5' fill='%23ffffff' opacity='.55'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to main content</a>
+<header class="site">
+  <div class="wrap bar">
+    <a class="brand" href="./">q2<span>dash</span></a>
+    <nav class="site" aria-label="Main navigation">
+      <a href="#demo">Demo</a>
+      <a href="#ai">Build with AI</a>
+      <a href="#quickstart">Quick start</a>
+      <a href="#examples">Examples</a>
+      <a href="#docs">Docs</a>
+      <a href="https://github.com/zeehio/q2dash">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <span class="eyebrow">Quarto + ggsql · MIT · v0.1.1</span>
+        <h1>A dashboard is a single <code>.qmd</code> file.</h1>
+        <p class="lead">q2dash is a declarative way to build interactive dashboards: declare sources, SQL models, metrics, parameters and selections in YAML + ggsql, and lay them out on a 12-column grid with tabs. No reactive code to write.</p>
+        <div class="actions">
+          <a class="btn primary" href="demos/penguins.html">Open the interactive demo →</a>
+          <a class="btn ghost" href="https://github.com/zeehio/q2dash">View on GitHub</a>
+        </div>
+        <ul class="pills">
+          <li>Grid + tabs layout</li>
+          <li>Click &amp; brush cross-filtering</li>
+          <li>Static · live · Shiny · offline HTML</li>
+          <li>MCP server + authoring Skill</li>
+          <li>pip install q2dash==0.1.1</li>
+        </ul>
+      </div>
+      <figure class="shot">
+        <a href="demos/penguins.html"><img src="assets/penguins.png" width="1440" height="1000" alt="Palmer Penguins Explorer dashboard with KPI cards, sidebar filters, tabs, scatter plot, bar chart, box plot and line chart"></a>
+        <figcaption>AI-authored Palmer Penguins dashboard — self-contained interactive HTML, works offline.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="demo">
+    <div class="wrap">
+      <h2>Try the dashboard</h2>
+      <p class="section-lead">This is not a video or a screenshot: the demo is one exported HTML file with the q2dash browser runtime and the data embedded. Filters, tabs, chart clicks and selection chips all run locally in your browser.</p>
+      <div class="split">
+        <div class="panel">
+          <h3>What works in the demo</h3>
+          <ul class="checks">
+            <li>Sidebar filters: species, island, sex and multi-year selection</li>
+            <li>Click a scatter point to cross-filter every KPI, chart and table</li>
+            <li>Click an island bar to filter by island + species, with highlights</li>
+            <li>Clear selections with the chip × or “Clear selections”</li>
+            <li>Overview, Data table and About tabs</li>
+            <li>Works offline from <code>file://</code> — no server or network calls</li>
+          </ul>
+          <div class="actions" style="margin-top:18px;margin-bottom:0">
+            <a class="btn primary" href="demos/penguins.html">Launch interactive demo</a>
+            <a class="btn ghost" href="https://github.com/zeehio/q2dash/tree/main/examples/ai_penguins">Source files</a>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>What is inside q2dash</h3>
+          <ul class="checks">
+            <li><strong>Declarative</strong>: YAML frontmatter + ggsql blocks, templates and dimensions</li>
+            <li><strong>Layout</strong>: 12-column grid, tabs and per-tab sidebar inputs</li>
+            <li><strong>Interactions</strong>: click/brush/hover selections with filters and highlights</li>
+            <li><strong>Targets</strong>: live preview, static HTML, self-contained interactive HTML, Shiny for R/Python, WASM client</li>
+            <li><strong>Authoring</strong>: <code>q2dash studio</code> visual editor, CLI, stdio MCP server and bundled Skill</li>
+            <li><strong>Sources</strong>: SQLite, Databricks, PostgreSQL, MySQL, ODBC/ADBC and more</li>
+          </ul>
+        </div>
+      </div>
+      <p class="note" style="margin-top:18px"><strong>Heads-up:</strong> q2dash is experimental and openly vibe-coded — expect rough edges, changing APIs and unfinished features. Standalone offline export embeds the runtime and source tables and is intended for local SQLite/small datasets.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>What you can build</h2>
+      <div class="cards">
+        <article class="card"><span class="tag">Layout</span><h3>Grid + tabs</h3><p>Place KPIs, cards, plots and tables with <code>col</code>/<code>row</code>/<code>w</code>/<code>h</code> on a responsive 12-column grid; organize sections in tabs.</p></article>
+        <article class="card"><span class="tag">Interact</span><h3>Selections without code</h3><p>Charts emit selections; models filter via <code>filter_by</code>; source views highlight, others update. Chips and a clear button are built in.</p></article>
+        <article class="card"><span class="tag">Ship</span><h3>One QMD, many outputs</h3><p>Preview live while iterating, render static HTML, export one offline interactive file, or generate Shiny for R/Python apps.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section id="ai">
+    <div class="wrap">
+      <h2>Build a dashboard with AI</h2>
+      <p class="section-lead">q2dash ships a local MCP server and an authoring Skill. Give an agent a CSV and a plain-language request; it inspects data, writes SQL, validates, previews and exports.</p>
+      <div class="split">
+        <div class="panel">
+          <h3>1. Connect the MCP server</h3>
+          <p>Add q2dash to your AI client (OpenCode example; see docs for Claude Desktop/Code):</p>
+<pre><code>{
+  "mcp": {
+    "servers": {
+      "q2dash": {
+        "type": "local",
+        "command": ["/absolute/path/to/q2dash", "mcp"]
+      }
+    }
+  }
+}</code></pre>
+          <h3 style="margin-top:18px">2. Install the Skill</h3>
+<pre><code>q2dash skill --install ~/.config/opencode/skills</code></pre>
+        </div>
+        <div class="panel">
+          <h3>3. Ask for a dashboard</h3>
+          <p>Our demo prompt starts like a scientist, not a programmer:</p>
+<pre><code>I'm a penguin ecologist, and I'd like an interactive
+dashboard to explore the Palmer Penguins data in this
+folder (`penguins.csv`). I'm not a programmer...
+
+- Summary cards: total penguins, average body mass, ...
+- Filters for species, island, sex and year...
+- Tabs: Overview, Data table, About...
+- Clicking a point or bar should filter the other charts...
+Save as penguins_dashboard.qmd and generate an HTML version
+that I can open.</code></pre>
+          <p style="margin-top:12px;color:var(--muted);font-size:.92rem">See the result in <a href="https://github.com/zeehio/q2dash/tree/main/examples/ai_penguins">examples/ai_penguins</a> and the full prompt in the <a href="https://github.com/zeehio/q2dash#build-a-dashboard-with-ai">README</a>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="quickstart">
+    <div class="wrap">
+      <h2>Quick start</h2>
+      <div class="split">
+        <div class="panel">
+          <h3>Install</h3>
+<pre><code># Python wheel (manylinux x86_64, Python ≥ 3.9)
+pip install q2dash
+
+# Or build the q2dash CLI from source
+git clone https://github.com/zeehio/q2dash.git
+cd q2dash
+cargo install --path crates/dash-mcp</code></pre>
+          <h3 style="margin-top:18px">Python API</h3>
+<pre><code>import q2dash
+result = q2dash.export_dashboard("dashboard.qmd",
+                                 output="dashboard.html")
+print(result)  # JSON string with ok/output/warnings</code></pre>
+        </div>
+        <div class="panel">
+          <h3>CLI</h3>
+<pre><code># Live preview with reload
+q2dash preview dashboard.qmd 127.0.0.1:8080
+
+# Static HTML
+q2dash render dashboard.qmd --output dashboard.html
+
+# One self-contained interactive HTML file (embedded runtime + tables)
+q2dash export dashboard.qmd --output dashboard_interactive.html
+
+# Visual editor
+q2dash studio dashboard.qmd
+
+# MCP server / authoring Skill
+q2dash mcp
+q2dash skill --install ~/.config/opencode/skills</code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="examples">
+    <div class="wrap">
+      <h2>Examples</h2>
+      <div class="cards">
+        <article class="card"><span class="tag">AI demo · offline HTML</span><h3><a href="demos/penguins.html">Palmer Penguins Explorer</a></h3><p>Generated by an AI agent from a CSV prompt. Four KPIs, sidebar filters, three tabs, four plot types and click cross-filtering.</p></article>
+        <article class="card"><span class="tag">Single file</span><h3><a href="https://github.com/zeehio/q2dash/blob/main/examples/retail.qmd">Retail</a></h3><p>A compact declarative dashboard showing metrics, parameters and selections in one QMD.</p></article>
+        <article class="card"><span class="tag">Multi-file project</span><h3><a href="https://github.com/zeehio/q2dash/tree/main/examples/retail_multi">Retail multi-file</a></h3><p>A thin dashboard QMD with shared sources, semantic layer, model SQL, params and selections.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section id="docs">
+    <div class="wrap">
+      <h2>Documentation</h2>
+      <p class="section-lead">User guides, language reference and implementation notes live in the repository.</p>
+      <div class="docs">
+        <a href="https://github.com/zeehio/q2dash/blob/main/docs/getting-started.md">Getting started</a>
+        <a href="https://github.com/zeehio/q2dash/blob/main/docs/language.md">Language &amp; QMD syntax</a>
+        <a href="https://github.com/zeehio/q2dash/blob/main/docs/studio.md">Studio &amp; grid/tabs</a>
+        <a href="https://github.com/zeehio/q2dash/blob/main/docs/mcp.md">CLI, MCP &amp; Skill</a>
+        <a href="https://github.com/zeehio/q2dash/blob/main/docs/reactive.md">Reactivity &amp; planner</a>
+        <a href="https://github.com/zeehio/q2dash/blob/main/docs/errors.md">Diagnostics</a>
+        <a href="https://github.com/zeehio/q2dash/blob/main/CONTRIBUTING.md">Contributing</a>
+        <a href="https://github.com/zeehio/q2dash/blob/main/LICENSE">MIT License</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site">
+  <div class="wrap bar">
+    <span>MIT © 2026 Sergio Oller · <a href="https://github.com/zeehio/q2dash">github.com/zeehio/q2dash</a></span>
+    <span>Experimental software · built with Quarto + ggsql</span>
+  </div>
+</footer>
+</body>
+</html>
