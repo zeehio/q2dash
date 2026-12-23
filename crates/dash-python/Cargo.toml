@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 dash-bindings = { path = "../dash-bindings" }
 dash-ir = { path = "../dash-ir" }
+dash-mcp = { path = "../dash-mcp" }
 dash-q2-adapter = { path = "../dash-q2-adapter" }
 dash-semantics = { path = "../dash-semantics" }
 dash-shiny = { path = "../dash-shiny" }

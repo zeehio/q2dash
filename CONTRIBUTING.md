@@ -21,6 +21,10 @@ required):
 - **ggsql**: crates.io crate `0.6.0` with features `sqlite`, `adbc`, `odbc`,
   `html`, `svg`. The PyPI `ggsql` package is separate Python bindings and is
   not used by this Rust build.
+- **q2dash-assets**: prebuilt browser runtime bundle (`dash_wasm.wasm`,
+  `dash-client.mjs`, pinned `ggsql-wasm@0.6.0` JS/WASM/fonts) from
+  <https://github.com/zeehio/q2dash-assets>, pinned by git tag `v0.1.0`. It is
+  embedded in the `q2dash` binary and Python wheel and powers `q2dash export`.
 
 Workspace crates:
 
@@ -42,7 +46,7 @@ crates/
   dash-r/             direct extendr bindings for Shiny for R
   dash-python/        direct PyO3 bindings for Shiny for Python
   dash-schema/        schema-aware validation against database readers
-  dash-mcp/           q2dash CLI, stdio MCP server and schema snapshots
+  dash-mcp/           q2dash CLI, stdio MCP server, standalone export and schema snapshots
   dash-lsp/           q2dash-lsp stdio LSP server (diagnostics + completion)
 ```
 
@@ -67,7 +71,7 @@ runs four jobs:
   -D warnings`, `cargo test --workspace`, example checks and a render smoke
   test of `examples/retail_multi/dashboard.qmd`.
 - **wasm**: `npm ci`, `npm test` (wasm build + `ggsql-wasm`/jsdom tests) and
-  `npm run build:assets`.
+  `npm run build:assets` (writes the `target/dash-assets` bundle).
 - **shiny**: builds the worker and generated Shiny app, then runs
   `shiny::testServer` (`crates/dash-shiny/tests/shiny_server_test.R`).
 - **coverage**: runs `cargo llvm-cov --workspace --all-targets` and publishes
@@ -80,6 +84,23 @@ Run the same coverage report locally:
 ./scripts/coverage.sh
 # target/coverage/coverage.txt, target/coverage/lcov.info, target/coverage/html/
 ```
+
+## Updating the browser runtime bundle
+
+`q2dash export` embeds the prebuilt bundle from the `q2dash-assets` crate, so
+it works offline without `npm`/WASM at install time. To update it (for example
+after changing `crates/dash-wasm/client/dash-client.mjs` or bumping
+`ggsql-wasm`):
+
+```sh
+(cd crates/dash-wasm && npm ci && npm run build:wasm && npm run build:assets)
+sh scripts/sync-q2dash-assets.sh ../q2dash-assets
+```
+
+Commit and tag the result in `q2dash-assets` (for example `v0.1.1`), then bump
+the pinned tag in `crates/dash-mcp/Cargo.toml` and run `cargo update -p
+q2dash-assets` (plus the Rust tests). CI's `wasm` job builds the same bundle so
+changes to the WASM/client are exercised.
 
 ## Test
 

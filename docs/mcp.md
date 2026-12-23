@@ -81,10 +81,11 @@ OpenCode (`opencode.json`):
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "q2dash": {
-      "type": "local",
-      "command": ["/absolute/path/to/q2dash", "mcp"],
-      "enabled": true
+    "servers": {
+      "q2dash": {
+        "type": "local",
+        "command": ["/absolute/path/to/q2dash", "mcp"]
+      }
     }
   }
 }
@@ -114,6 +115,7 @@ does the same registration.
 | `describe_dashboard` | Parse the QMD (including multi-file declarations) and summarize sources (redacted), models, metrics, params, selections, dimensions, layout components and static-validation counts. No DB connection. | No |
 | `validate_dashboard` | Static semantics plus schema-aware zero-row probes against the live source; falls back to the schema snapshot. Returns `valid`, `complete`, `status`, `errors`, `warnings`, LSP-style `diagnostics` with spans and human-readable `text`. | No |
 | `render_dashboard` | Validate and render static HTML with the live source. Default output: `<qmd-dir>/.q2dash/renders/<stem>.html` (override with `output`). Invalid dashboards are not written and return diagnostics; unreachable sources return `status: "unavailable"`. | HTML |
+| `export_dashboard` | Validate and export one self-contained interactive HTML file with the embedded q2dash browser runtime (dash-wasm + ggsql-wasm + fonts) and the live source's tables. Default output: `<qmd-dir>/.q2dash/exports/<stem>.html`. Works offline from `file://`; intended for local SQLite/small datasets (`search_select` suggestions need a server). | HTML |
 | `plan_dashboard` | Validate, run the initial evaluation against the live source, and return the planner explanation, per-model placements (`warehouse`/`cache`/`browser`), model plans and cache state. | No |
 | `describe_source` | Source metadata (redacted URI, catalog/schema, required env var names) and tables, live (`reachable`) or from the snapshot (`cached`). | No |
 | `describe_table` | Column names/types for a table (`table`, `schema.table`, `catalog.schema.table`), live or cached. Returns `found: false` plus available snapshot tables when absent. | No |
@@ -165,6 +167,7 @@ q2dash describe-table path/to/dashboard.qmd fct_orders --init-sql seed.sql
 q2dash snapshot path/to/dashboard.qmd --init-sql seed.sql
 q2dash plan path/to/dashboard.qmd --init-sql seed.sql
 q2dash render path/to/dashboard.qmd --init-sql seed.sql --output out.html
+q2dash export path/to/dashboard.qmd --init-sql seed.sql --output out.html
 q2dash choices path/to/dashboard.qmd region_search --query nor --init-sql seed.sql
 q2dash preview path/to/dashboard.qmd 127.0.0.1:8080 --init-sql seed.sql
 ```
@@ -174,6 +177,12 @@ Exit codes: `0` for success/valid, `1` for invalid dashboards or
 source), `2` for usage errors. `validate` prints diagnostics plus a
 `status: ...; valid: ...; complete: ...` line by default; add `--json` for
 the full MCP-shaped result.
+
+`q2dash export` writes a single self-contained interactive HTML file: the
+q2dash browser runtime is compiled into the binary from the pinned
+`q2dash-assets` crate, and the selected live source's tables are embedded as
+JSON for in-browser SQL execution. It needs no server or network when opened;
+use `render` for static HTML or `preview` for larger/warehouse-backed data.
 
 `q2dash preview` is the same live-reload server exposed by
 `dash-serve::PreviewServer`: a debounced `notify`/inotify watcher (polling

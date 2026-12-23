@@ -4,6 +4,7 @@
 pub mod cli;
 pub mod mcp;
 pub mod snapshot;
+pub mod standalone;
 pub mod tools;
 
 pub use cli::{USAGE, run as run_cli};

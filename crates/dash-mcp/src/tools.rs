@@ -173,7 +173,7 @@ fn mask_uris_in_text(text: &str) -> String {
     out
 }
 
-fn source_summary(name: &str, source: &Source) -> Value {
+pub(crate) fn source_summary(name: &str, source: &Source) -> Value {
     json!({
         "name": name,
         "reader": redact_uri(&source.reader),
@@ -232,12 +232,12 @@ pub fn resolve_source(
 // Parsing / validation helpers
 // ---------------------------------------------------------------------------
 
-struct ParsedDashboard {
-    dashboard: Dashboard,
-    source_text: String,
+pub(crate) struct ParsedDashboard {
+    pub(crate) dashboard: Dashboard,
+    pub(crate) source_text: String,
 }
 
-fn parse_dashboard(path: &Path) -> Result<ParsedDashboard, String> {
+pub(crate) fn parse_dashboard(path: &Path) -> Result<ParsedDashboard, String> {
     let dashboard = parse_dashboard_file(path).map_err(|err| err.to_string())?;
     let source_text = fs::read_to_string(path).unwrap_or_default();
     Ok(ParsedDashboard {
@@ -246,7 +246,7 @@ fn parse_dashboard(path: &Path) -> Result<ParsedDashboard, String> {
     })
 }
 
-fn read_init_sql(init_sql: Option<&Path>) -> Result<Option<String>, String> {
+pub(crate) fn read_init_sql(init_sql: Option<&Path>) -> Result<Option<String>, String> {
     match init_sql {
         Some(path) => fs::read_to_string(path)
             .map(Some)
@@ -255,7 +255,7 @@ fn read_init_sql(init_sql: Option<&Path>) -> Result<Option<String>, String> {
     }
 }
 
-fn run_init_sql(reader: &dyn Reader, init_sql: Option<&str>) -> Result<(), String> {
+pub(crate) fn run_init_sql(reader: &dyn Reader, init_sql: Option<&str>) -> Result<(), String> {
     let Some(sql) = init_sql else {
         return Ok(());
     };
@@ -271,12 +271,12 @@ fn run_init_sql(reader: &dyn Reader, init_sql: Option<&str>) -> Result<(), Strin
     Ok(())
 }
 
-fn open_source_reader(source: &Source) -> Result<UriReader, String> {
+pub(crate) fn open_source_reader(source: &Source) -> Result<UriReader, String> {
     UriReader::open_with_env(&source.reader, &BTreeMap::new())
         .map_err(|err| sanitize_error(&err.to_string(), &source.reader))
 }
 
-fn diagnostics_payload(
+pub(crate) fn diagnostics_payload(
     report: &ValidationReport,
     dashboard: &Dashboard,
     path: &Path,
@@ -800,7 +800,7 @@ pub fn plan_dashboard(
 
 /// Discovery of tables for a live reader when catalog/schema filters are not
 /// pinned. Mirrors [`capture_snapshot`]'s catalog/schema enumeration.
-fn discover_tables(
+pub(crate) fn discover_tables(
     reader: &dyn Reader,
     catalog_filter: Option<&str>,
     schema_filter: Option<&str>,

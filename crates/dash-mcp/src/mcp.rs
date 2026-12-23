@@ -16,7 +16,7 @@ pub const SERVER_NAME: &str = "q2dash";
 
 const SERVER_INSTRUCTIONS: &str = "Authoring server for q2dash declarative dashboards (Quarto QMD + ggsql). \
 Start with describe_dashboard to inspect declarations and components, use describe_source and describe_table to learn the schema, \
-edit the QMD, then call validate_dashboard until valid and render_dashboard to produce static HTML. \
+edit the QMD, then call validate_dashboard until valid and render_dashboard to produce static HTML (or export_dashboard for one self-contained interactive HTML file). \
 Tools return a data-plane status: reachable (live database), cached (schema snapshot after the live source failed), or unavailable (neither). \
 When a source is unreachable, capture_schema_snapshot is not possible; run it while connected (or via `q2dash snapshot <file>`) and commit .q2dash/schema. \
 Use `q2dash preview <file>` for live reload while editing. Never put credentials in files: use ${ENV_VAR} placeholders in source URIs.";
@@ -80,6 +80,22 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             },
             "annotations": { "title": "Render dashboard", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+        }),
+        json!({
+            "name": "export_dashboard",
+            "description": "Validate and export one self-contained interactive HTML file with the embedded q2dash browser runtime and the live source's tables. Filters, parameters, tabs and chart-click cross-filtering work offline when opened from disk (no server). Defaults to writing <qmd-dir>/.q2dash/exports/<stem>.html unless `output` is given. Best for local SQLite/small datasets; returns status `unavailable` when the source cannot be reached.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path to the dashboard .qmd file" },
+                    "output": { "type": "string", "description": "Optional output HTML path" },
+                    "init_sql": { "type": "string", "description": "Optional SQL file executed before validation/export" },
+                    "source": { "type": "string", "description": "Optional source name (defaults to the first declared source)" }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            },
+            "annotations": { "title": "Export standalone interactive dashboard", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
         }),
         json!({
             "name": "plan_dashboard",
@@ -233,6 +249,18 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<Result<Value, String>, (i64
                 output.map(Path::new),
                 init_sql.map(Path::new),
                 debug_plan,
+                source,
+            ))
+        }
+        "export_dashboard" => {
+            let path = required_str(args, "path").map_err(invalid)?;
+            let output = optional_str(args, "output").map_err(invalid)?;
+            let init_sql = optional_str(args, "init_sql").map_err(invalid)?;
+            let source = optional_str(args, "source").map_err(invalid)?;
+            Ok(crate::standalone::export_dashboard(
+                Path::new(path),
+                output.map(Path::new),
+                init_sql.map(Path::new),
                 source,
             ))
         }
@@ -478,6 +506,7 @@ mod tests {
             "describe_dashboard",
             "validate_dashboard",
             "render_dashboard",
+            "export_dashboard",
             "plan_dashboard",
             "describe_source",
             "describe_table",

@@ -135,6 +135,33 @@ fn shiny_bundle_python(
     }
 }
 
+/// Export one self-contained interactive HTML dashboard (embedded runtime +
+/// embedded source tables) and return the JSON result object.
+#[pyfunction]
+#[pyo3(signature = (path, output=None, init_sql=None, source=None))]
+fn export_dashboard(
+    path: &str,
+    output: Option<&str>,
+    init_sql: Option<&str>,
+    source: Option<&str>,
+) -> String {
+    let result = dash_mcp::standalone::export_dashboard(
+        std::path::Path::new(path),
+        output.map(std::path::Path::new),
+        init_sql.map(std::path::Path::new),
+        source,
+    );
+    match result {
+        Ok(value) => value.to_string(),
+        Err(error) => serde_json::json!({
+            "ok": false,
+            "status": "error",
+            "error": error,
+        })
+        .to_string(),
+    }
+}
+
 /// The bundled q2dash authoring Skill (for LLM system prompts / resources).
 #[pyfunction]
 fn skill_text() -> &'static str {
@@ -152,6 +179,7 @@ fn dash_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(qmd_inspect, m)?)?;
     m.add_function(wrap_pyfunction!(qmd_apply_operation, m)?)?;
     m.add_function(wrap_pyfunction!(shiny_bundle_python, m)?)?;
+    m.add_function(wrap_pyfunction!(export_dashboard, m)?)?;
     m.add_function(wrap_pyfunction!(skill_text, m)?)?;
     m.add_function(wrap_pyfunction!(package_version, m)?)?;
     m.add_function(wrap_pyfunction!(dash_create, m)?)?;

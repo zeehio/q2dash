@@ -21,9 +21,13 @@ cargo run -p dash-mcp -- preview examples/penguins.qmd \
   --init-sql examples/penguins_init.sql 127.0.0.1:8080
 # open http://127.0.0.1:8080
 
-# Or render a standalone HTML file
+# Or render static HTML
 cargo run -p dash-mcp -- render examples/penguins.qmd \
   --init-sql examples/penguins_init.sql --output penguins.html
+
+# Or export one self-contained interactive HTML file (embedded runtime + data)
+cargo run -p dash-mcp -- export examples/penguins.qmd \
+  --init-sql examples/penguins_init.sql --output penguins_interactive.html
 ```
 
 The same `q2dash` binary also provides validation, schema snapshots, a local MCP
@@ -48,13 +52,59 @@ If you prefer a regular `q2dash` command on your `PATH`:
 - **Retail multi-file** (`examples/retail_multi/` + `examples/shared/`): thin
   dashboard QMD with shared sources, semantic layer and model SQL files.
 
+## Build a dashboard with AI
+
+q2dash ships an MCP server and a bundled authoring Skill, so an AI agent can
+turn a CSV or database into a validated dashboard. For example, configure the
+MCP server in your client:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "q2dash": {
+        "type": "local",
+        "command": ["/absolute/path/to/q2dash", "mcp"]
+      }
+    }
+  }
+}
+```
+
+and install the Skill (`q2dash skill --install ~/.config/opencode/skills`, or
+your client's skills directory), then give the agent a prompt like this one:
+
+> I'm a penguin ecologist, and I'd like an interactive dashboard to explore
+> the Palmer Penguins data in this folder (`penguins.csv`). I'm not a
+> programmer, so please set it up so my colleagues and I can explore the data
+> without writing any code.
+>
+> I'd like the dashboard to have: a clear title and short subtitle; summary
+> cards for total penguins, average body mass, average flipper length and
+> number of species; sidebar filters for species, island, sex and year (year
+> allowing several years at once, everything starting wide open); tabs for
+> Overview, Data table and About; and in Overview a scatter plot of bill
+> length vs bill depth colored by species, counts by island split by species,
+> body mass by species box plot, and average flipper length by year per
+> species. Clicking a point or bar should filter the other charts, cards and
+> table and highlight the selected marks, with a way to clear the selection.
+> The Data table tab should show individual penguins and a summary by species.
+> Save the dashboard as `penguins_dashboard.qmd` and generate an HTML version
+> `penguins_dashboard.html` that I can open, checking that filters and clicking
+> actually update the dashboard.
+
+See the result: [interactive offline HTML](examples/ai_penguins/penguins_dashboard.html)
+· [generated QMD](examples/ai_penguins/penguins_dashboard.qmd).
+
 ## What you can build
 
 - Declarative dashboards with reusable SQL models, semantic dimensions,
   metrics/KPIs, parameters (8 input types) and click/brush/hover selections.
 - A 12-column responsive grid with tabs and a per-tab collapsible sidebar.
 - Static HTML, live server (`dash-serve`/`preview`), Shiny for R or Python,
-  and a client-side WASM runtime with a Python package (`q2dash` wheel).
+  a self-contained interactive HTML export (`q2dash export`, embedded runtime
+  and source tables), and a client-side WASM runtime with a Python package
+  (`q2dash` wheel).
 - A visual editor (`q2dash studio`) with drag/resize canvas, inspectors,
   two-way QMD/SQL source editor, source setup and CSV import.
 - Data sources through ggsql connection URIs: SQLite, Databricks, PostgreSQL,
@@ -67,7 +117,7 @@ If you prefer a regular `q2dash` command on your `PATH`:
 - [Getting started: designing a dashboard from a database](docs/getting-started.md)
 - [Language: QMD syntax and semantics](docs/language.md)
 - [Dashboard studio and grid/tab layout](docs/studio.md)
-- [CLI, MCP server and authoring Skill](docs/mcp.md)
+- [CLI, MCP server, standalone export and authoring Skill](docs/mcp.md)
 - [Reactivity, selections and the query planner](docs/reactive.md)
 - [Error codes and diagnostics](docs/errors.md)
 

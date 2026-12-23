@@ -118,6 +118,14 @@
   clicks; `search_select` comboboxes debounce `/api/choices` requests and
   abort stale ones. **Client DOM wiring done; tested with ggsql-wasm in Node
   and jsdom; served from `dash-serve` assets.**
+- **Standalone interactive export** (`q2dash export` / `export_dashboard`):
+  embeds the `q2dash-assets` bundle (built `dash_wasm.wasm` + `dash-client.mjs`
+  + pinned `ggsql-wasm@0.6.0` JS/WASM/fonts) and the source's tables as JSON
+  into one self-contained HTML file. The inline bootstrap registers the tables
+  as CSV in `ggsql-wasm`, runs model SQL/params/selections locally, paginates
+  `execute_sql` plot data past ggsql-wasm's 100-row cap, and works offline from
+  `file://`. `dash-python` exposes `q2dash.export_dashboard`; tested in
+  `dash-mcp` integration tests and the `q2dash` wheel smoke test.
 - **Hybrid mode** (`interactive: true` + `client_assets`): selection clicks
   re-render locally in WASM while parameter changes post to `/api/state` so
   the server refreshes warehouse scope/extracts and reloads.

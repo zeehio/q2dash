@@ -48,9 +48,16 @@ This Skill is a workflow guide on top of the `q2dash` MCP server (or the same
      unverified.
    - `status: "unavailable"` + `complete: false`: static validation only;
      say so and do not claim the dashboard is fully validated.
-5. **Render** with `render_dashboard` (writes HTML to
-   `.q2dash/renders/<stem>.html` unless `output` is given) or use
-   `plan_dashboard` to understand warehouse/cache/browser placement.
+5. **Render or export.** `render_dashboard` writes static HTML (controls
+   disabled; default `.q2dash/renders/<stem>.html`) or use `plan_dashboard` to
+   understand warehouse/cache/browser placement. When the user wants one
+   self-contained interactive HTML file they can open from disk, use
+   `export_dashboard` (default `.q2dash/exports/<stem>.html`): it embeds the
+   q2dash browser runtime and the live source's tables, so filters, tabs and
+   chart-click cross-filtering work offline. It is intended for local
+   SQLite/small datasets; warehouse-scale sources should use preview or server
+   deployment instead. `search_select` suggestions need a server and are not
+   available in standalone HTML.
 6. **Preview live** while iterating: ask the user to run
    `q2dash preview path/to/dashboard.qmd 127.0.0.1:8080` (or run it in a
    terminal if available) and open `http://127.0.0.1:8080`. The preview
@@ -155,13 +162,14 @@ This Skill is a workflow guide on top of the `q2dash` MCP server (or the same
 | `describe_dashboard` | Static summary of declarations/components (no DB). |
 | `validate_dashboard` | Static + schema probes; live or snapshot fallback. |
 | `render_dashboard` | Validate + write static HTML (needs live source). |
+| `export_dashboard` | Validate + write one self-contained interactive HTML file (embedded runtime + source tables; local/small data). |
 | `plan_dashboard` | Initial evaluation + planner placements/cache. |
 | `describe_source` | Source metadata + table list (live/cached). |
 | `describe_table` | Column names/types (live/cached). |
 | `capture_schema_snapshot` | Save `.q2dash/schema/<source>.json` (needs live source). |
 | `search_choices` | Test a `search_select` parameter's choices query. |
 
-CLI equivalents: `q2dash validate|describe|render|plan|sources|describe-table|snapshot|choices|preview`,
+CLI equivalents: `q2dash validate|describe|render|export|plan|sources|describe-table|snapshot|choices|preview`,
 plus `q2dash mcp` (stdio server) and `q2dash skill` (print this Skill).
 
 ## Fixing common diagnostics

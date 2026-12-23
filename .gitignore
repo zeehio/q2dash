@@ -1,5 +1,6 @@
 /target
 /examples/**/*.html
+!/examples/ai_penguins/penguins_dashboard.html
 node_modules/
 /lcov.info
 /coverage.txt

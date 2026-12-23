@@ -1,0 +1,259 @@
+---
+title: "Palmer Penguins Explorer"
+subtitle: "Body size, bill shape and species of Palmer Station penguins across islands and years"
+author: "Palmer Penguins Explorer"
+sources:
+  penguins:
+    reader: "sqlite://penguins.sqlite"
+params:
+  species:
+    type: select
+    label: Species
+    from: >
+      SELECT 'All species' AS species
+      UNION ALL
+      SELECT DISTINCT species FROM penguins ORDER BY 1
+    default: All species
+  island:
+    type: select
+    label: Island
+    from: >
+      SELECT 'All islands' AS island
+      UNION ALL
+      SELECT DISTINCT island FROM penguins ORDER BY 1
+    default: All islands
+  sex:
+    type: select
+    label: Sex
+    from: >
+      SELECT 'All sexes' AS sex
+      UNION ALL
+      SELECT DISTINCT sex FROM penguins WHERE sex IS NOT NULL ORDER BY 1
+    default: All sexes
+  year:
+    type: multi_select
+    label: Year
+    from: "SELECT DISTINCT year FROM penguins ORDER BY 1"
+    default: [2007, 2008, 2009]
+dimensions:
+  species: { from: "species" }
+  island: { from: "island" }
+selections:
+  species_pick:
+    from: scatter
+    on: click
+    dimensions: [species]
+    mode: toggle
+    self: highlight
+    reset_on: [species, island, sex, year]
+  island_bar:
+    from: island_bars
+    on: click
+    dimensions: [island, species]
+    mode: toggle
+    self: highlight
+    reset_on: [species, island, sex, year]
+models:
+  penguins:
+    sql: |
+      SELECT * FROM penguins
+      WHERE ({{params.species}} = 'All species' OR species = {{params.species}})
+        AND ({{params.island}} = 'All islands' OR island = {{params.island}})
+        AND ({{params.sex}} = 'All sexes' OR sex = {{params.sex}})
+        AND year IN {{params.year}}
+    filter_by: [species_pick, island_bar]
+metrics:
+  total_penguins:
+    model: penguins
+    expr: "count(*)"
+    format: int
+    label: "Total penguins"
+  avg_body_mass:
+    model: penguins
+    expr: "CAST(round(avg(body_mass_g), 0) AS INTEGER)"
+    format: int
+    label: "Average body mass (g)"
+  avg_flipper_length:
+    model: penguins
+    expr: "CASE WHEN count(flipper_length_mm) = 0 THEN '—' ELSE printf('%.1f', avg(flipper_length_mm)) END"
+    label: "Average flipper length (mm)"
+  species_count:
+    model: penguins
+    expr: "count(DISTINCT species)"
+    format: int
+    label: "Species observed"
+---
+
+::: {.sidebar}
+::: {.input param="species"}
+:::
+
+::: {.input param="island"}
+:::
+
+::: {.input param="sex"}
+:::
+
+::: {.input param="year"}
+:::
+:::
+
+::: {.tabs}
+::: {.tab id="overview" title="Overview"}
+
+::: {.kpi metric="total_penguins" title="Total penguins" col=1 row=1 w=3 h=2}
+:::
+
+::: {.kpi metric="avg_body_mass" title="Average body mass (g)" col=4 row=1 w=3 h=2}
+:::
+
+::: {.kpi metric="avg_flipper_length" title="Average flipper length (mm)" col=7 row=1 w=3 h=2}
+:::
+
+::: {.kpi metric="species_count" title="Species observed" col=10 row=1 w=3 h=2}
+:::
+
+```{ggsql}
+#| id: scatter
+#| title: "Bill length vs bill depth"
+#| col: 1
+#| row: 3
+#| w: 6
+#| h: 6
+SELECT bill_length_mm AS bill_length,
+       bill_depth_mm AS bill_depth,
+       species
+FROM {{models.penguins}}
+WHERE bill_length_mm IS NOT NULL AND bill_depth_mm IS NOT NULL
+VISUALISE bill_length AS x, bill_depth AS y, species AS color
+DRAW point
+TITLE
+  x => 'Bill length (mm)',
+  y => 'Bill depth (mm)',
+  color => 'Species'
+```
+
+```{ggsql}
+#| id: island_bars
+#| title: "Penguin counts by island and species"
+#| col: 7
+#| row: 3
+#| w: 6
+#| h: 6
+SELECT island, species, COUNT(*) AS penguins
+FROM {{models.penguins}}
+GROUP BY island, species
+VISUALISE island AS x, penguins AS y, species AS fill
+DRAW bar
+TITLE
+  x => 'Island',
+  y => 'Penguins',
+  fill => 'Species'
+```
+
+```{ggsql}
+#| id: body_mass_box
+#| title: "Body mass by species"
+#| col: 1
+#| row: 9
+#| w: 6
+#| h: 6
+SELECT species, body_mass_g
+FROM {{models.penguins}}
+WHERE body_mass_g IS NOT NULL
+VISUALISE species AS x, body_mass_g AS y, species AS fill
+DRAW boxplot SETTING position => 'identity'
+TITLE
+  x => 'Species',
+  y => 'Body mass (g)',
+  fill => 'Species'
+```
+
+```{ggsql}
+#| id: flipper_trend
+#| title: "Average flipper length over the years"
+#| col: 7
+#| row: 9
+#| w: 6
+#| h: 6
+SELECT year, species AS Species, AVG(flipper_length_mm) AS avg_flipper
+FROM {{models.penguins}}
+WHERE flipper_length_mm IS NOT NULL
+GROUP BY year, species
+VISUALISE year AS x, avg_flipper AS y, Species AS color
+DRAW line
+TITLE
+  x => 'Year',
+  y => 'Average flipper length (mm)',
+  color => 'Species'
+```
+
+:::
+
+::: {.tab id="data" title="Data table"}
+
+```{ggsql}
+#| id: species_summary
+#| title: "Summary by species"
+#| col: 1
+#| row: 1
+#| w: 12
+#| h: 5
+SELECT species,
+       COUNT(*) AS penguins,
+       ROUND(AVG(bill_length_mm), 1) AS avg_bill_length_mm,
+       ROUND(AVG(body_mass_g), 0) AS avg_body_mass_g,
+       ROUND(AVG(flipper_length_mm), 1) AS avg_flipper_length_mm
+FROM {{models.penguins}}
+GROUP BY species
+ORDER BY species
+TABULATE species, penguins, avg_bill_length_mm, avg_body_mass_g, avg_flipper_length_mm
+TITLE
+  species => 'Species',
+  penguins => 'Penguins',
+  avg_bill_length_mm => 'Avg bill length (mm)',
+  avg_body_mass_g => 'Avg body mass (g)',
+  avg_flipper_length_mm => 'Avg flipper length (mm)'
+FORMAT avg_bill_length_mm, avg_flipper_length_mm LABEL * => '{:num %.1f}'
+FORMAT avg_body_mass_g, penguins LABEL * => '{:num %.0f}'
+```
+
+```{ggsql}
+#| id: penguin_rows
+#| title: "Individual penguins"
+#| col: 1
+#| row: 6
+#| w: 12
+#| h: 9
+SELECT species, island, bill_length_mm, bill_depth_mm,
+       flipper_length_mm, body_mass_g, sex, year
+FROM {{models.penguins}}
+ORDER BY species, island, year, sex, bill_length_mm
+TABULATE species, island, bill_length_mm, bill_depth_mm, flipper_length_mm, body_mass_g, sex, year
+TITLE
+  species => 'Species',
+  island => 'Island',
+  bill_length_mm => 'Bill length (mm)',
+  bill_depth_mm => 'Bill depth (mm)',
+  flipper_length_mm => 'Flipper length (mm)',
+  body_mass_g => 'Body mass (g)',
+  sex => 'Sex',
+  year => 'Year'
+FORMAT bill_length_mm, bill_depth_mm, flipper_length_mm LABEL * => '{:num %.1f}'
+FORMAT body_mass_g, year LABEL * => '{:num %.0f}'
+```
+
+:::
+
+::: {.tab id="about" title="About"}
+
+::: {.card title="About the Palmer Penguins data" col=1 row=1 w=12 h=3}
+The Palmer Penguins dataset follows 344 penguins breeding near Palmer Station on the Antarctic Peninsula. It covers three species (Adelie, Chinstrap and Gentoo) on three islands (Biscoe, Dream and Torgersen) during 2007, 2008 and 2009. For each bird it records bill length and depth, flipper length, body mass and sex. Two penguins have missing bill, flipper and body measurements, and 11 have no recorded sex; averages ignore those missing values.
+:::
+
+::: {.card title="How to use the filters and charts" col=1 row=4 w=12 h=3}
+Use the sidebar on the left to narrow the data. Species, Island and Sex each have an "All ..." choice, and Year lets you tick one or several years; every filter starts wide open so all 344 penguins are shown. Every card, chart and table updates together. In the Overview tab, click a point in the scatter plot to focus on that species, or click a bar in the island chart to focus on that island and species. The marks you clicked stay highlighted while the other views filter to your choice. Remove a selection with the × on its chip above the charts, or click "Clear selections" to return to the full filtered view. Switching tabs keeps your filters and selections.
+:::
+
+:::
+:::

@@ -103,6 +103,22 @@ fn cli_validate_describe_render_and_skill() {
     assert!(output.is_file());
     assert!(fs::read_to_string(&output).unwrap().contains("$175"));
 
+    let export = dir.join("standalone.html");
+    let export_str = export.display().to_string();
+    let (code, stdout, stderr) = run_cli(&[
+        "export",
+        &qmd_str,
+        "--init-sql",
+        &init_str,
+        "--output",
+        &export_str,
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    let exported_html = fs::read_to_string(&export).unwrap();
+    assert!(exported_html.contains("q2dash-asset-dash-wasm"));
+    assert!(exported_html.contains("id=\"dash-source-tables\""));
+    assert!(exported_html.contains("fct_orders"));
+
     let (code, stdout, _) = run_cli(&["skill"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("name: q2dash-dashboard"), "{stdout}");

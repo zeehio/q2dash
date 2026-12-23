@@ -8,7 +8,7 @@
     "test": "npm run build:wasm && node tests/node_client_smoke.mjs && node tests/node_dom_binding.mjs"
   },
   "dependencies": {
-    "ggsql-wasm": "^0.6.0"
+    "ggsql-wasm": "0.6.0"
   },
   "devDependencies": {
     "jsdom": "^26.0.0"

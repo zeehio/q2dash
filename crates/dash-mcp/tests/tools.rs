@@ -358,6 +358,87 @@ fn describe_source_and_table_fall_back_to_snapshot() {
 }
 
 #[test]
+fn export_writes_self_contained_interactive_html_and_reports_unavailable() {
+    let project = Project::new("export");
+    let output = project.dir.join("out/standalone.html");
+    let exported = dash_mcp::standalone::export_dashboard(
+        &project.local_qmd,
+        Some(&output),
+        Some(&project.init_sql),
+        None,
+    )
+    .unwrap();
+    assert_eq!(exported["ok"], true, "{exported}");
+    assert_eq!(exported["status"], "reachable");
+    assert_eq!(exported["output"], output.display().to_string());
+    assert_eq!(exported["tables"][0]["name"], "fct_orders");
+    assert_eq!(exported["tables"][0]["rows"], 2);
+    assert!(
+        exported["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning.as_str().unwrap().contains("search_select")),
+        "search_select limitation warning missing: {exported}"
+    );
+    let html = fs::read_to_string(&output).unwrap();
+    assert!(html.contains("MCP Test"));
+    assert!(html.contains("id=\"dash-source-tables\""));
+    assert!(html.contains("fct_orders"));
+    assert!(html.contains("North") && html.contains("South"));
+    assert!(html.contains("q2dash-asset-dash-wasm"));
+    assert!(html.contains("q2dash-asset-ggsql-wasm-bg"));
+    assert!(html.contains("q2dash-standalone-style"));
+    assert!(!html.contains("__q2dash_standalone_assets__"));
+    assert!(!html.contains("id=\"dash-extracts\""));
+
+    // Default output lives under .q2dash/exports next to the QMD.
+    let default_export = dash_mcp::standalone::export_dashboard(
+        &project.local_qmd,
+        None,
+        Some(&project.init_sql),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        default_export["output"],
+        project
+            .dir
+            .join(".q2dash/exports/local.html")
+            .display()
+            .to_string()
+    );
+
+    // Invalid dashboard: nothing written, diagnostics returned.
+    let broken_output = project.dir.join("out/broken-export.html");
+    let broken = dash_mcp::standalone::export_dashboard(
+        &project.broken_qmd,
+        Some(&broken_output),
+        Some(&project.init_sql),
+        None,
+    )
+    .unwrap();
+    assert_eq!(broken["ok"], false, "{broken}");
+    assert_eq!(broken["status"], "reachable");
+    assert_eq!(broken["valid"], false);
+    assert!(!broken_output.exists());
+    assert!(!broken["diagnostics"].as_array().unwrap().is_empty());
+
+    // Offline source: explicit unavailable status, no file.
+    let offline_output = project.dir.join("out/offline-export.html");
+    let offline = dash_mcp::standalone::export_dashboard(
+        &project.warehouse_remote_qmd,
+        Some(&offline_output),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(offline["ok"], false);
+    assert_eq!(offline["status"], "unavailable", "{offline}");
+    assert!(!offline_output.exists());
+}
+
+#[test]
 fn render_and_plan_work_live_and_report_unavailable_offline() {
     let project = Project::new("render-plan");
     let output = project.dir.join("out/render.html");

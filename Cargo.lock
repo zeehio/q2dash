@@ -866,6 +866,7 @@ dependencies = [
  "dash-serve",
  "dash-studio",
  "ggsql",
+ "q2dash-assets",
  "serde",
  "serde_json",
 ]
@@ -893,6 +894,7 @@ version = "0.1.0"
 dependencies = [
  "dash-bindings",
  "dash-ir",
+ "dash-mcp",
  "dash-q2-adapter",
  "dash-semantics",
  "dash-shiny",
@@ -2781,6 +2783,11 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "q2dash-assets"
+version = "0.1.0"
+source = "git+https://github.com/zeehio/q2dash-assets?tag=v0.1.0#306f9e9be49313bed79ef57b76ed6b31de23cacb"
 
 [[package]]
 name = "quarto-ast-reconcile"

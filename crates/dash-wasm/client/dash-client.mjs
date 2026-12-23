@@ -26,6 +26,28 @@ function toCsv(columns, rows) {
   return lines.join("\n") + "\n";
 }
 
+// ggsql-wasm caps execute_sql at 100 rows per call. Page through larger
+// results so plot marks (one per row) and click/highlight lookups see every
+// row.
+function queryAllRows(ctx, sql, pageSize = 100) {
+  const baseSql = String(sql).replace(/;\s*$/, "");
+  const first = JSON.parse(ctx.execute_sql(baseSql));
+  let rows = first.rows || [];
+  const columns = first.columns || [];
+  const total = Number.isFinite(Number(first.total_rows))
+    ? Number(first.total_rows)
+    : rows.length;
+  let pages = 0;
+  while (rows.length < total && pages < 10000) {
+    const pageSql = `SELECT * FROM (${baseSql}) AS "_dash_page" LIMIT ${pageSize} OFFSET ${rows.length}`;
+    const page = JSON.parse(ctx.execute_sql(pageSql));
+    if (!page.rows || page.rows.length === 0) break;
+    rows = rows.concat(page.rows);
+    pages += 1;
+  }
+  return { columns, rows };
+}
+
 export function formatMetric(raw, format) {
   const text = raw == null ? "" : String(raw).trim();
   if (text === "" || text.toLowerCase() === "null") return "—";
@@ -131,8 +153,7 @@ export class ClientDashboard {
   plotData(componentId) {
     const query = this.componentQuery(componentId);
     if (!query.data_sql) return null;
-    const raw = JSON.parse(this.ctx.execute_sql(query.data_sql));
-    return { columns: raw.columns || [], rows: raw.rows || [] };
+    return queryAllRows(this.ctx, query.data_sql);
   }
 
   sqlForMetric(metricName) {
@@ -155,8 +176,7 @@ export class ClientDashboard {
     let data = null;
     if (query.data_sql) {
       try {
-        const raw = JSON.parse(this.ctx.execute_sql(query.data_sql));
-        data = { columns: raw.columns || [], rows: raw.rows || [] };
+        data = queryAllRows(this.ctx, query.data_sql);
       } catch (error) {
         console.error("could not read plot data", error);
       }

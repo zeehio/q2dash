@@ -244,10 +244,13 @@
 - [ ] Graphical webapp authoring UI (lower priority than MCP/Skill).
 - [ ] Full q2 HTML/bslib renderer/SASS compilation instead of the
   bslib-compatible lightweight CSS layer.
+- [x] Static serverless interactive export (`q2dash export` /
+  `export_dashboard`): embeds the pinned `q2dash-assets` browser runtime
+  (dash-wasm + ggsql-wasm + fonts) and the live source's tables into one
+  offline HTML file; Python wheel exposes `q2dash.export_dashboard`.
 - [ ] Editor LSP extras beyond diagnostics/completion (hover, go-to-definition,
   rename, formatting, document symbols, incremental sync), collaboration
-  (CRDT document state), static serverless export and deployment (Posit
-  Connect), benchmarks.
+  (CRDT document state), deployment (Posit Connect), benchmarks.
 
 ## Phase 8 — Grid/tabs and studio
 

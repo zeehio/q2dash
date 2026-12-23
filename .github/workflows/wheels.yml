@@ -45,6 +45,24 @@ jobs:
           python3 -m venv /tmp/q2dash-wheel-test
           /tmp/q2dash-wheel-test/bin/pip install q2dash/dist/q2dash-*.whl
           /tmp/q2dash-wheel-test/bin/python -c "import q2dash; print(q2dash.package_version())"
+          cd q2dash/examples/ai_penguins
+          /tmp/q2dash-wheel-test/bin/python - <<'PY'
+          import json
+          import pathlib
+          import q2dash
+
+          result = json.loads(
+              q2dash.export_dashboard(
+                  "penguins_dashboard.qmd",
+                  output="/tmp/q2dash-wheel-test/standalone.html",
+              )
+          )
+          assert result["ok"], result
+          html = pathlib.Path(result["output"]).read_text()
+          assert "q2dash-asset-dash-wasm" in html
+          assert 'id="dash-source-tables"' in html
+          print("wheel standalone export ok:", result["bytes"], "bytes")
+          PY
       - name: Upload wheel artifact
         uses: actions/upload-artifact@v4
         with:

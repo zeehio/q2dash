@@ -30,6 +30,11 @@ USAGE:
   q2dash render <dashboard.qmd> [--output FILE] [--init-sql FILE] [--source NAME] [--debug-plan]
       Validate and render static HTML (default: <dir>/.q2dash/renders/<stem>.html).
 
+  q2dash export <dashboard.qmd> [--output FILE] [--init-sql FILE] [--source NAME]
+      Validate and export one self-contained interactive HTML file (embedded
+      runtime + source tables; works offline in a browser; default:
+      <dir>/.q2dash/exports/<stem>.html).
+
   q2dash plan <dashboard.qmd> [--init-sql FILE] [--source NAME]
       Run the initial evaluation and print the planner explanation/placements.
 
@@ -210,6 +215,25 @@ fn command_render(args: Vec<String>) -> Result<i32, String> {
     Ok(if ok { 0 } else { 1 })
 }
 
+fn command_export(args: Vec<String>) -> Result<i32, String> {
+    let parsed = parse_args(args, &["output", "init-sql", "source"], &[])?;
+    let Some(path) = parsed.positionals.first() else {
+        return Err("export requires <dashboard.qmd>".to_string());
+    };
+    if parsed.positionals.len() > 1 {
+        return Err("export accepts a single dashboard path".to_string());
+    }
+    let result = crate::standalone::export_dashboard(
+        Path::new(path),
+        path_opt(&parsed, "output"),
+        path_opt(&parsed, "init-sql"),
+        value_opt(&parsed, "source"),
+    )?;
+    let ok = ok_status(&result);
+    print_json(&result)?;
+    Ok(if ok { 0 } else { 1 })
+}
+
 fn command_plan(args: Vec<String>) -> Result<i32, String> {
     let parsed = parse_args(args, &["init-sql", "source"], &[])?;
     let Some(path) = parsed.positionals.first() else {
@@ -380,6 +404,7 @@ pub fn run(args: Vec<String>) -> i32 {
         "validate" => command_validate(rest),
         "describe" => command_describe(rest),
         "render" => command_render(rest),
+        "export" => command_export(rest),
         "plan" => command_plan(rest),
         "sources" => command_sources(rest),
         "describe-table" => command_describe_table(rest),

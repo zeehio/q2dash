@@ -458,6 +458,11 @@ pub fn render_dashboard_with_executor<R: Reader>(
     };
 
     let extras = render_embeds(&ctx)?;
+    let toolbar = if options.interactive || options.client_assets.is_some() {
+        "<div class=\"dash-toolbar\"><span class=\"dash-chips\" data-selection-chips></span><button type=\"button\" data-clear-selections>Clear selections</button></div>\n"
+    } else {
+        ""
+    };
     let brand_css = options.brand.as_ref().map(brand_css).unwrap_or_default();
     let body_class = if options.brand.is_some() {
         "dash-branded"
@@ -471,11 +476,12 @@ pub fn render_dashboard_with_executor<R: Reader>(
          <title>{}</title>\n<style>{CSS}{brand_css}</style>\n</head>\n<body class=\"{body_class}\">\n\
          <a class=\"skip-link\" href=\"#main-content\">Skip to main content</a>\n\
          <header class=\"dash-header\"><h1>{}</h1>{}</header>\n\
-         <div class=\"{}\">{}{}{}<main id=\"main-content\" class=\"content main\" tabindex=\"-1\">{}</main></div>\n\
+         {}<div class=\"{}\">{}{}{}<main id=\"main-content\" class=\"content main\" tabindex=\"-1\">{}</main></div>\n\
          {}\n</body>\n</html>\n",
         escape_html(&title),
         escape_html(&title),
         subtitle,
+        toolbar,
         layout_class,
         sidebar_toggle,
         sidebar_html,
@@ -640,10 +646,6 @@ fn render_embeds<R: Reader>(ctx: &RenderCtx<'_, R>) -> Result<String, RenderErro
         out.push_str("<script>\n");
         out.push_str(GRID_LAYOUT_JS);
         out.push_str("</script>\n");
-    }
-    let client_mode = options.client_assets.is_some();
-    if options.interactive || client_mode {
-        out.push_str("<div class=\"dash-toolbar\"><span class=\"dash-chips\" data-selection-chips></span><button type=\"button\" data-clear-selections>Clear selections</button></div>\n");
     }
     if let Some(base) = &options.client_assets {
         out.push_str(&render_client_script(base, options.interactive));
