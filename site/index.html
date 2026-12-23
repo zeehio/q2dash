@@ -109,8 +109,28 @@
       <p class="section-lead">q2dash ships a local MCP server and an authoring Skill. Give an agent a CSV and a plain-language request; it inspects data, writes SQL, validates, previews and exports.</p>
       <div class="split">
         <div class="panel">
-          <h3>1. Connect the MCP server</h3>
-          <p>Add q2dash to your AI client (OpenCode example; see docs for Claude Desktop/Code):</p>
+          <h3>1. Install q2dash</h3>
+          <p>Install the Python package, then the CLI that provides the MCP server (from a q2dash checkout):</p>
+<pre><code># Python package (API + standalone exporter)
+pip install q2dash
+
+# CLI + MCP server (from a q2dash checkout)
+cargo install --path crates/dash-mcp</code></pre>
+          <h3 style="margin-top:18px">2. Find the absolute path to the CLI</h3>
+          <p>Use the path printed by one of these commands in your MCP configuration:</p>
+<pre><code># macOS / Linux
+command -v q2dash
+
+# Windows (PowerShell or cmd)
+where.exe q2dash
+
+# Any platform with Python
+python -c "import shutil; print(shutil.which('q2dash'))"</code></pre>
+          <p style="margin-top:10px;color:var(--muted);font-size:.9rem">Example output: <code>/Users/you/.cargo/bin/q2dash</code> or <code>C:\Users\you\.cargo\bin\q2dash.exe</code>.</p>
+        </div>
+        <div class="panel">
+          <h3>3. Connect the MCP server</h3>
+          <p>Add q2dash to your AI client (OpenCode example; see docs for Claude Desktop/Code). Replace the path with the output from step 2:</p>
 <pre><code>{
   "mcp": {
     "servers": {
@@ -121,11 +141,13 @@
     }
   }
 }</code></pre>
-          <h3 style="margin-top:18px">2. Install the Skill</h3>
+          <h3 style="margin-top:18px">4. Install the Skill</h3>
 <pre><code>q2dash skill --install ~/.config/opencode/skills</code></pre>
         </div>
+      </div>
+      <div class="split" style="margin-top:22px">
         <div class="panel">
-          <h3>3. Ask for a dashboard</h3>
+          <h3>5. Ask for a dashboard</h3>
           <p>Our demo prompt starts like a scientist, not a programmer:</p>
 <pre><code>I'm a penguin ecologist, and I'd like an interactive
 dashboard to explore the Palmer Penguins data in this
@@ -138,6 +160,15 @@ folder (`penguins.csv`). I'm not a programmer...
 Save as penguins_dashboard.qmd and generate an HTML version
 that I can open.</code></pre>
           <p style="margin-top:12px;color:var(--muted);font-size:.92rem">See the result in <a href="https://github.com/zeehio/q2dash/tree/main/examples/ai_penguins">examples/ai_penguins</a> and the full prompt in the <a href="https://github.com/zeehio/q2dash#build-a-dashboard-with-ai">README</a>.</p>
+        </div>
+        <div class="panel">
+          <h3>What the agent gets</h3>
+          <ul class="checks">
+            <li>q2dash MCP tools: inspect, validate, render, export, schema and catalog metadata</li>
+            <li>The bundled authoring Skill with grid/tab conventions and diagnostics</li>
+            <li>Live preview via <code>q2dash preview</code> or offline export via <code>q2dash export</code></li>
+            <li>No credentials are passed as tool arguments; source secrets stay in environment variables</li>
+          </ul>
         </div>
       </div>
     </div>
