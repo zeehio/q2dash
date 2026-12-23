@@ -161,7 +161,9 @@
   `shiny_bundle_python` for hosted authoring apps. Generate a Connect-ready
   bundle that imports the installed wheel instead of bundling a `.so` via
   `generate_shiny_python_installed_app`. It also exposes
-  `export_dashboard` for standalone interactive HTML. `.github/workflows/wheels.yml`
+  `export_dashboard` for standalone interactive HTML and installs a `q2dash`
+  console entry point that runs the bundled CLI/MCP server
+  (`python -m q2dash.cli` equivalent). `.github/workflows/wheels.yml`
   builds abi3 wheels for Linux x86_64/aarch64 (manylinux 2014), macOS
   x86_64/arm64 and Windows x86_64, smoke-tests each, and publishes all tagged
   releases with PyPI trusted publishing. Build locally with `cd

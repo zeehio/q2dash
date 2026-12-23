@@ -12,7 +12,13 @@ A dashboard is a single `.qmd` file declaring its data sources, SQL models, metr
 
 ## Quick start
 
-You need a Rust toolchain (the pinned version is in `rust-toolchain.toml`) and a C toolchain. The first build takes a few minutes while Cargo fetches and compiles dependencies.
+Install the Python wheel (which also provides the `q2dash` CLI and MCP server):
+
+```sh
+pip install q2dash
+```
+
+Or build from source: you need a Rust toolchain (the pinned version is in `rust-toolchain.toml`) and a C toolchain. The first build takes a few minutes while Cargo fetches and compiles dependencies.
 
 ```sh
 git clone https://github.com/zeehio/q2dash.git

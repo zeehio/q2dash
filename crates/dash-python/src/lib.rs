@@ -192,6 +192,13 @@ fn export_dashboard(
     }
 }
 
+/// Run the bundled q2dash CLI (used by the `q2dash` console script, including
+/// the stdio MCP server). Returns the process exit code.
+#[pyfunction]
+fn cli(args: Vec<String>) -> i32 {
+    dash_mcp::run_cli(args)
+}
+
 /// The bundled q2dash authoring Skill (for LLM system prompts / resources).
 #[pyfunction]
 fn skill_text() -> &'static str {
@@ -210,6 +217,7 @@ fn dash_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(qmd_apply_operation, m)?)?;
     m.add_function(wrap_pyfunction!(shiny_bundle_python, m)?)?;
     m.add_function(wrap_pyfunction!(export_dashboard, m)?)?;
+    m.add_function(wrap_pyfunction!(cli, m)?)?;
     m.add_function(wrap_pyfunction!(skill_text, m)?)?;
     m.add_function(wrap_pyfunction!(package_version, m)?)?;
     m.add_function(wrap_pyfunction!(dash_create, m)?)?;

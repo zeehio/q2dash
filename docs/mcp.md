@@ -93,6 +93,11 @@ OpenCode (`opencode.json`):
 
 Notes:
 
+- `pip install q2dash` installs the `q2dash` CLI console script (which provides
+  `q2dash mcp`) as well as the Python bindings; `cargo install --path
+  crates/dash-mcp` provides the same binary from a checkout. Find its absolute
+  path with `command -v q2dash` (macOS/Linux), `where.exe q2dash` (Windows) or
+  `python -c "import shutil; print(shutil.which('q2dash'))"`.
 - Use an absolute binary path; MCP clients launch the server from an
   arbitrary working directory. Pass dashboard paths explicitly (absolute
   paths are the least ambiguous).
