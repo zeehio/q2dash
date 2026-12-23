@@ -91,7 +91,8 @@ jobs:
         shell: bash
         run: |
           python -m venv .wheel-venv
-          if [ -f .wheel-venv/bin/python ]; then PY=.wheel-venv/bin/python; else PY=.wheel-venv/Scripts/python.exe; fi
+          VENV="$PWD/.wheel-venv"
+          if [ -f "$VENV/bin/python" ]; then PY="$VENV/bin/python"; else PY="$VENV/Scripts/python.exe"; fi
           "$PY" -m pip install --upgrade pip
           "$PY" -m pip install q2dash/dist/*.whl
           "$PY" -c "import q2dash; print(q2dash.package_version())"
