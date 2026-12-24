@@ -133,3 +133,14 @@ not implemented yet.
 - `crates/dash-lsp/tests/lsp_stdio.rs`: spawns `q2dash-lsp` over stdio, checks
   initialize capabilities, live SQLite diagnostics cleared/fixed across
   versions, completion results and shutdown/exit.
+
+
+## New component completions
+
+The LSP knows the `.gauge`, `.funnel`, `.pivot`, `.image` and `.button` div
+classes, their opening attributes, action types (`reset_selections`,
+`reset_params`, `set_param`, `switch_tab`, `open_url`) and YAML body keys
+(`thresholds`, `stages`, `model`/`rows`/`columns`/`values`/`totals`/`page_size`,
+`areas`/`areas_model`/`area_shape`). Selection gestures include
+`column_click` for pivot column headers. Diagnostics for the new components are
+listed in [errors.md](errors.md).

@@ -188,6 +188,10 @@ fn parse_error_result(uri: &str, version: i64, error: &AdapterError) -> Analysis
                 path.display()
             ),
         ),
+        AdapterError::InvalidComponent { path, message } => (
+            "component_error",
+            format!("invalid component at {path}: {message}"),
+        ),
     };
     let diagnostic = json!({
         "range": {

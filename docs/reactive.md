@@ -83,6 +83,33 @@ Semantics:
   click, brush, hover and highlight classes. Faceted/multi-layer plots and
   grouped line paths are not mark-annotated yet.
 
+### New components and selections
+
+- **Funnel**: stages are declared metrics. Clicking a stage emits a selection
+  over the funnel's `selection_dimension` with the stage `value` (default: the
+  metric name) when a frontmatter selection declares `from: <funnel id>`,
+  `on: click` and `dimensions: [<selection_dimension>]`.
+- **Pivot**: `click` on a body cell emits the selected dimensions with that
+  cell's row + column values; `row_click` on a row header emits row-dimension
+  values; `column_click` (new gesture) on a column header emits the column
+  dimension value. `dimensions` must be a non-empty subset of the dimensions
+  available to that gesture; totals/subtotals and null cells are not
+  clickable. `mode`/`self`/`reset_on` work as for plots/tables.
+- **Image active areas**: each selectable area names a selection declared with
+  `from: <image id>` and `on: click`, plus a `values` map. Lists of values form
+  the Cartesian product of tuples; null values are invalid. Areas highlight and
+  dim under `self: highlight`/`filter`. With `areas_model`, every row of the
+  referenced model supplies one area and one tuple from columns named after the
+  selection dimensions (plus optional `label` and geometry columns); the model
+  must not be filtered by a selection emitted by the same image, and the image
+  renders at most 500 areas.
+- **Buttons and area actions**: `reset_selections` clears selections,
+  `reset_params` restores defaults, `set_param` replaces (or for
+  `multi_select`, adds/removes/toggles) a parameter value, `switch_tab`
+  activates an explicit tab, and `open_url` opens an allowed URL. Actions never
+  run arbitrary JavaScript or HTTP requests; the static/Shiny/WASM clients all
+  route them through the same runtime state operations.
+
 ## Planner: Databricks, cache or browser?
 
 The widget that receives the click does not decide; a planner converts the

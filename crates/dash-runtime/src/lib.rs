@@ -611,7 +611,12 @@ impl Runtime {
                         Component::Metric(_)
                         | Component::Input(_)
                         | Component::Text(_)
-                        | Component::Code(_) => {}
+                        | Component::Code(_)
+                        | Component::Gauge(_)
+                        | Component::Funnel(_)
+                        | Component::Pivot(_)
+                        | Component::Image(_)
+                        | Component::Button(_) => {}
                     },
                 }
             }
@@ -644,6 +649,11 @@ impl Runtime {
                         let id = match component {
                             Component::Plot(block) | Component::Table(block) => block.id.clone(),
                             Component::Metric(card) => card.id.clone(),
+                            Component::Gauge(card) => card.id.clone(),
+                            Component::Funnel(block) => block.id.clone(),
+                            Component::Pivot(block) => block.id.clone(),
+                            Component::Image(block) => block.id.clone(),
+                            Component::Button(block) => block.id.clone(),
                             Component::Input(_) | Component::Text(_) | Component::Code(_) => None,
                         };
                         if id.as_deref() == Some(target) || path == target {

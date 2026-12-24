@@ -17,6 +17,7 @@ use quarto_pandoc_types::{
     Block, ConfigValue, ConfigValueKind, Inline, Inlines, QuoteType, inlines_to_plain_text,
 };
 use quarto_source_map::{SourceContext, SourceInfo};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use yaml_rust2::Yaml;
 
@@ -136,6 +137,8 @@ pub enum AdapterError {
         path: PathBuf,
         message: String,
     },
+    #[error("invalid component at {path}: {message}")]
+    InvalidComponent { path: String, message: String },
 }
 
 /// Parse a QMD string into a [`Dashboard`]. Paths in frontmatter are resolved
@@ -165,7 +168,8 @@ pub fn parse_dashboard_with_base(source: &str, base_dir: &Path) -> Result<Dashbo
     collect_config_spans(&pandoc.meta, "", source_context, &mut source_spans);
     let meta_json = resolve_frontmatter_meta(config_value_to_plain_json(&pandoc.meta), base_dir)?;
     let mut frontmatter: Frontmatter = serde_json::from_value(meta_json)?;
-    let layout = parse_layout_with_spans(&pandoc.blocks, source_context, &mut source_spans);
+    let layout =
+        parse_layout_with_spans(&pandoc.blocks, source, source_context, &mut source_spans)?;
     frontmatter.source_spans = source_spans;
     Ok(Dashboard {
         frontmatter,
@@ -428,11 +432,12 @@ fn load_models_dir(dir: &Path) -> Result<Map<String, Value>, AdapterError> {
 /// same layout paths used by semantic diagnostics.
 fn parse_layout_with_spans(
     blocks: &[Block],
+    source: &str,
     context: &SourceContext,
     spans: &mut std::collections::BTreeMap<String, SourceSpan>,
-) -> Vec<LayoutNode> {
+) -> Result<Vec<LayoutNode>, AdapterError> {
     let mut index = 0;
-    parse_until(blocks, &mut index, 0, "layout", context, spans)
+    parse_until(blocks, &mut index, 0, "layout", source, context, spans)
 }
 
 fn parse_until(
@@ -440,9 +445,10 @@ fn parse_until(
     index: &mut usize,
     parent_level: u8,
     prefix: &str,
+    source: &str,
     context: &SourceContext,
     spans: &mut std::collections::BTreeMap<String, SourceSpan>,
-) -> Vec<LayoutNode> {
+) -> Result<Vec<LayoutNode>, AdapterError> {
     let mut nodes = Vec::new();
     while *index < blocks.len() {
         match &blocks[*index] {
@@ -463,9 +469,10 @@ fn parse_until(
                     index,
                     level,
                     &format!("{path}.children"),
+                    source,
                     context,
                     spans,
-                );
+                )?;
                 nodes.push(LayoutNode::Section(SectionNode {
                     level,
                     title,
@@ -476,13 +483,13 @@ fn parse_until(
             }
             block => {
                 let path = format!("{prefix}[{}]", nodes.len());
-                let mut parsed = parse_block(block, &path, context, spans);
+                let mut parsed = parse_block(block, &path, source, context, spans)?;
                 nodes.append(&mut parsed);
                 *index += 1;
             }
         }
     }
-    nodes
+    Ok(nodes)
 }
 
 fn attrs_to_map(attrs: &hashlink::LinkedHashMap<String, String>) -> StringMap {
@@ -533,12 +540,89 @@ fn has_class(classes: &[String], class: &str) -> bool {
     classes.iter().any(|candidate| candidate == class)
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct GaugeBody {
+    #[serde(default)]
+    thresholds: Vec<dash_ir::GaugeThreshold>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct FunnelBody {
+    #[serde(default)]
+    stages: Vec<dash_ir::FunnelStage>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ImageBody {
+    #[serde(default)]
+    areas: Vec<dash_ir::ImageArea>,
+    #[serde(default)]
+    areas_model: Option<String>,
+    #[serde(default)]
+    area_shape: Option<dash_ir::AreaShape>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ButtonBody {
+    #[serde(default)]
+    action: Option<dash_ir::ComponentAction>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    style: Option<String>,
+}
+
+fn attr_f64(attrs: &StringMap, key: &str) -> Option<f64> {
+    attrs
+        .get(key)
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+}
+
+fn raw_div_body(source: &str, info: &SourceInfo, context: &SourceContext) -> String {
+    let Some(span) = source_span(info, context) else {
+        return String::new();
+    };
+    let Some(text) = source.get(span.start_offset..span.end_offset) else {
+        return String::new();
+    };
+    let mut lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.remove(0);
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    if lines.last().is_some_and(|line| line.trim() == ":::") {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+fn parse_yaml_body<T: for<'de> Deserialize<'de> + Default>(
+    div: &quarto_pandoc_types::Div,
+    source: &str,
+    context: &SourceContext,
+    path: &str,
+) -> Result<T, AdapterError> {
+    let body = raw_div_body(source, &div.source_info, context);
+    if body.trim().is_empty() {
+        return Ok(T::default());
+    }
+    serde_yaml::from_str::<T>(&body).map_err(|error| AdapterError::InvalidComponent {
+        path: path.to_string(),
+        message: format!("invalid YAML body: {error}"),
+    })
+}
+
 fn parse_block(
     block: &Block,
     path: &str,
+    source: &str,
     context: &SourceContext,
     spans: &mut std::collections::BTreeMap<String, SourceSpan>,
-) -> Vec<LayoutNode> {
+) -> Result<Vec<LayoutNode>, AdapterError> {
     match block {
         Block::Div(div) => {
             record_span(spans, &div.source_info, path, context);
@@ -546,6 +630,117 @@ fn parse_block(
             let attrs = attrs_to_map(&div.attr.2);
             let id = non_empty_id(&div.attr.0);
             let child_prefix = format!("{path}.children");
+
+            if has_class(&classes, "gauge") {
+                let body: GaugeBody = parse_yaml_body(div, source, context, path)?;
+                return Ok(vec![LayoutNode::Component(Component::Gauge(
+                    dash_ir::GaugeCard {
+                        id,
+                        title: attrs.get("title").cloned(),
+                        metric: attrs.get("metric").cloned().unwrap_or_default(),
+                        min: attr_f64(&attrs, "min"),
+                        max: attr_f64(&attrs, "max"),
+                        target: attr_f64(&attrs, "target"),
+                        thresholds: body.thresholds,
+                        attrs,
+                    },
+                ))]);
+            }
+
+            if has_class(&classes, "funnel") {
+                let body: FunnelBody = parse_yaml_body(div, source, context, path)?;
+                return Ok(vec![LayoutNode::Component(Component::Funnel(
+                    dash_ir::FunnelBlock {
+                        id,
+                        title: attrs.get("title").cloned(),
+                        stages: body.stages,
+                        selection_dimension: attrs
+                            .get("selection_dimension")
+                            .map(|value| value.trim().to_string())
+                            .filter(|value| !value.is_empty()),
+                        attrs,
+                    },
+                ))]);
+            }
+
+            if has_class(&classes, "pivot") {
+                let mut body: dash_ir::PivotBlock = parse_yaml_body(div, source, context, path)?;
+                body.id = id;
+                body.title = attrs.get("title").cloned();
+                body.attrs = attrs;
+                return Ok(vec![LayoutNode::Component(Component::Pivot(body))]);
+            }
+
+            if has_class(&classes, "image") {
+                let body: ImageBody = parse_yaml_body(div, source, context, path)?;
+                let fit = match attrs
+                    .get("fit")
+                    .map(|value| value.trim().to_ascii_lowercase())
+                {
+                    None => dash_ir::ImageFit::Contain,
+                    Some(value) if value == "cover" => dash_ir::ImageFit::Cover,
+                    Some(_) => dash_ir::ImageFit::Contain,
+                };
+                let area_shape = match attrs
+                    .get("area_shape")
+                    .map(|value| value.trim().to_ascii_lowercase())
+                {
+                    None => body.area_shape.unwrap_or_default(),
+                    Some(value) if value == "circle" => dash_ir::AreaShape::Circle,
+                    Some(value) if value == "poly" => dash_ir::AreaShape::Poly,
+                    Some(_) => dash_ir::AreaShape::Rect,
+                };
+                return Ok(vec![LayoutNode::Component(Component::Image(
+                    dash_ir::ImageBlock {
+                        id,
+                        title: attrs.get("title").cloned(),
+                        src: attrs.get("src").cloned().unwrap_or_default(),
+                        alt: attrs.get("alt").cloned().unwrap_or_default(),
+                        caption: attrs.get("caption").cloned(),
+                        fit,
+                        areas: body.areas,
+                        areas_model: attrs
+                            .get("areas_model")
+                            .cloned()
+                            .or(body.areas_model)
+                            .map(|value| value.trim().to_string())
+                            .filter(|value| !value.is_empty()),
+                        area_shape,
+                        attrs,
+                    },
+                ))]);
+            }
+
+            if has_class(&classes, "button") {
+                let body: ButtonBody = parse_yaml_body(div, source, context, path)?;
+                let label = attrs
+                    .get("label")
+                    .cloned()
+                    .or(body.label)
+                    .unwrap_or_default();
+                let style_raw = attrs
+                    .get("style")
+                    .cloned()
+                    .or(body.style)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                let style = match style_raw.as_str() {
+                    "primary" => dash_ir::ButtonStyle::Primary,
+                    "danger" => dash_ir::ButtonStyle::Danger,
+                    _ => dash_ir::ButtonStyle::Secondary,
+                };
+                return Ok(vec![LayoutNode::Component(Component::Button(
+                    dash_ir::ButtonBlock {
+                        id,
+                        label,
+                        title: attrs.get("title").cloned(),
+                        style,
+                        action: body.action,
+                        attrs,
+                    },
+                ))]);
+            }
 
             if has_class(&classes, "card") {
                 let title = attrs.get("title").cloned();
@@ -555,14 +750,15 @@ fn parse_block(
                     &mut child_index,
                     0,
                     &child_prefix,
+                    source,
                     context,
                     spans,
-                );
-                return vec![LayoutNode::Card(CardNode {
+                )?;
+                return Ok(vec![LayoutNode::Card(CardNode {
                     title,
                     attrs,
                     children,
-                })];
+                })]);
             }
 
             if has_class(&classes, "kpi")
@@ -572,21 +768,20 @@ fn parse_block(
                 let metric = attrs.get("metric").cloned().unwrap_or_default();
                 let title = attrs.get("title").cloned();
                 record_span(spans, &div.source_info, &format!("{path}.metric"), context);
-                return vec![LayoutNode::Component(Component::Metric(MetricCard {
+                return Ok(vec![LayoutNode::Component(Component::Metric(MetricCard {
                     id,
                     title,
                     metric,
                     attrs,
-                }))];
+                }))]);
             }
 
             if has_class(&classes, "input") {
                 let param = attrs.get("param").cloned().unwrap_or_default();
                 record_span(spans, &div.source_info, &format!("{path}.param"), context);
-                return vec![LayoutNode::Component(Component::Input(InputControl {
-                    param,
-                    attrs,
-                }))];
+                return Ok(vec![LayoutNode::Component(Component::Input(
+                    InputControl { param, attrs },
+                ))]);
             }
 
             let mut child_index = 0;
@@ -595,15 +790,16 @@ fn parse_block(
                 &mut child_index,
                 0,
                 &child_prefix,
+                source,
                 context,
                 spans,
-            );
-            vec![LayoutNode::Group(GroupNode {
+            )?;
+            Ok(vec![LayoutNode::Group(GroupNode {
                 id,
                 classes,
                 attrs,
                 children,
-            })]
+            })])
         }
         Block::CodeBlock(code) => {
             record_span(spans, &code.source_info, path, context);
@@ -635,32 +831,42 @@ fn parse_block(
                     } else {
                         Component::Plot(block)
                     };
-                    return vec![LayoutNode::Component(component)];
+                    return Ok(vec![LayoutNode::Component(component)]);
                 }
             }
 
             record_span(spans, &code.source_info, &format!("{path}.code"), context);
-            vec![LayoutNode::Component(Component::Code(dash_ir::CodeBlock {
-                language,
-                code: text.trim().to_string(),
-                attrs,
-            }))]
+            Ok(vec![LayoutNode::Component(Component::Code(
+                dash_ir::CodeBlock {
+                    language,
+                    code: text.trim().to_string(),
+                    attrs,
+                },
+            ))])
         }
-        Block::Paragraph(paragraph) => text_node(
+        Block::Paragraph(paragraph) => Ok(text_node(
             &paragraph.content,
             path,
             &paragraph.source_info,
             context,
             spans,
-        ),
-        Block::Plain(plain) => text_node(&plain.content, path, &plain.source_info, context, spans),
+        )),
+        Block::Plain(plain) => Ok(text_node(
+            &plain.content,
+            path,
+            &plain.source_info,
+            context,
+            spans,
+        )),
         other => {
             let text = blocks_to_plain_text(std::slice::from_ref(other));
             if text.trim().is_empty() {
-                vec![]
+                Ok(vec![])
             } else {
                 record_span(spans, other.source_info(), path, context);
-                vec![LayoutNode::Component(Component::Text(TextBlock { text }))]
+                Ok(vec![LayoutNode::Component(Component::Text(TextBlock {
+                    text,
+                }))])
             }
         }
     }

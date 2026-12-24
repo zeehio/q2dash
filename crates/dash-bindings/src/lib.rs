@@ -375,6 +375,69 @@ impl LayoutBuilder<'_> {
                             "attrs": card.attrs,
                         })
                     }
+                    LayoutNode::Component(Component::Gauge(card)) => {
+                        let component_id = card.id.clone().unwrap_or_else(|| path.clone());
+                        let output_id =
+                            self.output_for(&component_id, "gauge", card.title.as_deref());
+                        json!({
+                            "kind": "gauge",
+                            "component_id": component_id,
+                            "output_id": output_id,
+                            "title": card.title,
+                            "attrs": card.attrs,
+                        })
+                    }
+                    LayoutNode::Component(Component::Funnel(block)) => {
+                        let component_id = block.id.clone().unwrap_or_else(|| path.clone());
+                        let output_id =
+                            self.output_for(&component_id, "funnel", block.title.as_deref());
+                        json!({
+                            "kind": "funnel",
+                            "component_id": component_id,
+                            "output_id": output_id,
+                            "title": block.title,
+                            "attrs": block.attrs,
+                        })
+                    }
+                    LayoutNode::Component(Component::Pivot(block)) => {
+                        let component_id = block.id.clone().unwrap_or_else(|| path.clone());
+                        let output_id =
+                            self.output_for(&component_id, "pivot", block.title.as_deref());
+                        json!({
+                            "kind": "pivot",
+                            "component_id": component_id,
+                            "output_id": output_id,
+                            "title": block.title,
+                            "attrs": block.attrs,
+                        })
+                    }
+                    LayoutNode::Component(Component::Image(block)) => {
+                        let component_id = block.id.clone().unwrap_or_else(|| path.clone());
+                        let output_id =
+                            self.output_for(&component_id, "image", block.title.as_deref());
+                        json!({
+                            "kind": "image",
+                            "component_id": component_id,
+                            "output_id": output_id,
+                            "title": block.title,
+                            "attrs": block.attrs,
+                        })
+                    }
+                    LayoutNode::Component(Component::Button(block)) => {
+                        let component_id = block.id.clone().unwrap_or_else(|| path.clone());
+                        let output_id = self.output_for(
+                            &component_id,
+                            "button",
+                            block.title.as_deref().or(Some(block.label.as_str())),
+                        );
+                        json!({
+                            "kind": "button",
+                            "component_id": component_id,
+                            "output_id": output_id,
+                            "title": block.label,
+                            "attrs": block.attrs,
+                        })
+                    }
                     LayoutNode::Component(Component::Input(input)) => {
                         json!({ "kind": "input", "param": input.param })
                     }

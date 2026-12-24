@@ -106,8 +106,9 @@ is split into two phases:
 
 ### Editing canvas and inspectors
 
-- Palette: KPI, plot, table, Markdown text; inputs are managed separately in a
-  Filters/Inputs panel, never in the grid palette.
+- Palette: KPI, plot, table, Markdown, gauge, funnel, pivot, image, button;
+  inputs are managed separately in a Filters/Inputs panel, never in the grid
+  palette.
 - Canvas: drag from palette, drag-to-move and resize handles plus numeric
   `col`/`row`/`w`/`h` fields; free placement with push-down collision handling.
 - Chart inspector fields: common `id`/`title`/tab/grid position; KPI metric +
@@ -126,6 +127,13 @@ is split into two phases:
   renderer, no WASM dependency for the editor canvas).
 - Tabs can be added, renamed, reordered and deleted in the studio (at least one
   tab always remains).
+- New component palette items use the same grid operations (`add_item` kinds
+  `gauge`, `funnel`, `pivot`, `image`, `button`) with default sizes: gauge 3×4
+  (min 2×3), funnel 4×5 (min 3×3), pivot 8×6 (min 4×4), image 6×4 (min 2×2),
+  button 2×1 (min 2×1). Inspectors edit metric/thresholds for gauges,
+  stages/selection dimension for funnels, model/rows/columns/values/totals for
+  pivots, src/alt/fit/areas for images and label/style/action for buttons; the
+  advanced QMD editor remains the fallback for every field.
 
 
 ## Implementation notes (Phase 1 + Phase 2)

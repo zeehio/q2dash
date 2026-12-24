@@ -308,3 +308,13 @@ validation/render/plan/choices, snapshot capture and cached fallback,
 unavailable statuses) and process-level tests that drive the real binary over
 stdio (`q2dash mcp`) and exercise the CLI. They run in the workspace test job
 in CI.
+
+
+### Component coverage
+
+`describe_dashboard`, `validate_dashboard`, `render_dashboard`,
+`plan_dashboard`, `capture_schema_snapshot` and the standalone exporter include
+the first-class `gauge`, `funnel`, `pivot`, `image` and `button` components.
+`q2dash studio` operations (`add_item`/`update_item`/`delete_item`) accept the
+kind names `gauge`, `funnel`, `pivot`, `image` and `button`; active image areas
+and actions are validated with the same diagnostics as the CLI/LSP.

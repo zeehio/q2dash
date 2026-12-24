@@ -82,6 +82,11 @@ pub enum GridItemKind {
     Markdown,
     Table,
     Plot,
+    Gauge,
+    Funnel,
+    Pivot,
+    Image,
+    Button,
     Other,
 }
 
@@ -94,6 +99,11 @@ impl GridItemKind {
             Self::Markdown => (3, 2),
             Self::Table => (4, 4),
             Self::Plot => (4, 4),
+            Self::Gauge => (2, 3),
+            Self::Funnel => (3, 3),
+            Self::Pivot => (4, 4),
+            Self::Image => (2, 2),
+            Self::Button => (2, 1),
             Self::Other => (1, 1),
         }
     }
@@ -105,6 +115,11 @@ impl GridItemKind {
             Self::Markdown => (6, 2),
             Self::Table => (6, 6),
             Self::Plot => (6, 6),
+            Self::Gauge => (3, 4),
+            Self::Funnel => (4, 5),
+            Self::Pivot => (8, 6),
+            Self::Image => (6, 4),
+            Self::Button => (2, 1),
             Self::Other => (3, 2),
         }
     }
@@ -116,6 +131,11 @@ impl GridItemKind {
             Self::Markdown => "markdown",
             Self::Table => "table",
             Self::Plot => "plot",
+            Self::Gauge => "gauge",
+            Self::Funnel => "funnel",
+            Self::Pivot => "pivot",
+            Self::Image => "image",
+            Self::Button => "button",
             Self::Other => "other",
         }
     }
@@ -129,6 +149,11 @@ pub fn placement_attrs(node: &LayoutNode) -> Option<&StringMap> {
         LayoutNode::Component(Component::Plot(block))
         | LayoutNode::Component(Component::Table(block)) => Some(&block.attrs),
         LayoutNode::Component(Component::Code(block)) => Some(&block.attrs),
+        LayoutNode::Component(Component::Gauge(block)) => Some(&block.attrs),
+        LayoutNode::Component(Component::Funnel(block)) => Some(&block.attrs),
+        LayoutNode::Component(Component::Pivot(block)) => Some(&block.attrs),
+        LayoutNode::Component(Component::Image(block)) => Some(&block.attrs),
+        LayoutNode::Component(Component::Button(block)) => Some(&block.attrs),
         _ => None,
     }
 }

@@ -11,7 +11,9 @@ use dash_ir::grid::{
     tab_identity,
 };
 use dash_ir::{
-    Component, Dashboard, GroupNode, LayoutNode, ParamKind, SelectionGesture, SelfMode, SourceSpan,
+    ActionType, AreaShape, ButtonBlock, Component, ComponentAction, Dashboard, FunnelBlock,
+    GaugeCard, GroupNode, ImageBlock, LayoutNode, ParamKind, ParamSetMode, PivotAgg, PivotBlock,
+    PivotTotals, SelectionGesture, SelfMode, SourceSpan,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,7 +242,8 @@ impl<'a> Validator<'a> {
         let mut paths = Vec::new();
         collect_component_paths(&self.dashboard.layout, "layout", &mut paths);
         for (path, component) in paths {
-            match component {
+            let component = component.clone();
+            match &component {
                 Component::Plot(block) => {
                     let query = block.query.trim();
                     if query.is_empty() {
@@ -315,7 +318,543 @@ impl<'a> Validator<'a> {
                         );
                     }
                 }
+                Component::Gauge(card) => self.check_gauge(&path, card),
+                Component::Funnel(block) => self.check_funnel(&path, block),
+                Component::Pivot(block) => self.check_pivot(&path, block),
+                Component::Image(block) => self.check_image(&path, block),
+                Component::Button(block) => self.check_button(&path, block),
                 Component::Text(_) | Component::Code(_) => {}
+            }
+        }
+    }
+
+    fn check_gauge(&mut self, path: &str, card: &GaugeCard) {
+        if card.metric.trim().is_empty() {
+            self.error(
+                "gauge_missing_metric",
+                format!("{path}.metric"),
+                "gauge must name a metric",
+            );
+        } else if !self
+            .dashboard
+            .frontmatter
+            .metrics
+            .contains_key(&card.metric)
+        {
+            self.error(
+                "gauge_unknown_metric",
+                format!("{path}.metric"),
+                format!("unknown metric {:?}", card.metric),
+            );
+        }
+        let parse_error = ["min", "max", "target"].iter().any(|key| {
+            card.attrs.get(*key).is_some_and(|raw| {
+                raw.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .is_none()
+            })
+        });
+        let min = card.min.unwrap_or(0.0);
+        let max = card.max.unwrap_or(100.0);
+        if parse_error || !min.is_finite() || !max.is_finite() || min >= max {
+            self.error(
+                "gauge_invalid_range",
+                path,
+                format!("gauge needs finite min < max (got {min} and {max})"),
+            );
+        }
+        let mut previous = f64::NEG_INFINITY;
+        for threshold in &card.thresholds {
+            if !matches!(
+                threshold.color.as_str(),
+                "ok" | "warning" | "danger" | "accent" | "neutral"
+            ) {
+                self.error(
+                    "gauge_invalid_threshold",
+                    path,
+                    format!("unknown gauge threshold colour {:?}", threshold.color),
+                );
+            }
+            if !threshold.to.is_finite() || threshold.to < previous {
+                self.error(
+                    "gauge_invalid_threshold",
+                    path,
+                    "gauge thresholds must be finite and ordered by `to`",
+                );
+            }
+            previous = threshold.to;
+        }
+    }
+
+    fn check_funnel(&mut self, path: &str, block: &FunnelBlock) {
+        if block.stages.is_empty() {
+            self.error("funnel_no_stages", path, "funnel needs at least one stage");
+        }
+        for stage in &block.stages {
+            if stage.metric.trim().is_empty()
+                || !self
+                    .dashboard
+                    .frontmatter
+                    .metrics
+                    .contains_key(&stage.metric)
+            {
+                self.error(
+                    "funnel_unknown_metric",
+                    format!("{path}.stages"),
+                    format!("unknown funnel stage metric {:?}", stage.metric),
+                );
+            }
+            if let Some(value) = &stage.value
+                && (value.is_null() || value.is_array() || value.is_object())
+            {
+                self.error(
+                    "funnel_invalid_selection_dimension",
+                    format!("{path}.stages"),
+                    "funnel stage `value` must be a non-null scalar",
+                );
+            }
+        }
+        if let Some(dimension) = &block.selection_dimension
+            && !self
+                .dashboard
+                .frontmatter
+                .dimensions
+                .contains_key(dimension)
+        {
+            self.error(
+                "funnel_invalid_selection_dimension",
+                path,
+                format!("unknown funnel selection dimension {dimension:?}"),
+            );
+        }
+    }
+
+    fn check_pivot(&mut self, path: &str, block: &PivotBlock) {
+        if block.model.trim().is_empty() {
+            self.error("pivot_missing_model", path, "pivot must name a model");
+        } else if !self.dashboard.frontmatter.models.contains_key(&block.model) {
+            self.error(
+                "pivot_unknown_model",
+                path,
+                format!("unknown pivot model {:?}", block.model),
+            );
+        }
+        if block.rows.is_empty() {
+            self.error(
+                "pivot_no_rows",
+                path,
+                "pivot needs at least one row dimension",
+            );
+        }
+        if block.columns.len() != 1 {
+            self.error(
+                "pivot_no_columns",
+                path,
+                "pivot needs exactly one column dimension",
+            );
+        }
+        if block.values.is_empty() {
+            self.error("pivot_no_values", path, "pivot needs at least one value");
+        }
+        for value in &block.values {
+            if value.column.trim().is_empty() {
+                self.error("pivot_invalid_value", path, "pivot value needs a `column`");
+            }
+            if value.agg == PivotAgg::Concat {
+                if value.separator.as_deref().is_some_and(|sep| sep.is_empty()) {
+                    self.error(
+                        "pivot_invalid_value",
+                        path,
+                        "concat separator must not be empty",
+                    );
+                }
+                if value.distinct && value.order == dash_ir::ConcatOrder::None {
+                    // fine: distinct unordered is allowed; kept for clarity
+                }
+            }
+            if let Some(format) = &value.format {
+                if !is_valid_metric_format(format) {
+                    self.error(
+                        "pivot_invalid_format",
+                        path,
+                        format!("invalid pivot value format {format:?}"),
+                    );
+                }
+            }
+        }
+        if block.subtotals && block.rows.len() < 2 {
+            self.error(
+                "pivot_invalid_subtotals",
+                path,
+                "`subtotals: true` requires at least two row dimensions",
+            );
+        }
+        if let Some(size) = block.page_size
+            && !(1..=500).contains(&size)
+        {
+            self.error(
+                "pivot_invalid_page_size",
+                path,
+                "pivot `page_size` must be between 1 and 500",
+            );
+        }
+        let _ = (block.totals, PivotTotals::None, PivotAgg::Sum);
+    }
+
+    fn check_image(&mut self, path: &str, block: &ImageBlock) {
+        if block.src.trim().is_empty() {
+            self.error(
+                "image_missing_src",
+                format!("{path}.src"),
+                "image needs a `src`",
+            );
+        } else {
+            let src = block.src.trim().to_ascii_lowercase();
+            if src.starts_with("data:")
+                || src.starts_with("file:")
+                || src.starts_with("javascript:")
+                || (block.src.contains("://")
+                    && !src.starts_with("http://")
+                    && !src.starts_with("https://"))
+            {
+                self.error(
+                    "image_invalid_src",
+                    format!("{path}.src"),
+                    "image src must be a local relative path or an http(s) URL",
+                );
+            }
+        }
+        if block.alt.trim().is_empty() {
+            self.error(
+                "image_missing_alt",
+                format!("{path}.alt"),
+                "image needs a non-empty `alt`",
+            );
+        }
+        if let Some(fit) = block.attrs.get("fit") {
+            if !matches!(
+                fit.trim().to_ascii_lowercase().as_str(),
+                "contain" | "cover"
+            ) {
+                self.error(
+                    "image_invalid_fit",
+                    path,
+                    "image `fit` must be `contain` or `cover`",
+                );
+            }
+        }
+        let has_areas = !block.areas.is_empty();
+        let has_model = block
+            .areas_model
+            .as_deref()
+            .is_some_and(|m| !m.trim().is_empty());
+        if has_areas && has_model {
+            self.error(
+                "image_areas_conflict",
+                path,
+                "image cannot declare both `areas` and `areas_model`",
+            );
+        }
+        if has_areas {
+            if block.areas.len() > 500 {
+                self.error(
+                    "image_too_many_areas",
+                    path,
+                    "image defines more than 500 active areas",
+                );
+            }
+            let image_selections: Vec<(&String, &dash_ir::Selection)> = match &block.id {
+                Some(id) => self
+                    .dashboard
+                    .frontmatter
+                    .selections
+                    .iter()
+                    .filter(|(_, sel)| &sel.from == id)
+                    .collect(),
+                None => Vec::new(),
+            };
+            for area in &block.areas {
+                if area.label.trim().is_empty() {
+                    self.error(
+                        "image_invalid_area",
+                        path,
+                        "each active area needs a `label`",
+                    );
+                }
+                let geometry_ok = match area.shape {
+                    AreaShape::Rect => {
+                        area.x.is_some()
+                            && area.y.is_some()
+                            && area.w.is_some()
+                            && area.h.is_some()
+                            && area.w.unwrap_or(0.0) > 0.0
+                            && area.h.unwrap_or(0.0) > 0.0
+                    }
+                    AreaShape::Circle => {
+                        area.cx.is_some()
+                            && area.cy.is_some()
+                            && area.r.is_some()
+                            && area.r.unwrap_or(0.0) > 0.0
+                    }
+                    AreaShape::Poly => area.points.len() >= 3,
+                };
+                if !geometry_ok {
+                    self.error(
+                        "image_invalid_area_shape",
+                        path,
+                        "active area has incomplete or invalid geometry",
+                    );
+                }
+                if area.selection.is_some() && area.action.is_some() {
+                    self.error(
+                        "image_invalid_area",
+                        path,
+                        "an active area cannot combine `selection` and `action`",
+                    );
+                }
+                if let Some(action) = &area.action {
+                    self.check_action(action, path, false);
+                }
+                if let Some(selection_name) = &area.selection {
+                    let Some((_, selection)) = image_selections
+                        .iter()
+                        .find(|(name, _)| *name == selection_name)
+                    else {
+                        self.error(
+                            "image_area_selection_mismatch",
+                            path,
+                            format!(
+                                "area selection {selection_name:?} is not declared for this image"
+                            ),
+                        );
+                        continue;
+                    };
+                    let keys: Vec<&String> = area.values.keys().collect();
+                    let dims: Vec<&String> = selection.dimensions.iter().collect();
+                    if keys.len() != dims.len()
+                        || dims.iter().any(|dim| !area.values.contains_key(*dim))
+                    {
+                        self.error(
+                            "image_area_selection_mismatch",
+                            path,
+                            "area `values` keys must match the selection dimensions",
+                        );
+                    }
+                    for value in area.values.values() {
+                        let valid = match value {
+                            serde_json::Value::Null => false,
+                            serde_json::Value::Array(items) => {
+                                !items.is_empty()
+                                    && items.iter().all(|item| {
+                                        !item.is_null() && !item.is_array() && !item.is_object()
+                                    })
+                            }
+                            serde_json::Value::Object(_) => false,
+                            _ => true,
+                        };
+                        if !valid {
+                            self.error("image_invalid_area_values", path, "area `values` must contain non-null scalars or non-empty lists of scalars");
+                        }
+                    }
+                }
+            }
+        }
+        if has_model {
+            let model_name = block.areas_model.as_deref().unwrap_or_default().trim();
+            if !self.dashboard.frontmatter.models.contains_key(model_name) {
+                self.error(
+                    "image_unknown_areas_model",
+                    path,
+                    format!("unknown areas model {model_name:?}"),
+                );
+            } else if let Some(model) = self.dashboard.frontmatter.models.get(model_name) {
+                if let Some(image_id) = &block.id {
+                    for filter in &model.filter_by {
+                        if let Some(selection) = self.dashboard.frontmatter.selections.get(filter)
+                            && &selection.from == image_id
+                        {
+                            self.error("image_areas_model_self_filter", path, "areas model cannot be filtered by a selection emitted by the same image");
+                        }
+                    }
+                }
+            }
+            if block.area_shape == AreaShape::Poly {
+                self.error(
+                    "image_areas_model_poly",
+                    path,
+                    "`area_shape: poly` is not supported with `areas_model`",
+                );
+            }
+            let count = match &block.id {
+                Some(id) => self
+                    .dashboard
+                    .frontmatter
+                    .selections
+                    .values()
+                    .filter(|sel| &sel.from == id)
+                    .count(),
+                None => 0,
+            };
+            if block.id.is_none() || count != 1 {
+                self.error(
+                    "image_areas_model_unsupported",
+                    path,
+                    "`areas_model` needs exactly one selection emitted by this image",
+                );
+            }
+            let shape_ok = match block.attrs.get("area_shape") {
+                None => true,
+                Some(value) => matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "rect" | "circle"
+                ),
+            };
+            if !shape_ok {
+                self.error(
+                    "image_invalid_area_shape",
+                    path,
+                    "`area_shape` with `areas_model` must be `rect` or `circle`",
+                );
+            }
+        }
+    }
+
+    fn check_button(&mut self, path: &str, block: &ButtonBlock) {
+        if block.label.trim().is_empty() {
+            self.error(
+                "button_missing_label",
+                path,
+                "button needs a non-empty `label`",
+            );
+        }
+        if let Some(style) = block.attrs.get("style") {
+            if !matches!(
+                style.trim().to_ascii_lowercase().as_str(),
+                "secondary" | "primary" | "danger"
+            ) {
+                self.error(
+                    "button_invalid_style",
+                    path,
+                    "button style must be `secondary`, `primary` or `danger`",
+                );
+            }
+        }
+        match &block.action {
+            Some(action) => self.check_action(action, path, true),
+            None => self.error("button_missing_action", path, "button needs an `action`"),
+        }
+    }
+
+    fn check_action(&mut self, action: &ComponentAction, path: &str, button: bool) {
+        match action.kind {
+            ActionType::ResetSelections | ActionType::ResetParams => {}
+            ActionType::SetParam => {
+                let prefix = if button { "button" } else { "image" };
+                let _ = prefix;
+                let Some(name) = action
+                    .name
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty())
+                else {
+                    self.error(
+                        if button {
+                            "button_invalid_action"
+                        } else {
+                            "image_invalid_area_action"
+                        },
+                        path,
+                        "set_param needs a parameter `name`",
+                    );
+                    return;
+                };
+                let Some(param) = self.dashboard.frontmatter.params.get(name) else {
+                    self.error(
+                        "button_unknown_param",
+                        path,
+                        format!("unknown parameter {name:?}"),
+                    );
+                    return;
+                };
+                if action.mode != ParamSetMode::Replace && param.kind != ParamKind::MultiSelect {
+                    self.error(
+                        "button_invalid_param_mode",
+                        path,
+                        "add/remove/toggle are only valid for multi_select parameters",
+                    );
+                }
+                let Some(value) = &action.value else {
+                    self.error(
+                        "button_invalid_param_value",
+                        path,
+                        "set_param needs a `value`",
+                    );
+                    return;
+                };
+                let valid = match param.kind {
+                    ParamKind::MultiSelect => match value {
+                        serde_json::Value::Array(items) => items
+                            .iter()
+                            .all(|item| !item.is_null() && !item.is_array() && !item.is_object()),
+                        serde_json::Value::Null | serde_json::Value::Object(_) => false,
+                        _ => true,
+                    },
+                    ParamKind::Toggle => value.is_boolean(),
+                    ParamKind::Slider => value.as_f64().is_some(),
+                    ParamKind::DateRange => value.as_array().is_some_and(|items| items.len() == 2),
+                    ParamKind::Select
+                    | ParamKind::SearchSelect
+                    | ParamKind::Search
+                    | ParamKind::Text => {
+                        value.is_string() || value.is_number() || value.is_boolean()
+                    }
+                };
+                if !valid {
+                    self.error(
+                        "button_invalid_param_value",
+                        path,
+                        format!("value is not valid for parameter {name:?}"),
+                    );
+                } else if !param.choices.is_empty() {
+                    let values: Vec<&serde_json::Value> = match value {
+                        serde_json::Value::Array(items) => items.iter().collect(),
+                        other => vec![other],
+                    };
+                    if values.iter().any(|item| !param.choices.contains(item)) {
+                        self.error(
+                            "button_invalid_param_value",
+                            path,
+                            format!("value is not one of parameter {name:?} choices"),
+                        );
+                    }
+                }
+            }
+            ActionType::SwitchTab => {
+                let Some(tab) = action.tab.as_deref().filter(|tab| !tab.trim().is_empty()) else {
+                    self.error("button_invalid_action", path, "switch_tab needs a `tab`");
+                    return;
+                };
+                let mut tabs = BTreeSet::new();
+                collect_tab_ids(&self.dashboard.layout, &mut tabs);
+                if !tabs.contains(tab) {
+                    self.error("button_unknown_tab", path, format!("unknown tab {tab:?}"));
+                }
+            }
+            ActionType::OpenUrl => {
+                let url = action.url.as_deref().unwrap_or_default().trim();
+                let lower = url.to_ascii_lowercase();
+                if !(lower.starts_with("https://")
+                    || lower.starts_with("http://")
+                    || lower.starts_with("mailto:"))
+                    || url.contains(char::is_whitespace)
+                {
+                    self.error(
+                        "button_invalid_url",
+                        path,
+                        "open_url only allows https://, http:// or mailto: URLs",
+                    );
+                }
             }
         }
     }
@@ -514,6 +1053,75 @@ impl<'a> Validator<'a> {
                     format!("{path}.self"),
                     "hover selections are transient and cannot use self: filter",
                 );
+            }
+            let source_kind = self.component_ids.get(&selection.from).cloned();
+            if let Some(kind) = source_kind.as_deref() {
+                let gesture = match selection.on {
+                    SelectionGesture::Click => "click",
+                    SelectionGesture::Brush => "brush",
+                    SelectionGesture::RowClick => "row_click",
+                    SelectionGesture::ColumnClick => "column_click",
+                    SelectionGesture::Hover => "hover",
+                };
+                let allowed = match kind {
+                    "pivot" => matches!(gesture, "click" | "row_click" | "column_click"),
+                    "funnel" | "image" => gesture == "click",
+                    _ => gesture != "column_click",
+                };
+                if !allowed {
+                    self.error(
+                        "selection_unsupported_gesture",
+                        format!("{path}.on"),
+                        format!("gesture {gesture:?} is not supported for a {kind} component"),
+                    );
+                }
+                if kind == "pivot" {
+                    if let Some(Component::Pivot(block)) =
+                        find_component_by_id(&self.dashboard.layout, &selection.from)
+                    {
+                        let available: Vec<&String> = match selection.on {
+                            SelectionGesture::RowClick => block.rows.iter().collect(),
+                            SelectionGesture::ColumnClick => block.columns.iter().collect(),
+                            _ => block.rows.iter().chain(block.columns.iter()).collect(),
+                        };
+                        if selection
+                            .dimensions
+                            .iter()
+                            .any(|dim| !available.contains(&dim))
+                        {
+                            self.error(
+                                "selection_dimension_mismatch",
+                                format!("{path}.dimensions"),
+                                "pivot selection dimensions must be available for its gesture",
+                            );
+                        }
+                    }
+                } else if kind == "funnel" {
+                    if let Some(Component::Funnel(block)) =
+                        find_component_by_id(&self.dashboard.layout, &selection.from)
+                    {
+                        let expected = block.selection_dimension.as_deref();
+                        if expected.is_none()
+                            || selection.dimensions.len() != 1
+                            || selection.dimensions.first().map(String::as_str) != expected
+                        {
+                            self.error(
+                                "selection_dimension_mismatch",
+                                format!("{path}.dimensions"),
+                                "funnel selection must target `selection_dimension`",
+                            );
+                        }
+                        if selection.dimensions.first().map(String::as_str) != expected {
+                            if let Some(expected) = expected {
+                                self.error(
+                                    "funnel_invalid_selection_dimension",
+                                    format!("{path}.dimensions"),
+                                    format!("funnel selection must use dimension {expected:?}"),
+                                );
+                            }
+                        }
+                    }
+                }
             }
             let used = self
                 .dashboard
@@ -733,6 +1341,11 @@ impl<'a> Validator<'a> {
                             | Component::Plot(_)
                             | Component::Table(_)
                             | Component::Code(_)
+                            | Component::Gauge(_)
+                            | Component::Funnel(_)
+                            | Component::Pivot(_)
+                            | Component::Image(_)
+                            | Component::Button(_)
                     )
             );
             if !supported {
@@ -809,6 +1422,115 @@ impl<'a> Validator<'a> {
     }
 }
 
+fn is_valid_metric_format(format: &str) -> bool {
+    let format = format.trim();
+    if matches!(format, "usd" | "currency" | "int" | "percent") {
+        return true;
+    }
+    let Some(start) = format.char_indices().find_map(|(index, ch)| {
+        (ch.is_ascii_digit() || matches!(ch, '.' | ',' | '#' | '+' | '%')).then_some(index)
+    }) else {
+        let Some((index, ch)) = format.char_indices().last() else {
+            return false;
+        };
+        return index > 0 && matches!(ch, 'f' | 'd' | '%');
+    };
+    let mut rest = &format[start..];
+    if let Some(stripped) = rest.strip_prefix('+') {
+        rest = stripped;
+    }
+    if let Some(stripped) = rest.strip_prefix('0') {
+        rest = stripped;
+    }
+    if let Some(stripped) = rest.strip_prefix(',') {
+        rest = stripped;
+    }
+    if let Some(stripped) = rest.strip_prefix('.') {
+        let digits: String = stripped
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect();
+        if digits.is_empty() {
+            return false;
+        }
+        if digits.parse::<usize>().map(|n| n > 6).unwrap_or(true) {
+            return false;
+        }
+        rest = &stripped[digits.len()..];
+    }
+    let Some(kind) = rest.chars().next() else {
+        return false;
+    };
+    matches!(kind, 'f' | 'd' | '%') && rest[kind.len_utf8()..].is_empty()
+}
+
+fn collect_tab_ids(nodes: &[LayoutNode], out: &mut BTreeSet<String>) {
+    for node in nodes {
+        match node {
+            LayoutNode::Group(group) => {
+                if group.classes.iter().any(|class| class == "tab") {
+                    let (id, _) = tab_identity(group, 0);
+                    if !id.trim().is_empty() {
+                        out.insert(id);
+                    }
+                    if let Some(id) = &group.id {
+                        if !id.trim().is_empty() {
+                            out.insert(id.clone());
+                        }
+                    }
+                    if let Some(id) = group.attrs.get("id") {
+                        if !id.trim().is_empty() {
+                            out.insert(id.clone());
+                        }
+                    }
+                }
+                collect_tab_ids(&group.children, out);
+            }
+            LayoutNode::Card(card) => collect_tab_ids(&card.children, out),
+            LayoutNode::Section(section) => collect_tab_ids(&section.children, out),
+            LayoutNode::Component(_) => {}
+        }
+    }
+}
+
+fn find_component_by_id<'a>(nodes: &'a [LayoutNode], id: &str) -> Option<&'a Component> {
+    for node in nodes {
+        match node {
+            LayoutNode::Section(section) => {
+                if let Some(found) = find_component_by_id(&section.children, id) {
+                    return Some(found);
+                }
+            }
+            LayoutNode::Card(card) => {
+                if let Some(found) = find_component_by_id(&card.children, id) {
+                    return Some(found);
+                }
+            }
+            LayoutNode::Group(group) => {
+                if let Some(found) = find_component_by_id(&group.children, id) {
+                    return Some(found);
+                }
+            }
+            LayoutNode::Component(component) => {
+                let cid = match component {
+                    Component::Plot(block) | Component::Table(block) => block.id.as_deref(),
+                    Component::Metric(card) => card.id.as_deref(),
+                    Component::Gauge(card) => card.id.as_deref(),
+                    Component::Funnel(block) => block.id.as_deref(),
+                    Component::Pivot(block) => block.id.as_deref(),
+                    Component::Image(block) => block.id.as_deref(),
+                    Component::Button(block) => block.id.as_deref(),
+                    Component::Input(_) | Component::Text(_) | Component::Code(_) => None,
+                };
+                if cid == Some(id) {
+                    return Some(component);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn collect_ids(nodes: &[LayoutNode], prefix: &str, out: &mut Vec<(String, String, String)>) {
     for (index, node) in nodes.iter().enumerate() {
         let path = format!("{prefix}[{index}]");
@@ -836,6 +1558,31 @@ fn collect_ids(nodes: &[LayoutNode], prefix: &str, out: &mut Vec<(String, String
                 Component::Metric(card) => {
                     if let Some(id) = &card.id {
                         out.push((id.clone(), "metric".into(), format!("{path}.id")));
+                    }
+                }
+                Component::Gauge(card) => {
+                    if let Some(id) = &card.id {
+                        out.push((id.clone(), "gauge".into(), format!("{path}.id")));
+                    }
+                }
+                Component::Funnel(block) => {
+                    if let Some(id) = &block.id {
+                        out.push((id.clone(), "funnel".into(), format!("{path}.id")));
+                    }
+                }
+                Component::Pivot(block) => {
+                    if let Some(id) = &block.id {
+                        out.push((id.clone(), "pivot".into(), format!("{path}.id")));
+                    }
+                }
+                Component::Image(block) => {
+                    if let Some(id) = &block.id {
+                        out.push((id.clone(), "image".into(), format!("{path}.id")));
+                    }
+                }
+                Component::Button(block) => {
+                    if let Some(id) = &block.id {
+                        out.push((id.clone(), "button".into(), format!("{path}.id")));
                     }
                 }
                 Component::Input(_) | Component::Text(_) | Component::Code(_) => {}

@@ -43,6 +43,30 @@ diagnostics carry a `codeDescription.href` pointing at the anchors below.
 | `grid_overlap` | Two grid items overlap on the same tab. |
 | `grid_unsupported_node` | A node that cannot be a grid item (e.g. an input or loose text) appears on the grid. |
 | `tab_invalid` | `.tabs`/`.tab` misuse: not in grid mode, multiple `.tabs`, missing/duplicate tab ids, non-tab children or content mixed outside `.tabs`. |
+| `gauge_missing_metric` / `gauge_unknown_metric` | A gauge does not name a metric or names an undeclared one. |
+| `gauge_invalid_range` / `gauge_invalid_target` | Gauge `min`/`max` are missing, non-numeric or `min >= max`; `target` is not a finite number. |
+| `gauge_invalid_threshold` | A gauge threshold is not `{to, color}` or uses a colour outside `ok`, `warning`, `danger`, `accent`, `neutral`. |
+| `funnel_no_stages` / `funnel_unknown_metric` | A funnel has no stages or a stage names an undeclared metric. |
+| `funnel_invalid_selection_dimension` | `selection_dimension` is empty or collides with the funnel selection dimensions. |
+| `pivot_missing_model` / `pivot_unknown_model` | A pivot does not name a model or names an undeclared one. |
+| `pivot_no_rows` / `pivot_no_columns` / `pivot_no_values` | A pivot lacks row dimensions, its single column dimension or value definitions. |
+| `pivot_invalid_value` / `pivot_invalid_aggregation` | A pivot value is malformed, uses an unsupported aggregation or an invalid `concat` option. |
+| `pivot_invalid_format` | A pivot value format is not a known preset or number pattern. |
+| `pivot_invalid_totals` / `pivot_invalid_subtotals` / `pivot_invalid_page_size` | Invalid `totals` enum, `subtotals: true` without at least two row dimensions, or `page_size` outside 1–500. |
+| `image_missing_src` / `image_missing_alt` / `image_invalid_src` / `image_invalid_fit` | Image source/alt/fit missing or invalid, or the source uses a forbidden scheme (`data:`, `file:`, `javascript:`). |
+| `image_missing_file` | A local image path does not exist relative to the QMD. |
+| `image_too_large` (warning) | A local image exceeds 5 MB or the total embedded image size exceeds 20 MB. |
+| `image_areas_conflict` / `image_unknown_areas_model` | An image declares both `areas` and `areas_model`, or `areas_model` names an undeclared model. |
+| `image_invalid_area` / `image_invalid_area_shape` / `image_invalid_area_values` / `image_invalid_area_action` | A static area lacks required geometry/label/selection values, has an unsupported shape, or combines `selection` and `action` or uses invalid values/action. |
+| `image_areas_model_poly` / `image_areas_model_unsupported` | `areas_model` uses `area_shape: poly`, has no single image selection, or pairs with unsupported area features. |
+| `image_area_selection_mismatch` | Area selection values/dimensions do not match the declared frontmatter selection for the image. |
+| `image_areas_model_self_filter` | The areas model is filtered by a selection emitted by the same image. |
+| `image_too_many_areas` | A static or SQL-driven image defines more than 500 active areas. |
+| `button_missing_label` / `button_invalid_style` / `button_missing_action` / `button_invalid_action` | Button label/style/action missing or invalid. |
+| `button_unknown_param` / `button_unknown_tab` / `button_invalid_url` | Actions reference an undeclared parameter or tab, or an `open_url` URL outside `https://`, `http://`, `mailto:`. |
+| `button_invalid_param_mode` / `button_invalid_param_value` | `set_param` uses `add`/`remove`/`toggle` on a non-`multi_select` parameter or a value incompatible with the parameter type/choices. |
+| `selection_unsupported_gesture` | A selection gesture is invalid for its source component (for example `row_click`/`column_click` misuse on a pivot or funnel/image gesture other than `click`). |
+| `selection_dimension_mismatch` | A pivot/area selection lists dimensions that are not available for the clicked target or do not match the component declaration. |
 
 The LSP server additionally reports document-level parsing failures at the
 start of the file with `qmd_parse_error` (QMD/pampa parse failure),

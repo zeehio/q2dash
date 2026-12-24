@@ -1081,6 +1081,81 @@ fn default_item_block(
             let opening = div_opening(&["kpi"], Some(&id), &attrs);
             Ok(format!("{opening}\n:::\n"))
         }
+        "gauge" => {
+            let metric = non_empty_str(op.get("metric"))
+                .or_else(|| dashboard.frontmatter.metrics.keys().next().cloned())
+                .unwrap_or_default();
+            let id = non_empty_str(op.get("id"))
+                .unwrap_or_else(|| unique_component_id(dashboard, "gauge"));
+            let mut attrs = attrs;
+            attrs.insert(
+                "title".to_string(),
+                title.unwrap_or_else(|| "Gauge".to_string()),
+            );
+            attrs.insert("metric".to_string(), metric);
+            let opening = div_opening(&["gauge"], Some(&id), &attrs);
+            Ok(format!("{opening}\n\n:::\n"))
+        }
+        "funnel" => {
+            let id = non_empty_str(op.get("id"))
+                .unwrap_or_else(|| unique_component_id(dashboard, "funnel"));
+            let mut attrs = attrs;
+            attrs.insert(
+                "title".to_string(),
+                title.unwrap_or_else(|| "Funnel".to_string()),
+            );
+            let opening = div_opening(&["funnel"], Some(&id), &attrs);
+            Ok(format!("{opening}\n\nstages: []\n:::\n"))
+        }
+        "pivot" => {
+            let id = non_empty_str(op.get("id"))
+                .unwrap_or_else(|| unique_component_id(dashboard, "pivot"));
+            let mut attrs = attrs;
+            attrs.insert(
+                "title".to_string(),
+                title.unwrap_or_else(|| "Pivot".to_string()),
+            );
+            let opening = div_opening(&["pivot"], Some(&id), &attrs);
+            let model = non_empty_str(op.get("model"))
+                .or_else(|| dashboard.frontmatter.models.keys().next().cloned())
+                .unwrap_or_default();
+            Ok(format!(
+                "{opening}\n\nmodel: {}\nrows: []\ncolumns: []\nvalues: []\n:::\n",
+                quote_qmd(&model)
+            ))
+        }
+        "image" => {
+            let id = non_empty_str(op.get("id"))
+                .unwrap_or_else(|| unique_component_id(dashboard, "image"));
+            let mut attrs = attrs;
+            attrs.insert(
+                "title".to_string(),
+                title.unwrap_or_else(|| "Image".to_string()),
+            );
+            attrs.insert(
+                "src".to_string(),
+                non_empty_str(op.get("src")).unwrap_or_else(|| "image.png".to_string()),
+            );
+            attrs.insert(
+                "alt".to_string(),
+                non_empty_str(op.get("alt")).unwrap_or_else(|| "Image".to_string()),
+            );
+            let opening = div_opening(&["image"], Some(&id), &attrs);
+            Ok(format!("{opening}\n\n:::\n"))
+        }
+        "button" => {
+            let id = non_empty_str(op.get("id"))
+                .unwrap_or_else(|| unique_component_id(dashboard, "button"));
+            let mut attrs = attrs;
+            attrs.insert(
+                "label".to_string(),
+                title.unwrap_or_else(|| "Button".to_string()),
+            );
+            let opening = div_opening(&["button"], Some(&id), &attrs);
+            Ok(format!(
+                "{opening}\n\naction: {{type: reset_selections}}\n:::\n"
+            ))
+        }
         "plot" | "table" => {
             let id =
                 non_empty_str(op.get("id")).unwrap_or_else(|| unique_component_id(dashboard, kind));
@@ -1209,6 +1284,11 @@ fn add_item(text: &str, root: &Path, op: &serde_json::Value) -> Result<String, S
         "markdown" => GridItemKind::Markdown,
         "plot" => GridItemKind::Plot,
         "table" => GridItemKind::Table,
+        "gauge" => GridItemKind::Gauge,
+        "funnel" => GridItemKind::Funnel,
+        "pivot" => GridItemKind::Pivot,
+        "image" => GridItemKind::Image,
+        "button" => GridItemKind::Button,
         other => return Err(format!("unknown palette item kind {other:?}")),
     };
     let dashboard = parse(text, root)?;

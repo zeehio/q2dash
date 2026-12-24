@@ -152,6 +152,7 @@ pub enum SelectionGesture {
     Click,
     Brush,
     RowClick,
+    ColumnClick,
     Hover,
 }
 
@@ -290,6 +291,11 @@ pub enum Component {
     Input(InputControl),
     Text(TextBlock),
     Code(CodeBlock),
+    Gauge(GaugeCard),
+    Funnel(FunnelBlock),
+    Pivot(PivotBlock),
+    Image(ImageBlock),
+    Button(ButtonBlock),
 }
 
 /// A `VISUALISE` ggsql block.
@@ -336,6 +342,267 @@ pub struct CodeBlock {
     pub code: String,
     #[serde(default)]
     pub attrs: StringMap,
+}
+
+/// A `::: {.gauge metric="avg_sale" ...}` component.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GaugeCard {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub metric: String,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub target: Option<f64>,
+    #[serde(default)]
+    pub thresholds: Vec<GaugeThreshold>,
+    #[serde(default)]
+    pub attrs: StringMap,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GaugeThreshold {
+    pub to: f64,
+    pub color: String,
+}
+
+/// A `::: {.funnel ...}` component.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FunnelBlock {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub stages: Vec<FunnelStage>,
+    #[serde(default)]
+    pub selection_dimension: Option<String>,
+    #[serde(default)]
+    pub attrs: StringMap,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FunnelStage {
+    pub metric: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub value: Option<serde_json::Value>,
+}
+
+/// A `::: {.pivot ...}` component.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PivotBlock {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub rows: Vec<String>,
+    #[serde(default)]
+    pub columns: Vec<String>,
+    #[serde(default)]
+    pub values: Vec<PivotValue>,
+    #[serde(default)]
+    pub totals: PivotTotals,
+    #[serde(default)]
+    pub subtotals: bool,
+    #[serde(default)]
+    pub page_size: Option<u32>,
+    #[serde(default)]
+    pub attrs: StringMap,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PivotTotals {
+    #[default]
+    None,
+    Rows,
+    Columns,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PivotAgg {
+    #[default]
+    Sum,
+    Avg,
+    Count,
+    Min,
+    Max,
+    Concat,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConcatOrder {
+    #[default]
+    Asc,
+    Desc,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PivotValue {
+    #[serde(default)]
+    pub column: String,
+    #[serde(default)]
+    pub agg: PivotAgg,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub separator: Option<String>,
+    #[serde(default)]
+    pub distinct: bool,
+    #[serde(default)]
+    pub order: ConcatOrder,
+}
+
+/// A `::: {.image src="..." alt="..."}` component.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ImageBlock {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub src: String,
+    #[serde(default)]
+    pub alt: String,
+    #[serde(default)]
+    pub caption: Option<String>,
+    #[serde(default)]
+    pub fit: ImageFit,
+    #[serde(default)]
+    pub areas: Vec<ImageArea>,
+    #[serde(default)]
+    pub areas_model: Option<String>,
+    #[serde(default)]
+    pub area_shape: AreaShape,
+    #[serde(default)]
+    pub attrs: StringMap,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFit {
+    #[default]
+    Contain,
+    Cover,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AreaShape {
+    #[default]
+    Rect,
+    Circle,
+    Poly,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ImageArea {
+    #[serde(default)]
+    pub shape: AreaShape,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+    #[serde(default)]
+    pub w: Option<f64>,
+    #[serde(default)]
+    pub h: Option<f64>,
+    #[serde(default)]
+    pub cx: Option<f64>,
+    #[serde(default)]
+    pub cy: Option<f64>,
+    #[serde(default)]
+    pub r: Option<f64>,
+    #[serde(default)]
+    pub points: Vec<[f64; 2]>,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub selection: Option<String>,
+    #[serde(default)]
+    pub values: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub action: Option<ComponentAction>,
+}
+
+/// A declarative button/area action.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionType {
+    #[default]
+    ResetSelections,
+    ResetParams,
+    SetParam,
+    SwitchTab,
+    OpenUrl,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamSetMode {
+    #[default]
+    Replace,
+    Add,
+    Remove,
+    Toggle,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ComponentAction {
+    #[serde(rename = "type")]
+    pub kind: ActionType,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub value: Option<serde_json::Value>,
+    #[serde(default)]
+    pub mode: ParamSetMode,
+    #[serde(default)]
+    pub tab: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// A `::: {.button label="..."}` component.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ButtonBlock {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub style: ButtonStyle,
+    #[serde(default)]
+    pub action: Option<ComponentAction>,
+    #[serde(default)]
+    pub attrs: StringMap,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ButtonStyle {
+    #[default]
+    Secondary,
+    Primary,
+    Danger,
 }
 
 #[cfg(test)]

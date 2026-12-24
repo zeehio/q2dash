@@ -136,7 +136,7 @@ a string.
 selections:
   region_pick:
     from: trend            # id of the emitting component
-    on: click              # click | brush | row_click | hover
+    on: click              # click | brush | row_click | column_click | hover
     dimensions: [region]
     mode: toggle           # replace (default) | toggle | multi
     self: highlight        # keep (default) | highlight | filter
@@ -223,6 +223,171 @@ Heading classes and attributes are preserved on `SectionNode` (`level`,
   phases.
 - **Group** — any other `:::` div with classes/attributes; keeps its
   children.
+- **Gauge** — `::: {.gauge metric="avg_sale" ...}`: radial gauge for one
+  declared metric.
+- **Funnel** — `::: {.funnel}`: ordered sequence of declared metrics with
+  conversion percentages.
+- **Pivot** — `::: {.pivot}`: aggregated cross-tab from a model.
+- **Image** — `::: {.image src="..." alt="..."}`: image with optional static
+  or SQL-driven active areas.
+- **Button** — `::: {.button label="..."}`: native button with a declarative
+  dashboard action.
+
+### Gauge, funnel, pivot, image and button
+
+Common attributes are written on the opening div (`id`, `title`, `label`,
+`col`, `row`, `w`, `h`, and component-specific scalar attributes); structured
+configuration lives in the YAML body of the div. Selection gesture names for
+these components are documented under [selections](#selections): pivot and
+image areas use `click`, `row_click` and the pivot column header gesture
+`column_click`.
+
+#### Gauge
+
+A gauge shows one scalar metric from `metrics:` (same `label`/`format` as KPI
+cards). `min` defaults to `0` and `max` to `100`; `target` is optional; the
+optional `thresholds` list defines colour zones from low to high using the
+semantic theme colours `ok`, `warning`, `danger`, `accent` and `neutral`.
+Gauges are not selection sources in v1.
+
+```qmd
+::: {.gauge id="avg_sale_gauge" title="Avg Sale" metric="avg_sale" min=0 max=2000 target=1500 col=1 row=1 w=3 h=4}
+thresholds:
+  - {to: 800, color: warning}
+  - {to: 2000, color: ok}
+:::
+```
+
+#### Funnel
+
+A funnel displays an ordered list of declared metrics as steps. Stages are
+drawn in the declared order (never re-sorted by value), with the formatted
+value, percentage relative to the first stage and conversion relative to the
+previous stage; the default orientation is horizontal. Each stage may set
+`label` and an optional selection `value` (default: the metric name). The
+optional `selection_dimension` makes stages clickable when a frontmatter
+selection declares `from: <funnel id>`, `on: click` and
+`dimensions: [<selection_dimension>]`.
+
+```qmd
+::: {.funnel id="sales_funnel" title="Sales funnel" col=4 row=1 w=4 h=5 selection_dimension="stage"}
+stages:
+  - {metric: visits, label: Visits, value: visit}
+  - {metric: signups, label: Signups, value: signup}
+  - {metric: purchases, label: Purchases, value: purchase}
+:::
+```
+
+#### Pivot
+
+A pivot aggregates a frontmatter `model:` by one or more `rows` and one column
+dimension into a matrix. Each `values` entry aggregates a `column` with `sum`,
+`avg`, `count`, `min`, `max` or `concat` and accepts `label` and `format`
+(named presets or number patterns such as `$,.2f`). `concat` accepts
+`separator` (default `", "`), `distinct` (default `false`) and `order`
+(`asc` default, `desc`, `none`), ignores `NULL`, and truncates cells to about
+200 characters with `…`. `count` with `column: "*"` counts rows; a concrete
+column counts non-null values.
+
+`totals` is `none` (default), `rows`, `columns` or `both` (including the grand
+total); `subtotals: true` is valid only with at least two row dimensions.
+`page_size` defaults to 50. Missing combinations render `0` for `sum`/`count`
+and `—` otherwise. Totals are computed with additional aggregate queries, not
+by averaging cells. Clients can sort and paginate the matrix; this is not an
+OLAP field drag-and-drop builder in v1.
+
+```qmd
+::: {.pivot id="revenue_pivot" title="Revenue matrix" col=1 row=1 w=8 h=6}
+model: sales
+rows: [region]
+columns: [category]
+values:
+  - {column: revenue, agg: sum, label: Revenue, format: "$,.2f"}
+  - {column: category, agg: concat, label: Categories, separator: ", ", distinct: true, order: asc}
+totals: both
+subtotals: false
+page_size: 50
+:::
+```
+
+Pivot selections use `click` (body cell: row + column dimension values),
+`row_click` (row header: row dimensions) and `column_click` (column header:
+column dimensions). `dimensions` must be a non-empty subset of the dimensions
+available to that gesture; totals/subtotals and null cells are not clickable.
+
+#### Image
+
+An image needs `src` (local path relative to the QMD or an `http(s)://` URL)
+and a non-empty `alt`; optional `title`, `caption` and `fit` (`contain`
+default or `cover`). `data:`, `file:` and `javascript:` sources are rejected.
+Local images are embedded as data URIs in standalone/export/Shiny output
+(warning above 5 MB per image or 20 MB total). Active areas come from either a
+static `areas` list or an `areas_model` query (mutually exclusive). Coordinates
+are percentages 0–100 of the visible image box. Shapes are `rect`
+(`x,y,w,h`), `circle` (`cx,cy,r`) and `poly` (`points: [[x,y], ...]`); areas
+have a required `label` (tooltip and accessible name) and either a `selection`
+with `values` or an `action` mapping, never both. Areas are focusable buttons
+with hover/focus styling; selecting an area highlights matching areas and dims
+the rest under `self: highlight`/`filter`.
+
+```qmd
+::: {.image id="map_static" src="assets/map.png" alt="Map" title="Select a group" fit="contain" col=1 row=1 w=6 h=4}
+areas:
+  - shape: rect
+    x: 10
+    y: 20
+    w: 6
+    h: 8
+    label: "Group A"
+    selection: group_pick
+    values: {group: [A1, A2]}
+  - shape: circle
+    cx: 40
+    cy: 30
+    r: 4
+    label: "Reset"
+    action: {type: reset_selections}
+:::
+```
+
+With `areas_model`, the referenced model returns one row per area: optional
+`label`, geometry columns for `area_shape` (`rect`: `x,y,w,h`; `circle`:
+`cx,cy,r`) and one column per dimension of the single selection declared with
+`from: <image id>` (values supplied by the row; null dimension rows are skipped
+with a warning). `poly` is not supported from SQL in v1. The areas model may
+depend on parameters and selections from other components but not on a
+selection emitted by the same image; at most 500 areas are rendered; query
+failure shows an error placeholder with diagnostics.
+
+```qmd
+::: {.image id="map_sql" src="assets/map.png" alt="Map" title="Select a region" areas_model="map_areas" area_shape="circle" col=7 row=1 w=6 h=4}
+:::
+```
+
+#### Button and actions
+
+A button is a native `<button>` with a required `label`, optional `style`
+(`secondary` default, `primary`, `danger`) and one declarative action mapping.
+The same action mapping can be used by a static image area. No arbitrary
+JavaScript, HTML, HTTP requests or forms are allowed.
+
+```qmd
+::: {.button id="toggle_group" label="Toggle group A" style="secondary" col=1 row=5 w=3 h=1}
+action: {type: set_param, name: group, value: A, mode: toggle}
+:::
+```
+
+Actions:
+
+- `reset_selections` — clears all selections.
+- `reset_params` — restores every parameter to its default.
+- `set_param` — `name`, `value` (scalar or list for `multi_select`) and optional
+  `mode` (`replace` default; `add`, `remove`, `toggle` are valid only for
+  `multi_select`). An empty `multi_select` keeps the existing `[] -> (NULL)`
+  template semantics.
+- `switch_tab` — `tab` must name an existing explicit tab.
+- `open_url` — `url` must be `https://`, `http://` or `mailto:` and opens with
+  `noopener noreferrer`.
 
 ### Grid and tabs
 
@@ -289,6 +454,11 @@ SELECT region, revenue FROM {{models.sales}} TABULATE region, revenue
   | Markdown `.card` | 3×2 | 6×2 |
   | Table | 4×4 | 6×6 |
   | Plot | 4×4 | 6×6 |
+  | Gauge | 2×3 | 3×4 |
+  | Funnel | 3×3 | 4×5 |
+  | Pivot | 4×4 | 8×6 |
+  | Image | 2×2 | 6×4 |
+  | Button | 2×1 | 2×1 |
 
   Below the minimum size a chart keeps its minimum content size and scrolls
   internally; at or above it the chart fills the assigned cells.

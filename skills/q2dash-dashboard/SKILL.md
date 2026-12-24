@@ -85,6 +85,14 @@ This Skill is a workflow guide on top of the `q2dash` MCP server (or the same
 - **Templates**: `{{models.<name>}}` embeds a model's SQL (already filtered by
   active selections); `{{params.<name>}}` renders an escaped SQL literal;
   `{{dimensions.<name>}}` renders the dimension expression.
+- **Extra components**: fenced divs `.gauge` (metric + optional min/max/target/
+  thresholds), `.funnel` (ordered `stages` of metrics, optional
+  `selection_dimension`), `.pivot` (model + rows/columns/values with `sum`,
+  `avg`, `count`, `min`, `max`, `concat`; totals/subtotals/page_size),
+  `.image` (src/alt/fit + static `areas` or SQL `areas_model` with active
+  areas) and `.button` (label/style + declarative action). Structured options
+  live in the YAML body. Selection gestures include `column_click` for pivot
+  column headers; image areas/funnels/pivots can emit standard selections.
 - **Layout (grid + tabs, preferred for new dashboards)**: a dashboard can wrap
   charts in `::: {.tabs}` with one or more `::: {.tab id="<unique-id>"
   title="<Title>"}` containers; each tab owns a 12-column grid. Without

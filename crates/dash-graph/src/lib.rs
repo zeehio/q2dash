@@ -383,6 +383,55 @@ impl<'a> Builder<'a> {
                                     .add_edge(NodeId::Param(input.param.clone()), node_id);
                             }
                         }
+                        Component::Gauge(card) => {
+                            if self
+                                .dashboard
+                                .frontmatter
+                                .metrics
+                                .contains_key(&card.metric)
+                            {
+                                self.graph
+                                    .add_edge(NodeId::Metric(card.metric.clone()), node_id);
+                            }
+                        }
+                        Component::Funnel(block) => {
+                            for stage in &block.stages {
+                                if self
+                                    .dashboard
+                                    .frontmatter
+                                    .metrics
+                                    .contains_key(&stage.metric)
+                                {
+                                    self.graph.add_edge(
+                                        NodeId::Metric(stage.metric.clone()),
+                                        node_id.clone(),
+                                    );
+                                }
+                            }
+                        }
+                        Component::Pivot(block) => {
+                            if self.dashboard.frontmatter.models.contains_key(&block.model) {
+                                self.graph
+                                    .add_edge(NodeId::Model(block.model.clone()), node_id);
+                            }
+                        }
+                        Component::Image(block) => {
+                            if let Some(model) = block.areas_model.as_deref() {
+                                if self.dashboard.frontmatter.models.contains_key(model) {
+                                    self.graph
+                                        .add_edge(NodeId::Model(model.to_string()), node_id);
+                                }
+                            }
+                        }
+                        Component::Button(block) => {
+                            if let Some(action) = &block.action {
+                                if let Some(name) = &action.name {
+                                    if self.dashboard.frontmatter.params.contains_key(name) {
+                                        self.graph.add_edge(NodeId::Param(name.clone()), node_id);
+                                    }
+                                }
+                            }
+                        }
                         Component::Text(_) | Component::Code(_) => {}
                     }
                 }
@@ -490,6 +539,11 @@ fn component_id(component: &Component, path: &str) -> String {
         Component::Plot(block) => block.id.clone(),
         Component::Table(block) => block.id.clone(),
         Component::Metric(card) => card.id.clone(),
+        Component::Gauge(card) => card.id.clone(),
+        Component::Funnel(block) => block.id.clone(),
+        Component::Pivot(block) => block.id.clone(),
+        Component::Image(block) => block.id.clone(),
+        Component::Button(block) => block.id.clone(),
         Component::Input(_) | Component::Text(_) | Component::Code(_) => None,
     };
     explicit.unwrap_or_else(|| path.to_string())
@@ -500,6 +554,11 @@ fn has_explicit_id(component: &Component) -> bool {
         Component::Plot(block) => block.id.is_some(),
         Component::Table(block) => block.id.is_some(),
         Component::Metric(card) => card.id.is_some(),
+        Component::Gauge(card) => card.id.is_some(),
+        Component::Funnel(block) => block.id.is_some(),
+        Component::Pivot(block) => block.id.is_some(),
+        Component::Image(block) => block.id.is_some(),
+        Component::Button(block) => block.id.is_some(),
         Component::Input(_) | Component::Text(_) | Component::Code(_) => false,
     }
 }

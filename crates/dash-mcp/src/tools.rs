@@ -510,6 +510,38 @@ fn component_summary(component: &Component) -> Value {
             "language": block.language,
             "code": block.code,
         }),
+        Component::Gauge(card) => json!({
+            "kind": "gauge",
+            "id": card.id,
+            "title": card.title,
+            "metric": card.metric,
+        }),
+        Component::Funnel(block) => json!({
+            "kind": "funnel",
+            "id": block.id,
+            "title": block.title,
+            "stages": block.stages.iter().map(|stage| &stage.metric).collect::<Vec<_>>(),
+        }),
+        Component::Pivot(block) => json!({
+            "kind": "pivot",
+            "id": block.id,
+            "title": block.title,
+            "model": block.model,
+        }),
+        Component::Image(block) => json!({
+            "kind": "image",
+            "id": block.id,
+            "title": block.title,
+            "src": block.src,
+            "areas_model": block.areas_model,
+            "areas": block.areas.len(),
+        }),
+        Component::Button(block) => json!({
+            "kind": "button",
+            "id": block.id,
+            "label": block.label,
+            "action": block.action.as_ref().map(|action| format!("{:?}", action.kind)),
+        }),
     }
 }
 

@@ -188,3 +188,19 @@ adapter.
 - **Document state vs session state**: definitions and defaults live in the
   `.qmd` (compatible with q2 collaborative editing); active
   filters/selections are ephemeral per user.
+
+
+## First-class dashboard components
+
+Besides plots, tables, KPIs, inputs, Markdown cards and code blocks, the IR
+supports `GaugeCard`, `FunnelBlock`, `PivotBlock`, `ImageBlock` and
+`ButtonBlock` (`Component::Gauge`, `Funnel`, `Pivot`, `Image`, `Button`).
+They are parsed from fenced divs with YAML bodies, validated in
+`dash-semantics`/`dash-schema`, rendered to SVG/HTML by `dash-render`, and
+included in studio operations, LSP completions, MCP/standalone exports and the
+Shiny targets. The WASM client mirrors gauge/funnel/pivot and button/area
+actions from the same data attributes; selection gestures include
+`column_click` for pivot column headers. Image local files are embedded as
+data URIs with size limits and active areas can come from static YAML or an
+`areas_model` query. See [language.md](language.md) and
+[ADR 0010](adr/0010-first-class-components.md).
