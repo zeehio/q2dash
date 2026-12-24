@@ -18,7 +18,7 @@ Install the Python wheel (which also provides the `q2dash` CLI and MCP server):
 pip install q2dash
 ```
 
-Or build from source: you need a Rust toolchain (the pinned version is in `rust-toolchain.toml`) and a C toolchain. The first build takes a few minutes while Cargo fetches and compiles dependencies.
+Or build from source (including from the PyPI sdist): you need a Rust toolchain (the pinned version is in `rust-toolchain.toml`) and a C toolchain. The first build takes a few minutes while Cargo fetches and compiles dependencies. `.cargo/config.toml` sets `GGSQL_SKIP_GENERATE=1` so ggsql's pre-generated parser is used and `tree-sitter-cli` is not required.
 
 ```sh
 git clone https://github.com/zeehio/q2dash.git

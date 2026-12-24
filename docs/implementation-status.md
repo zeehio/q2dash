@@ -165,8 +165,10 @@
   console entry point that runs the bundled CLI/MCP server
   (`python -m q2dash.cli` equivalent). `.github/workflows/wheels.yml`
   builds abi3 wheels for Linux x86_64/aarch64 (manylinux 2014), macOS
-  x86_64/arm64 and Windows x86_64, smoke-tests each, and publishes all tagged
-  releases with PyPI trusted publishing. Build locally with `cd
+  x86_64/arm64 and Windows x86_64 plus a source distribution, smoke-tests each
+  (including rebuilding the sdist with `GGSQL_SKIP_GENERATE=1` and no
+  tree-sitter CLI), and publishes all tagged releases with PyPI trusted
+  publishing. Build locally with `cd
   crates/dash-python && maturin build --out ../../dist` (the wheel tag matches
   the build platform; Connect needs the manylinux x86_64 wheel).
 - `crates/dash-studio`: **`q2dash studio <dashboard.qmd|project-dir>`** local

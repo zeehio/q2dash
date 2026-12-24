@@ -1,0 +1,4 @@
+# ggsql ships a pre-generated tree-sitter parser. Always use it instead of
+# invoking the external tree-sitter CLI during Cargo builds (including sdists).
+[env]
+GGSQL_SKIP_GENERATE = { value = "1", force = true }

@@ -57,9 +57,16 @@ crates/
 - Alpine Linux aarch64 locally (`clang`, `lld`, `mold`, `cmake`, `pkgconf`,
   `openssl-dev`, `sqlite-dev`, Node 24); CI runs on `ubuntu-latest` with
   `build-essential`, `clang`, `cmake`, `pkg-config`, `libssl-dev`,
-  `libfontconfig1` and `fonts-dejavu-core`, plus Node 22 and `tree-sitter-cli`
-  (`npm install -g tree-sitter-cli`) because ggsql's `tree-sitter-ggsql` build
-  script regenerates its parser.
+  `libfontconfig1` and `fonts-dejavu-core`, plus Node 22.
+- `.cargo/config.toml` forces `GGSQL_SKIP_GENERATE=1`, so ggsql uses its
+  pre-generated tree-sitter parser and `tree-sitter-cli` is not required.
+  `crates/dash-python/rust-toolchain.toml`,
+  `crates/dash-python/.cargo/config.toml` and
+  `crates/dash-python/skills/q2dash-dashboard/SKILL.md` mirror the root files
+  so maturin can include them at their expected paths in the source
+  distribution (sdists build with `GGSQL_SKIP_GENERATE=1` even when
+  `tree-sitter-cli` is absent). Keep those mirror copies in sync when changing
+  the root files.
 
 ## CI and coverage
 
