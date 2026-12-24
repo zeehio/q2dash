@@ -14,7 +14,7 @@ use ggsql::reader::{Reader, SqliteReader};
 use serde::{Deserialize, Serialize};
 
 /// Snapshot format version written by this crate.
-pub const SNAPSHOT_FORMAT: u32 = 1;
+pub const SNAPSHOT_FORMAT: u32 = 2;
 /// Directory (relative to the dashboard QMD) holding schema snapshots.
 pub const SNAPSHOT_DIR: &str = ".q2dash/schema";
 
@@ -24,7 +24,7 @@ pub struct SnapshotSource {
     pub name: String,
     /// Connection URI with credentials masked (placeholders like `${VAR}` may
     /// remain in the scheme/host part, but no secret values are stored).
-    pub reader: String,
+    pub ggsql_uri: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -339,7 +339,7 @@ mod tests {
             format: SNAPSHOT_FORMAT,
             source: SnapshotSource {
                 name: "warehouse".into(),
-                reader: "databricks://host".into(),
+                ggsql_uri: "databricks://host".into(),
                 catalog: None,
                 schema: None,
             },

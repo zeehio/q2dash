@@ -85,9 +85,9 @@ impl Project {
         fs::create_dir_all(&dir).unwrap();
         let init_sql = dir.join("init.sql");
         fs::write(&init_sql, INIT_SQL).unwrap();
-        let local_yaml = "  local: { reader: \"sqlite://:memory:\" }";
-        let warehouse_live_yaml = "  warehouse: { reader: \"sqlite://:memory:\" }";
-        let warehouse_remote_yaml = "  warehouse: { reader: \"databricks://token:${Q2_DASH_TEST_UNSET_TOKEN}@example.invalid/sql/1.0/warehouses/abc?catalog=main&schema=retail\" }";
+        let local_yaml = "  local: { ggsql_uri: \"sqlite://:memory:\" }";
+        let warehouse_live_yaml = "  warehouse: { ggsql_uri: \"sqlite://:memory:\" }";
+        let warehouse_remote_yaml = "  warehouse: { ggsql_uri: \"databricks://token:${Q2_DASH_TEST_UNSET_TOKEN}@example.invalid/sql/1.0/warehouses/abc?catalog=main&schema=retail\" }";
         let local_qmd = dir.join("local.qmd");
         let warehouse_live_qmd = dir.join("warehouse_live.qmd");
         let warehouse_remote_qmd = dir.join("warehouse_remote.qmd");
@@ -128,7 +128,7 @@ fn describe_dashboard_summarizes_declarations_and_components() {
     assert_eq!(result["ok"], true);
     assert_eq!(result["title"], "MCP Test");
     assert_eq!(result["sources"][0]["name"], "local");
-    assert_eq!(result["sources"][0]["reader"], "sqlite://:memory:");
+    assert_eq!(result["sources"][0]["ggsql_uri"], "sqlite://:memory:");
     assert_eq!(result["models"]["sales"]["filter_by"][0], "region_pick");
     assert_eq!(result["selections"]["region_pick"]["from"], "trend");
     assert_eq!(result["params"]["region"]["type"], "select");
@@ -219,7 +219,7 @@ fn offline_validation_uses_snapshot_then_reports_unavailable() {
     assert_eq!(captured["columns"], 3);
     let snapshot_text = fs::read_to_string(&snapshot_path).unwrap();
     assert!(snapshot_text.contains("fct_orders"));
-    assert!(snapshot_text.contains("\"format\": 1"));
+    assert!(snapshot_text.contains("\"format\": 2"));
     assert!(!snapshot_text.contains("Q2_DASH_TEST_UNSET_TOKEN"));
 
     // Remote source is unreachable; validation now falls back to the snapshot.
@@ -237,7 +237,7 @@ fn offline_validation_uses_snapshot_then_reports_unavailable() {
     fs::write(
         &remote_bad,
         dashboard_source(
-            "  warehouse: { reader: \"databricks://token:${Q2_DASH_TEST_UNSET_TOKEN}@example.invalid/sql/1.0/warehouses/abc?catalog=main&schema=retail\" }",
+            "  warehouse: { ggsql_uri: \"databricks://token:${Q2_DASH_TEST_UNSET_TOKEN}@example.invalid/sql/1.0/warehouses/abc?catalog=main&schema=retail\" }",
             BAD_SQL,
         ),
     )

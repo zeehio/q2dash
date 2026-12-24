@@ -1542,7 +1542,7 @@ mod tests {
         let qmd = r#"---
 title: Wheel App
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 ---
 ::: {.tabs}
 ::: {.tab id="overview" title="Overview"}
@@ -1672,7 +1672,7 @@ params:
         let qmd = r#"---
 title: Grid Retail
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 params:
   region:
     type: select

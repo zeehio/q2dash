@@ -17,13 +17,13 @@ without Markdown escaping. The body is walked into a layout tree.
 
 ### `sources`
 
-Named connections. `reader` is a connection URI understood by ggsql
+Named connections. `ggsql_uri` is a connection URI understood by ggsql
 (`duckdb://`, `sqlite://`, `databricks://`, `postgres://`, ...).
 
 ```yaml
 sources:
   uc:
-    reader: "databricks://token:$DATABRICKS_TOKEN@host/sql/1.0/warehouses/abc?catalog=main&schema=retail"
+    ggsql_uri: "databricks://token:$DATABRICKS_TOKEN@host/sql/1.0/warehouses/abc?catalog=main&schema=retail"
     catalog: main
     schema: retail
 ```
@@ -323,7 +323,7 @@ parameter queries and component SQL before rendering.
 title: "Retail · Unity Catalog"
 sources:
   uc:
-    reader: "databricks://token:$DATABRICKS_TOKEN@host/sql/1.0/warehouses/abc?catalog=main&schema=retail"
+    ggsql_uri: "databricks://token:$DATABRICKS_TOKEN@host/sql/1.0/warehouses/abc?catalog=main&schema=retail"
 dimensions:
   week: { from: "date_trunc('WEEK', order_date)" }
   region: { from: "region" }

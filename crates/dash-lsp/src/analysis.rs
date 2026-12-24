@@ -288,7 +288,7 @@ pub fn analyze(
             (
                 "local".to_string(),
                 dash_ir::Source {
-                    reader: "sqlite://:memory:".to_string(),
+                    ggsql_uri: "sqlite://:memory:".to_string(),
                     catalog: None,
                     schema: None,
                 },
@@ -296,14 +296,14 @@ pub fn analyze(
         });
     let cache_key = format!(
         "{}|{}|{}|{}",
-        redact_uri(&source.reader),
+        redact_uri(&source.ggsql_uri),
         source.catalog.as_deref().unwrap_or(""),
         source.schema.as_deref().unwrap_or(""),
         init_sql.unwrap_or(""),
     );
     let static_report = dash_semantics::validate(&dashboard);
 
-    let live = UriReader::open_with_env(&source.reader, &BTreeMap::new()).and_then(|reader| {
+    let live = UriReader::open_with_env(&source.ggsql_uri, &BTreeMap::new()).and_then(|reader| {
         run_init_sql(&reader, init_sql).map_err(dash_exec::ExecError::Reader)?;
         Ok(reader)
     });
@@ -319,7 +319,7 @@ pub fn analyze(
                 None => {
                     let snapshot_source = SnapshotSource {
                         name: source_name.clone(),
-                        reader: redact_uri(&source.reader),
+                        ggsql_uri: redact_uri(&source.ggsql_uri),
                         catalog: source.catalog.clone(),
                         schema: source.schema.clone(),
                     };

@@ -83,7 +83,7 @@
   client, keeps the last good render behind a diagnostic overlay on invalid
   edits, and carries parameters/selections across reloads when they still
   apply. **Server-backed interactivity done.**
-- `crates/dash-schema`: schema-aware validation against the live reader:
+- `crates/dash-schema`: schema-aware validation against the live ggsql_uri:
   zero-row probes (`SELECT * FROM (<sql>) alias WHERE 1 = 0`) validate model
   SQL, selection dimension expressions against filtered models, metric
   expressions, parameter choice queries, and component ggsql/SQL queries

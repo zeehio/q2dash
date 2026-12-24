@@ -165,7 +165,7 @@ fn sidebar_input_order(dashboard: &Dashboard) -> Vec<String> {
     out
 }
 
-/// Build the dashboard's JSON view (no secrets: source readers are passed
+/// Build the dashboard's JSON view (no secrets: ggsql URIs are passed
 /// through `safe_reader_display`).
 pub fn dashboard_view(dashboard: &Dashboard) -> Value {
     let layout = grid_layout(dashboard);
@@ -182,11 +182,11 @@ pub fn dashboard_view(dashboard: &Dashboard) -> Value {
     let source = active_source(dashboard).map(|(name, source)| {
         json!({
             "name": name,
-            "reader": safe_reader_display(&source.reader),
-            "reader_template": redact_source_for_form(&source.reader),
+            "ggsql_uri": safe_reader_display(&source.ggsql_uri),
+            "ggsql_uri_template": redact_source_for_form(&source.ggsql_uri),
             "catalog": source.catalog,
             "schema": source.schema,
-            "placeholders": env_placeholders(&source.reader),
+            "placeholders": env_placeholders(&source.ggsql_uri),
         })
     });
     let inputs: Vec<Value> = sidebar_input_order(dashboard)

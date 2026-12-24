@@ -75,7 +75,7 @@ const DASH_CODES: &[(&str, &str)] = &[
         "Selection source component does not exist",
     ),
     ("selection_unused", "Selection is not consumed by any model"),
-    ("source_empty_reader", "Source reader URI is empty"),
+    ("source_empty_ggsql_uri", "Source ggsql URI is empty"),
     ("table_missing_tabulate", "Table query lacks TABULATE"),
     (
         "grid_placement_missing",

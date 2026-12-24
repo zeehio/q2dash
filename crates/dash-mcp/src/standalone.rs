@@ -85,10 +85,10 @@ pub fn export_dashboard_with_options(
     let dashboard = parsed.dashboard.clone();
     let (name, resolved_source) = resolve_source(&dashboard, options.source.as_deref())?;
     let init_sql_text = read_init_sql(options.init_sql.as_deref())?;
-    let reader = match UriReader::open_with_env(&resolved_source.reader, &options.credentials) {
+    let reader = match UriReader::open_with_env(&resolved_source.ggsql_uri, &options.credentials) {
         Ok(reader) => reader,
         Err(error) => {
-            let mut message = sanitize_error(&error.to_string(), &resolved_source.reader);
+            let mut message = sanitize_error(&error.to_string(), &resolved_source.ggsql_uri);
             for value in options.credentials.values() {
                 if value.len() >= 3 {
                     message = message.replace(value, "***");

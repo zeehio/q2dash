@@ -42,13 +42,13 @@ a Shiny app.
 
 ### Source
 
-A named connection. `reader` is a ggsql connection string:
+A named connection. `ggsql_uri` is a ggsql connection string:
 
 ```yaml
 local:
-  reader: "sqlite://:memory:"
+  ggsql_uri: "sqlite://:memory:"
 uc:
-  reader: "databricks://token:${DATABRICKS_TOKEN}@${DATABRICKS_HOST}/sql/1.0/warehouses/<id>?catalog=main&schema=retail"
+  ggsql_uri: "databricks://token:${DATABRICKS_TOKEN}@${DATABRICKS_HOST}/sql/1.0/warehouses/<id>?catalog=main&schema=retail"
 # or postgres://user:${PGPASSWORD}@host:5432/db, snowflake://..., odbc://DSN=..., ...
 ```
 

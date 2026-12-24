@@ -622,7 +622,7 @@ function renderSourcePanel() {
   } else {
     const parts = [];
     parts.push(`<div><span class="source-name">${escapeHtml(source.name)}</span>${source.catalog ? ` <span class="type-badge">catalog ${escapeHtml(source.catalog)}</span>` : ""}${source.schema ? ` <span class="type-badge">schema ${escapeHtml(source.schema)}</span>` : ""}</div>`);
-    parts.push(`<div class="source-reader">${escapeHtml(source.reader || "")}</div>`);
+    parts.push(`<div class="source-reader">${escapeHtml(source.ggsql_uri || "")}</div>`);
     host.innerHTML = parts.join("");
   }
   const statuses = state.credentialStatus || [];
@@ -1265,13 +1265,13 @@ function openSourceDialog() {
   const source = state.view && state.view.source;
   let backend = "sqlite";
   let initial = {};
-  if (source && source.reader) {
-    if (source.reader.startsWith("sqlite://")) {
+  if (source && source.ggsql_uri) {
+    if (source.ggsql_uri.startsWith("sqlite://")) {
       backend = "sqlite";
-      initial = { file: source.reader.slice("sqlite://".length) };
+      initial = { file: source.ggsql_uri.slice("sqlite://".length) };
     } else {
       backend = "custom";
-      initial = { uri: source.reader_template || source.reader };
+      initial = { uri: source.ggsql_uri_template || source.ggsql_uri };
     }
   }
   $("#source-backend").value = backend;
@@ -1335,7 +1335,7 @@ async function saveSourceForm() {
   const result = await applyOp({
     op: "set_source",
     name: "local",
-    reader: build.body.reader,
+    ggsql_uri: build.body.ggsql_uri,
     catalog: build.body.catalog || null,
     schema: build.body.schema || null,
   });

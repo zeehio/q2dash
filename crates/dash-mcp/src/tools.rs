@@ -176,10 +176,10 @@ fn mask_uris_in_text(text: &str) -> String {
 pub(crate) fn source_summary(name: &str, source: &Source) -> Value {
     json!({
         "name": name,
-        "reader": redact_uri(&source.reader),
+        "ggsql_uri": redact_uri(&source.ggsql_uri),
         "catalog": source.catalog,
         "schema": source.schema,
-        "required_env": env_placeholders(&source.reader),
+        "required_env": env_placeholders(&source.ggsql_uri),
     })
 }
 
@@ -189,7 +189,7 @@ pub fn all_sources(dashboard: &Dashboard) -> Vec<(String, Source)> {
         return vec![(
             DEFAULT_SOURCE_NAME.to_string(),
             Source {
-                reader: DEFAULT_SOURCE_URI.to_string(),
+                ggsql_uri: DEFAULT_SOURCE_URI.to_string(),
                 catalog: None,
                 schema: None,
             },
@@ -272,8 +272,8 @@ pub(crate) fn run_init_sql(reader: &dyn Reader, init_sql: Option<&str>) -> Resul
 }
 
 pub(crate) fn open_source_reader(source: &Source) -> Result<UriReader, String> {
-    UriReader::open_with_env(&source.reader, &BTreeMap::new())
-        .map_err(|err| sanitize_error(&err.to_string(), &source.reader))
+    UriReader::open_with_env(&source.ggsql_uri, &BTreeMap::new())
+        .map_err(|err| sanitize_error(&err.to_string(), &source.ggsql_uri))
 }
 
 pub(crate) fn diagnostics_payload(
@@ -1131,7 +1131,7 @@ pub fn capture_schema_snapshot(
     run_init_sql(&reader, init_sql_text.as_deref())?;
     let snapshot_source = SnapshotSource {
         name: name.clone(),
-        reader: redact_uri(&resolved.reader),
+        ggsql_uri: redact_uri(&resolved.ggsql_uri),
         catalog: catalog
             .map(str::to_string)
             .or_else(|| resolved.catalog.clone()),

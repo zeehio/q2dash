@@ -992,7 +992,7 @@ mod tests {
     const QMD_HEAD: &str = r#"---
 title: "Preview TITLE"
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 dimensions:
   region: { from: "region" }
 params:

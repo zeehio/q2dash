@@ -934,7 +934,7 @@ mod tests {
     const QMD: &str = r#"---
 title: "Retail"
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 dimensions:
   week: { from: "week" }
   region: { from: "region" }
@@ -1075,7 +1075,7 @@ TABULATE region, category, revenue
         let qmd = r#"---
 title: "Grid serve"
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 params:
   region:
     type: select

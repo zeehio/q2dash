@@ -3,7 +3,7 @@ title: "Retail"
 subtitle: "Declarative dashboard rendered by q2dash"
 sources:
   local:
-    reader: "sqlite://:memory:"
+    ggsql_uri: "sqlite://:memory:"
 dimensions:
   week: { from: "replace(week, '-', '/')" }
   region: { from: "region" }

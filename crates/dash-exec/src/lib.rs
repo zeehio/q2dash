@@ -497,7 +497,7 @@ pub fn open_dashboard_reader_with_env(
         .sources
         .values()
         .next()
-        .map(|source| source.reader.as_str())
+        .map(|source| source.ggsql_uri.as_str())
         .unwrap_or("sqlite://:memory:");
     UriReader::open_with_env(uri, credentials)
 }
@@ -1034,7 +1034,7 @@ mod tests {
     const QMD: &str = r#"---
 title: "Retail"
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 dimensions:
   week: { from: "week" }
   region: { from: "region" }

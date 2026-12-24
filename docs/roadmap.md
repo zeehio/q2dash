@@ -227,7 +227,7 @@
   `validate_dashboard`, `render_dashboard`, `plan_dashboard`,
   `describe_source`, `describe_table`, `capture_schema_snapshot` and
   `search_choices`. No arbitrary SQL tool; no credential arguments.
-- [x] Schema snapshots (`.q2dash/schema/<source>.json`, `format: 1`) with
+- [x] Schema snapshots (`.q2dash/schema/<source>.json`, `format: 2`) with
   redacted connection URIs and no secrets; live-first with snapshot fallback
   and explicit `reachable`/`cached`/`unavailable` statuses. Offline validation
   probes an in-memory SQLite schema built from the snapshot and reports only

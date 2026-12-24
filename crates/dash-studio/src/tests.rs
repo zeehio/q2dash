@@ -65,7 +65,7 @@ fn assert_no_overlap(placements: &[(String, GridPlacement)]) {
 const GRID_STARTER: &str = r#"---
 title: "Grid"
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 params:
   region:
     type: select
@@ -633,7 +633,7 @@ fn csv_source_import_renders_through_the_studio_canvas() {
     let qmd = r#"---
 title: "Imported"
 sources:
-  local: { reader: "sqlite://data/source.sqlite" }
+  local: { ggsql_uri: "sqlite://data/source.sqlite" }
 ---
 ::: {.tabs}
 ::: {.tab id="overview" title="Overview"}
@@ -652,7 +652,7 @@ SELECT region, revenue FROM sales_data VISUALISE region AS x, revenue AS y DRAW 
     let qmd = qmd::apply_operation(
         qmd,
         &root,
-        &json!({"op": "set_source", "name": "local", "reader": outcome.source_uri}),
+        &json!({"op": "set_source", "name": "local", "ggsql_uri": outcome.source_uri}),
     )
     .unwrap();
     let response = state.render_draft(&qmd);
@@ -678,7 +678,7 @@ fn source_forms_build_placeholder_uris_and_never_persist_secrets() {
     }))
     .unwrap();
     let built = sources::build_source(&form).unwrap();
-    assert_eq!(built.reader, "sqlite://data/demo.sqlite");
+    assert_eq!(built.ggsql_uri, "sqlite://data/demo.sqlite");
     assert!(built.placeholders.is_empty());
     let db_path = root.join("data/demo.sqlite");
     fs::create_dir_all(db_path.parent().unwrap()).unwrap();
@@ -698,7 +698,7 @@ fn source_forms_build_placeholder_uris_and_never_persist_secrets() {
     .unwrap();
     let built = sources::build_source(&databricks).unwrap();
     assert_eq!(
-        built.reader,
+        built.ggsql_uri,
         "databricks://token:${MY_DATABRICKS_TOKEN}@dbc.example.com/sql/1.0/warehouses/abc?catalog=main&schema=retail"
     );
     assert_eq!(built.placeholders, vec!["MY_DATABRICKS_TOKEN"]);
@@ -727,11 +727,15 @@ fn source_forms_build_placeholder_uris_and_never_persist_secrets() {
         .unwrap();
         let built = sources::build_source(&form).unwrap();
         assert!(
-            built.reader.starts_with(expected_start),
+            built.ggsql_uri.starts_with(expected_start),
             "{backend}: {}",
-            built.reader
+            built.ggsql_uri
         );
-        assert!(built.reader.contains("${"), "{backend}: {}", built.reader);
+        assert!(
+            built.ggsql_uri.contains("${"),
+            "{backend}: {}",
+            built.ggsql_uri
+        );
     }
     let odbc: SourceForm = serde_json::from_value(json!({
         "backend": "odbc",
@@ -740,7 +744,7 @@ fn source_forms_build_placeholder_uris_and_never_persist_secrets() {
     }))
     .unwrap();
     let built = sources::build_source(&odbc).unwrap();
-    assert!(built.reader.starts_with("odbc://Driver={ODBC Driver 18 for SQL Server};Server=sql.example.com;Database=warehouse;Uid=analyst;Pwd=${ODBC_PASSWORD}"), "{}", built.reader);
+    assert!(built.ggsql_uri.starts_with("odbc://Driver={ODBC Driver 18 for SQL Server};Server=sql.example.com;Database=warehouse;Uid=analyst;Pwd=${ODBC_PASSWORD}"), "{}", built.ggsql_uri);
     let custom_bad: SourceForm = serde_json::from_value(json!({
         "backend": "custom", "fields": {"uri": "postgres://user:literal-secret@host/db"}
     }))
@@ -800,7 +804,7 @@ fn render_requires_credentials_and_never_leaks_secrets() {
     let qmd = r#"---
 title: "Creds"
 sources:
-  local: { reader: "sqlite://${STUDIO_DB_PATH}" }
+  local: { ggsql_uri: "sqlite://${STUDIO_DB_PATH}" }
 ---
 ::: {.tabs}
 ::: {.tab id="overview" title="Overview"}
@@ -996,7 +1000,7 @@ fn json_body(body: &str) -> Value {
 const HTTP_QMD: &str = r#"---
 title: "HTTP Demo"
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 params:
   region:
     type: select
@@ -1238,7 +1242,7 @@ fn http_api_serves_spa_renders_draft_and_handles_edits_save_and_credentials() {
     assert_eq!(status, 200, "{build_body}");
     let built = json_body(&build_body);
     assert_eq!(
-        built["reader"],
+        built["ggsql_uri"],
         "postgres://analyst:${PGPASSWORD}@db.example.com:5432/warehouse"
     );
 
@@ -1338,8 +1342,8 @@ fn disconnected_source_falls_back_to_schema_snapshot_for_autocomplete() {
     fs::write(
         schema_dir.join("local.json"),
         r#"{
-          "format": 1,
-          "source": {"name": "local", "reader": "sqlite://${STUDIO_SNAPSHOT_DB}"},
+          "format": 2,
+          "source": {"name": "local", "ggsql_uri": "sqlite://${STUDIO_SNAPSHOT_DB}"},
           "captured_at": "2026-12-23T00:00:00Z",
           "tables": [
             {"name": "orders", "columns": [{"name": "region", "data_type": "TEXT"}, {"name": "revenue", "data_type": "REAL"}]},
@@ -1351,7 +1355,7 @@ fn disconnected_source_falls_back_to_schema_snapshot_for_autocomplete() {
     let qmd = r#"---
 title: "Offline"
 sources:
-  local: { reader: "sqlite://${STUDIO_SNAPSHOT_DB}" }
+  local: { ggsql_uri: "sqlite://${STUDIO_SNAPSHOT_DB}" }
 ---
 ::: {.tabs}
 ::: {.tab id="overview" title="Overview"}

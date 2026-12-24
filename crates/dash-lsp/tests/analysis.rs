@@ -48,7 +48,7 @@ metrics:
     )
 }
 
-const LOCAL_SOURCE: &str = "  local: { reader: \"sqlite://:memory:\" }";
+const LOCAL_SOURCE: &str = "  local: { ggsql_uri: \"sqlite://:memory:\" }";
 const GOOD_SQL: &str = "SELECT week, region, revenue FROM fct_orders";
 const BAD_SQL: &str = "SELECT week, region, missing_column AS revenue FROM fct_orders";
 
@@ -164,7 +164,7 @@ fn parse_errors_become_file_start_diagnostics() {
 fn unreachable_source_uses_cached_snapshot_then_static_only() {
     let dir = temp_dir("snapshot");
     let path = dir.join("dashboard.qmd");
-    let remote = "  warehouse: { reader: \"databricks://token:${Q2DASH_LSP_TEST_UNSET_TOKEN}@example.invalid/sql/1.0/warehouses/abc?catalog=main&schema=retail\" }";
+    let remote = "  warehouse: { ggsql_uri: \"databricks://token:${Q2DASH_LSP_TEST_UNSET_TOKEN}@example.invalid/sql/1.0/warehouses/abc?catalog=main&schema=retail\" }";
     let mut cache = WorkerCache::new();
     let uri = format!("file://{}", path.display());
 
@@ -186,10 +186,10 @@ fn unreachable_source_uses_cached_snapshot_then_static_only() {
 
     // Write a schema snapshot; offline analysis now reports cached status.
     let snapshot = json!({
-        "format": 1,
+        "format": 2,
         "source": {
             "name": "warehouse",
-            "reader": "databricks://***@example.invalid/sql/1.0/warehouses/abc?catalog=main&schema=retail",
+            "ggsql_uri": "databricks://***@example.invalid/sql/1.0/warehouses/abc?catalog=main&schema=retail",
             "catalog": "main",
             "schema": "retail"
         },

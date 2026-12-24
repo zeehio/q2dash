@@ -24,7 +24,7 @@ fn sqlite_boxplot_renders_without_math_functions() {
     let qmd = r#"---
 title: "Boxplot"
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 ---
 
 ```{ggsql}

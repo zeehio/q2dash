@@ -136,11 +136,11 @@ impl<'a> Validator<'a> {
 
     fn check_sources(&mut self) {
         for (name, source) in &self.dashboard.frontmatter.sources {
-            if source.reader.trim().is_empty() {
+            if source.ggsql_uri.trim().is_empty() {
                 self.error(
-                    "source_empty_reader",
-                    format!("sources.{name}.reader"),
-                    "source reader URI must not be empty",
+                    "source_empty_ggsql_uri",
+                    format!("sources.{name}.ggsql_uri"),
+                    "source ggsql_uri must not be empty",
                 );
             }
         }
@@ -886,7 +886,7 @@ mod tests {
         fm.sources.insert(
             "uc".into(),
             Source {
-                reader:
+                ggsql_uri:
                     "databricks://token:x@host/sql/1.0/warehouses/abc?catalog=main&schema=retail"
                         .into(),
                 catalog: Some("main".into()),

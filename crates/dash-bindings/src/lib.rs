@@ -422,7 +422,7 @@ mod tests {
     const QMD: &str = r#"---
 title: "Retail"
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 dimensions:
   week: { from: "week" }
   region: { from: "region" }
@@ -632,7 +632,7 @@ INSERT INTO genes VALUES ('TP53'),('BRCA1'),('BRCA2');
             .sources
             .get_mut("local")
             .unwrap()
-            .reader = "sqlite://${VIEWER_DB}".into();
+            .ggsql_uri = "sqlite://${VIEWER_DB}".into();
         let dashboard_json = serde_json::to_string(&dashboard).unwrap();
         let response: Value = serde_json::from_str(&create(
             &dashboard_json,

@@ -29,7 +29,7 @@ q2dash-lsp --help
 The server is normally launched by an editor. Options:
 
 - `--init-sql FILE` — SQL executed before schema probes/table discovery, needed
-  for in-memory SQLite dashboards (`reader: "sqlite://:memory:"`).
+  for in-memory SQLite dashboards (`ggsql_uri: "sqlite://:memory:"`).
 - `initializationOptions.initSql` — alternative to the flag, resolved relative
   to the workspace root when not absolute.
 

@@ -398,7 +398,7 @@ impl StudioState {
                 .unwrap_or_default()
         };
         let source_uri = active_source(&dashboard)
-            .map(|(_, source)| source.reader)
+            .map(|(_, source)| source.ggsql_uri)
             .unwrap_or_else(|| sources::DEFAULT_SOURCE_URI.to_string());
         let missing: Vec<String> = required
             .iter()
@@ -672,10 +672,10 @@ fn source_summary(dashboard: &Dashboard) -> Value {
     match active_source(dashboard) {
         Some((name, source)) => json!({
             "name": name,
-            "reader": safe_reader_display(&source.reader),
+            "ggsql_uri": safe_reader_display(&source.ggsql_uri),
             "catalog": source.catalog,
             "schema": source.schema,
-            "placeholders": env_placeholders(&source.reader),
+            "placeholders": env_placeholders(&source.ggsql_uri),
         }),
         None => Value::Null,
     }
@@ -1118,7 +1118,7 @@ pub fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<StudioState>>) 
                     200,
                     &json!({
                         "ok": true,
-                        "reader": safe_reader_display(&built.reader),
+                        "ggsql_uri": safe_reader_display(&built.ggsql_uri),
                         "env_var": built.env_var,
                         "catalog": built.catalog,
                         "schema": built.schema,
@@ -1211,7 +1211,7 @@ pub fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<StudioState>>) 
                     let op = json!({
                         "op": "set_source",
                         "name": DEFAULT_SOURCE_NAME,
-                        "reader": outcome.source_uri,
+                        "ggsql_uri": outcome.source_uri,
                     });
                     match qmd::apply_operation(text, &guard.root, &op) {
                         Ok(new_text) => json_response(
@@ -1221,7 +1221,7 @@ pub fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<StudioState>>) 
                                 "ok": true,
                                 "text": new_text,
                                 "imported": outcome.imported,
-                                "source": { "name": DEFAULT_SOURCE_NAME, "reader": outcome.source_uri },
+                                "source": { "name": DEFAULT_SOURCE_NAME, "ggsql_uri": outcome.source_uri },
                             }),
                         ),
                         Err(error) => {

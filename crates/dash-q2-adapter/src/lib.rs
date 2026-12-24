@@ -693,7 +693,7 @@ mod tests {
 title: "Retail demo"
 sources:
   uc:
-    reader: "databricks://token:x@host/sql/1.0/warehouses/abc?catalog=main&schema=retail"
+    ggsql_uri: "databricks://token:x@host/sql/1.0/warehouses/abc?catalog=main&schema=retail"
 dimensions:
   week:
     from: "date_trunc('WEEK', order_date)"
@@ -988,7 +988,7 @@ params:
             Some("Retail (multi-file)")
         );
         assert_eq!(
-            dashboard.frontmatter.sources["local"].reader,
+            dashboard.frontmatter.sources["local"].ggsql_uri,
             "sqlite://:memory:"
         );
         assert!(dashboard.frontmatter.dimensions.contains_key("week"));

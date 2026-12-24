@@ -221,7 +221,7 @@ fn set_title(text: &str, op: &serde_json::Value) -> Result<String, String> {
 }
 
 fn set_source(text: &str, op: &serde_json::Value) -> Result<String, String> {
-    let reader = required_string(op, "reader")?;
+    let reader = required_string(op, "ggsql_uri")?;
     let name = op
         .get("name")
         .and_then(serde_json::Value::as_str)
@@ -230,7 +230,7 @@ fn set_source(text: &str, op: &serde_json::Value) -> Result<String, String> {
         .unwrap_or(DEFAULT_SOURCE_NAME)
         .to_string();
     let mut source = Mapping::new();
-    source.insert(key("reader"), Yaml::String(reader));
+    source.insert(key("ggsql_uri"), Yaml::String(reader));
     insert_opt_string(&mut source, "catalog", op.get("catalog"));
     insert_opt_string(&mut source, "schema", op.get("schema"));
     mutate_frontmatter(text, |map| {

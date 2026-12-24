@@ -2093,7 +2093,7 @@ mod tests {
 title: "Retail"
 sources:
   local:
-    reader: "sqlite://:memory:"
+    ggsql_uri: "sqlite://:memory:"
 dimensions:
   week: { from: "week" }
   region: { from: "region" }
@@ -3009,7 +3009,7 @@ typography:
 title: "Grid dashboard"
 sources:
   local:
-    reader: "sqlite://:memory:"
+    ggsql_uri: "sqlite://:memory:"
 params:
   region:
     type: select

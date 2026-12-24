@@ -227,7 +227,7 @@ pub fn open_dashboard_reader(
     credentials: &BTreeMap<String, String>,
 ) -> Result<UriReader, String> {
     let uri = active_source(dashboard)
-        .map(|(_, source)| source.reader.clone())
+        .map(|(_, source)| source.ggsql_uri.clone())
         .unwrap_or_else(|| DEFAULT_SOURCE_URI.to_string());
     let resolved = resolve_reader_uri(&uri, root);
     UriReader::open_with_env(&resolved, credentials).map_err(|err| err.to_string())
@@ -244,7 +244,7 @@ pub fn active_source(dashboard: &Dashboard) -> Option<(String, Source)> {
 /// Credential placeholders required by the active source.
 pub fn required_credentials(dashboard: &Dashboard) -> Vec<String> {
     active_source(dashboard)
-        .map(|(_, source)| env_placeholders(&source.reader))
+        .map(|(_, source)| env_placeholders(&source.ggsql_uri))
         .unwrap_or_default()
 }
 
@@ -355,11 +355,11 @@ fn default_env_var(backend: &str) -> &'static str {
 /// Result of building a source URI from a structured form.
 #[derive(Debug, Clone)]
 pub struct BuiltSource {
-    pub reader: String,
+    pub ggsql_uri: String,
     pub env_var: Option<String>,
     pub catalog: Option<String>,
     pub schema: Option<String>,
-    /// Placeholder names referenced by `reader`.
+    /// Placeholder names referenced by `ggsql_uri`.
     pub placeholders: Vec<String>,
 }
 
@@ -554,7 +554,7 @@ pub fn build_source(form: &SourceForm) -> Result<BuiltSource, String> {
     };
     let placeholders = env_placeholders(&reader);
     Ok(BuiltSource {
-        reader,
+        ggsql_uri: reader,
         env_var,
         catalog,
         schema,
@@ -596,14 +596,14 @@ pub fn test_source(
         .filter(|name| !local_creds.contains_key(*name) && std::env::var(*name).is_err())
         .cloned()
         .collect();
-    let display = safe_reader_display(&built.reader);
+    let display = safe_reader_display(&built.ggsql_uri);
     if !missing.is_empty() {
         return json!({
             "ok": false,
             "connection_required": true,
             "message": format!("missing credentials: {}", missing.join(", ")),
             "missing_credentials": missing,
-            "reader": display,
+            "ggsql_uri": display,
             "env_var": built.env_var,
             "placeholders": built.placeholders,
             "catalog": built.catalog,
@@ -611,7 +611,7 @@ pub fn test_source(
             "status": "connection_required",
         });
     }
-    let resolved = resolve_reader_uri(&built.reader, root);
+    let resolved = resolve_reader_uri(&built.ggsql_uri, root);
     let probe = UriReader::open_with_env(&resolved, &local_creds)
         .map_err(|err| err.to_string())
         .and_then(|reader| execute_probe(&reader));
@@ -620,7 +620,7 @@ pub fn test_source(
             "ok": true,
             "status": "reachable",
             "message": "Connection successful",
-            "reader": display,
+            "ggsql_uri": display,
             "env_var": built.env_var,
             "placeholders": built.placeholders,
             "catalog": built.catalog,
@@ -628,13 +628,13 @@ pub fn test_source(
         }),
         Err(error) => {
             let extra: Vec<String> = secret.map(str::to_string).into_iter().collect();
-            let message = sanitize_error(&error, &built.reader, &local_creds, &extra);
+            let message = sanitize_error(&error, &built.ggsql_uri, &local_creds, &extra);
             json!({
                 "ok": false,
                 "status": "unreachable",
                 "connection_required": true,
                 "message": format!("Connection failed: {message}"),
-                "reader": display,
+                "ggsql_uri": display,
                 "env_var": built.env_var,
                 "placeholders": built.placeholders,
                 "catalog": built.catalog,

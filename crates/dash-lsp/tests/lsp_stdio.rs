@@ -18,7 +18,7 @@ INSERT INTO fct_orders VALUES ('2026-01-05', 'North', 100), ('2026-01-12', 'Sout
 const DASHBOARD: &str = r#"---
 title: "LSP Test"
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 dimensions:
   region: { from: "region" }
 params:

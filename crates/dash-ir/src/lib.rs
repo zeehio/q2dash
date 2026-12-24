@@ -70,7 +70,7 @@ pub struct Dashboard {
 pub struct Source {
     /// Connection URI understood by ggsql, e.g.
     /// `databricks://token:...@host/sql/1.0/warehouses/id?catalog=main&schema=retail`.
-    pub reader: String,
+    pub ggsql_uri: String,
     #[serde(default)]
     pub catalog: Option<String>,
     #[serde(default)]
@@ -347,7 +347,7 @@ mod tests {
         let json = serde_json::json!({
             "title": "Retail",
             "sources": {
-                "uc": { "reader": "databricks://token:x@host/sql/1.0/warehouses/abc?catalog=main&schema=retail" }
+                "uc": { "ggsql_uri": "databricks://token:x@host/sql/1.0/warehouses/abc?catalog=main&schema=retail" }
             },
             "dimensions": { "week": { "from": "date_trunc('WEEK', order_date)" } },
             "params": {

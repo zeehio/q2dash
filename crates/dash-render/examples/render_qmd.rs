@@ -1,4 +1,4 @@
-//! Render any dashboard QMD using the reader URI declared in its `sources`.
+//! Render any dashboard QMD using the ggsql URI declared in its `sources`.
 //!
 //! Usage:
 //!   cargo run -p dash-render --example render_qmd -- path/to/dashboard.qmd [output.html] [--init-sql setup.sql]

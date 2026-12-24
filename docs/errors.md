@@ -31,7 +31,7 @@ diagnostics carry a `codeDescription.href` pointing at the anchors below.
 | `hover_cannot_filter` | A hover selection uses `self: filter` (hover is transient). |
 | `selection_missing_source` / `selection_unknown_source` | A selection has no source component or names a missing one. |
 | `selection_empty_dimensions` / `selection_unused` | A selection declares no dimensions / is not consumed by any model. |
-| `source_empty_reader` | A source has an empty reader URI. |
+| `source_empty_ggsql_uri` | A source has an empty ggsql URI. |
 | `dimension_empty_from` | A semantic dimension has no expression. |
 | `model_schema_error` / `metric_schema_error` | SQL does not validate against the live schema. |
 | `param_choices_schema_error` | A parameter choice query does not validate. |

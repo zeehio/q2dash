@@ -49,7 +49,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "metrics",
     "semantic",
 ];
-const SOURCE_FIELDS: &[&str] = &["reader", "catalog", "schema"];
+const SOURCE_FIELDS: &[&str] = &["ggsql_uri", "catalog", "schema"];
 const DIMENSION_FIELDS: &[&str] = &["from"];
 const PARAM_FIELDS: &[&str] = &[
     "label",
@@ -1605,7 +1605,7 @@ mod tests {
     const DASHBOARD: &str = r#"---
 title: "Completion Test"
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 dimensions:
   region: { from: "region" }
 params:

@@ -4,7 +4,7 @@ subtitle: "Body size, bill shape and species of Palmer Station penguins across i
 author: "Palmer Penguins Explorer"
 sources:
   penguins:
-    reader: "sqlite://penguins.sqlite"
+    ggsql_uri: "sqlite://penguins.sqlite"
 params:
   species:
     type: select

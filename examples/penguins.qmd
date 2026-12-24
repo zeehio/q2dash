@@ -3,7 +3,7 @@ title: "Palmer Penguins"
 subtitle: "344 penguins across three islands, 2007–2009 · embedded SQLite demo"
 sources:
   local:
-    reader: "sqlite://:memory:"
+    ggsql_uri: "sqlite://:memory:"
 dimensions:
   species: { from: "species" }
   island: { from: "island" }

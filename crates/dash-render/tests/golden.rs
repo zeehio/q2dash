@@ -13,7 +13,7 @@ use ggsql::reader::{Reader, SqliteReader};
 const QMD: &str = r#"---
 title: "Golden"
 sources:
-  local: { reader: "sqlite://:memory:" }
+  local: { ggsql_uri: "sqlite://:memory:" }
 dimensions:
   region: { from: "region" }
 params:

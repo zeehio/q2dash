@@ -208,14 +208,14 @@ q2dash snapshot path/to/dashboard.qmd
 #    --catalog C, --schema S, --init-sql seed.sql)
 ```
 
-Snapshot format (`format: 1`):
+Snapshot format (`format: 2`):
 
 ```json
 {
-  "format": 1,
+  "format": 2,
   "source": {
     "name": "warehouse",
-    "reader": "databricks://***@host/sql/1.0/warehouses/abc?catalog=main&schema=retail",
+    "ggsql_uri": "databricks://***@host/sql/1.0/warehouses/abc?catalog=main&schema=retail",
     "catalog": "main",
     "schema": "retail"
   },

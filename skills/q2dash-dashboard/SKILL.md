@@ -73,7 +73,7 @@ This Skill is a workflow guide on top of the `q2dash` MCP server (or the same
 ## Authoring reference (essentials)
 
 - **Frontmatter**: `title`, `subtitle`, `author`; `sources.<name>` with
-  `reader: <ggsql URI>`, optional `catalog`/`schema`; `dimensions.<name>: { from: <SQL expr> }`;
+  `ggsql_uri: <ggsql URI>`, optional `catalog`/`schema`; `dimensions.<name>: { from: <SQL expr> }`;
   `params.<name>: { type, default, choices | from, min, max, step, label, ... }`;
   `selections.<name>: { from: <component id>, on: click|brush|hover|row_click, dimensions: [...], mode, self, reset_on }`;
   `models.<name>: { sql, filter_by: [...], execution: {...} }`;
@@ -151,7 +151,7 @@ This Skill is a workflow guide on top of the `q2dash` MCP server (or the same
   `self: highlight` keeps source context while filtering other views.
 - **Brand**: `_brand.yml` next to the QMD feeds `--dash-*` CSS tokens.
 - **Secrets**: never write credentials or tokens in the QMD, YAML, snapshot or
-  docs. Use `${ENV_VAR}` placeholders in `reader` URIs; the process environment
+  docs. Use `${ENV_VAR}` placeholders in `ggsql_uri` URIs; the process environment
   (or per-viewer Shiny credentials) supplies values. Never ask the user to paste
   a secret into chat.
 
