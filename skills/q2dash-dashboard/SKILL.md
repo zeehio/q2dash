@@ -77,7 +77,9 @@ This Skill is a workflow guide on top of the `q2dash` MCP server (or the same
   `params.<name>: { type, default, choices | from, min, max, step, label, ... }`;
   `selections.<name>: { from: <component id>, on: click|brush|hover|row_click, dimensions: [...], mode, self, reset_on }`;
   `models.<name>: { sql, filter_by: [...], execution: {...} }`;
-  `metrics.<name>: { model, expr, format, label }`.
+  `metrics.<name>: { model, expr, format, label }` (`format` is a named preset
+  `usd`/`currency`, `int`, `percent`, or a number pattern like `"$,.2f"` for a
+  fixed two-decimal currency value, `",.0f"` or `",.1%"`).
   Any declaration may instead reference a YAML/JSON/SQL path or folder
   relative to the QMD (multi-file projects), e.g. `models: ../shared/models/`.
 - **Templates**: `{{models.<name>}}` embeds a model's SQL (already filtered by

@@ -2028,8 +2028,120 @@ fn format_metric(raw: &str, format: Option<&str>) -> String {
             with_commas(&format!("{:.0}", value.abs()))
         ),
         Some("percent") => format!("{:.1}%", value * 100.0),
-        _ => raw.to_string(),
+        Some(spec) => parse_number_format_spec(spec)
+            .map(|parsed| apply_number_format(value, &parsed))
+            .unwrap_or_else(|| raw.to_string()),
+        None => raw.to_string(),
     }
+}
+
+/// A small d3/Python-style number format pattern, e.g. `$,.2f`, `,.0f`,
+/// `.1f` or `,.1%`. Named presets (`usd`, `int`, `percent`) are handled in
+/// `format_metric` before this parser.
+#[derive(Debug, PartialEq, Eq)]
+struct NumberFormatSpec {
+    prefix: String,
+    grouping: bool,
+    precision: Option<usize>,
+    kind: char,
+}
+
+fn parse_number_format_spec(spec: &str) -> Option<NumberFormatSpec> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return None;
+    }
+    let start = match spec.char_indices().find_map(|(index, ch)| {
+        (ch.is_ascii_digit() || matches!(ch, '.' | ',' | '#' | '+' | '%')).then_some(index)
+    }) {
+        Some(index) => index,
+        None => {
+            // A pattern with only a prefix and type, e.g. `$f` or `€d`.
+            let (index, ch) = spec.char_indices().last()?;
+            if index > 0 && matches!(ch, 'f' | 'd' | '%') {
+                index
+            } else {
+                return None;
+            }
+        }
+    };
+    let prefix = spec[..start].to_string();
+    let mut rest = &spec[start..];
+    if let Some(stripped) = rest.strip_prefix('+') {
+        rest = stripped;
+    }
+    // Accept a leading zero (e.g. `0.0%`) as a convenience alias for `.0%`.
+    if let Some(stripped) = rest.strip_prefix('0') {
+        rest = stripped;
+    }
+    let mut grouping = false;
+    if let Some(stripped) = rest.strip_prefix(',') {
+        grouping = true;
+        rest = stripped;
+    }
+    let mut precision: Option<usize> = None;
+    if let Some(stripped) = rest.strip_prefix('.') {
+        let digits: String = stripped
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect();
+        if digits.is_empty() {
+            return None;
+        }
+        let parsed: usize = digits.parse().ok()?;
+        if parsed > 6 {
+            return None;
+        }
+        precision = Some(parsed);
+        rest = &stripped[digits.len()..];
+    }
+    let kind = match rest.chars().next() {
+        Some(kind @ ('f' | 'd' | '%')) => kind,
+        _ => return None,
+    };
+    if rest[kind.len_utf8()..].is_empty() {
+        Some(NumberFormatSpec {
+            prefix,
+            grouping,
+            precision,
+            kind,
+        })
+    } else {
+        None
+    }
+}
+
+fn apply_number_format(value: f64, spec: &NumberFormatSpec) -> String {
+    let digits = spec.precision.unwrap_or(match spec.kind {
+        'f' => 2,
+        '%' => 1,
+        _ => 0,
+    });
+    let scaled = if spec.kind == '%' {
+        value * 100.0
+    } else {
+        value
+    };
+    let abs = scaled.abs();
+    let mut number = if spec.kind == 'd' || digits == 0 {
+        format!("{abs:.0}")
+    } else {
+        format!("{abs:.digits$}")
+    };
+    if spec.grouping {
+        number = with_commas(&number);
+    }
+    let negative = scaled < 0.0 && number.chars().any(|ch| ch.is_ascii_digit() && ch != '0');
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    out.push_str(&spec.prefix);
+    out.push_str(&number);
+    if spec.kind == '%' {
+        out.push('%');
+    }
+    out
 }
 
 fn with_commas(number: &str) -> String {
@@ -2638,6 +2750,26 @@ FORMAT revenue LABEL * => '{:num %.0f}'
         assert_eq!(format_metric("0.123", Some("percent")), "12.3%");
         assert_eq!(format_metric("abc", None), "abc");
         assert_eq!(format_metric("NULL", Some("usd")), "—");
+    }
+
+    #[test]
+    fn format_metric_handles_custom_number_patterns() {
+        assert_eq!(format_metric("1234.166666666", Some("$,.2f")), "$1,234.17");
+        assert_eq!(format_metric("1234.0", Some("$,.2f")), "$1,234.00");
+        assert_eq!(format_metric("-1234.1666", Some("$,.2f")), "-$1,234.17");
+        assert_eq!(format_metric("-0.001", Some("$,.2f")), "$0.00");
+        assert_eq!(format_metric("1234.1666", Some(",.2f")), "1,234.17");
+        assert_eq!(format_metric("1234.1666", Some(".1f")), "1234.2");
+        assert_eq!(format_metric("1234.1666", Some("$f")), "$1234.17");
+        assert_eq!(format_metric("1234.6", Some(",.0f")), "1,235");
+        assert_eq!(format_metric("1234.6", Some("$,.0f")), "$1,235");
+        assert_eq!(format_metric("1234", Some("€,.2f")), "€1,234.00");
+        assert_eq!(format_metric("0.1234", Some(",.1%")), "12.3%");
+        assert_eq!(format_metric("0.1234", Some("0.0%")), "12%");
+        assert_eq!(format_metric("1234.6", Some(",.0d")), "1,235");
+        assert_eq!(format_metric("1234.5", Some("bogus")), "1234.5");
+        assert_eq!(format_metric("1234.5", Some("$,.2q")), "1234.5");
+        assert_eq!(format_metric("1234.5", Some("$,.999f")), "1234.5");
     }
 
     #[test]

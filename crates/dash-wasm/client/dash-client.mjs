@@ -48,6 +48,22 @@ function queryAllRows(ctx, sql, pageSize = 100) {
   return { columns, rows };
 }
 
+function parseNumberFormatSpec(format) {
+  if (typeof format !== "string") return null;
+  const spec = format.trim();
+  if (!spec) return null;
+  const match = /^([^0-9.,#+%]*)(\+)?(0)?(,)?(?:\.(\d+))?([fd%])$/.exec(spec);
+  if (!match) return null;
+  const precision = match[5] !== undefined ? Number(match[5]) : null;
+  if (precision !== null && precision > 6) return null;
+  return {
+    prefix: match[1],
+    grouping: Boolean(match[4]),
+    precision,
+    kind: match[6],
+  };
+}
+
 export function formatMetric(raw, format) {
   const text = raw == null ? "" : String(raw).trim();
   if (text === "" || text.toLowerCase() === "null") return "—";
@@ -70,8 +86,16 @@ export function formatMetric(raw, format) {
       return `${value < 0 ? "-" : ""}${withCommas(Math.abs(value), 0)}`;
     case "percent":
       return `${(value * 100).toFixed(1)}%`;
-    default:
-      return text;
+    default: {
+      const spec = parseNumberFormatSpec(format);
+      if (!spec) return text;
+      const digits = spec.precision ?? (spec.kind === "f" ? 2 : spec.kind === "%" ? 1 : 0);
+      const scaled = spec.kind === "%" ? value * 100 : value;
+      const abs = Math.abs(scaled);
+      const number = spec.grouping ? withCommas(abs, digits) : abs.toFixed(digits);
+      const negative = scaled < 0 && /[1-9]/.test(number);
+      return `${negative ? "-" : ""}${spec.prefix}${number}${spec.kind === "%" ? "%" : ""}`;
+    }
   }
 }
 

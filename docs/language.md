@@ -178,10 +178,19 @@ metrics:
     model: sales
     expr: "count(distinct order_id)"
     format: int
+  avg_sale:
+    model: sales
+    expr: "AVG(revenue)"
+    format: "$,.2f"
+    label: "Avg Sale"
 ```
 
 Supported `format` values in the static renderer: `usd`/`currency`, `int`,
-`percent`; anything else is shown raw.
+`percent`, or a d3/Python-style number pattern such as `$,.2f` (optional
+prefix/symbol, optional `,` grouping, optional `.N` precision up to 6 digits,
+and type `f`, `d` or `%`). For example `format: "$,.2f"` renders `1234.1666`
+as `$1,234.17`, and `format: ",.1%"` renders `0.1234` as `12.3%`. Unknown
+patterns are shown raw.
 
 ## Body: layout and components
 
