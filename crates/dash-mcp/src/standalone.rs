@@ -139,6 +139,11 @@ pub fn export_dashboard_with_options(
         interactive: true,
         client_assets: Some(ASSET_URL_PLACEHOLDER.to_string()),
         brand,
+        base_dir: Some(
+            path.parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
+        ),
     };
     let html = render_dashboard_with_options(&dashboard, &runtime, &reader, &render_options)
         .map_err(|err| format!("render failed: {err}"))?;

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_exec::{CancelToken, ChangeKind, ExecError, Executor};
-use dash_ir::Dashboard;
+use dash_ir::{ComponentAction, Dashboard, ParamSetMode};
 use dash_pred::{Literal, Relation, SelectionValue};
 use dash_render::{RenderError, RenderOptions, render_dashboard_with_executor};
 use dash_runtime::{Runtime, RuntimeError};
@@ -53,6 +53,12 @@ pub enum StateEvent {
     SetParam {
         name: String,
         value: serde_json::Value,
+        #[serde(default)]
+        mode: Option<ParamSetMode>,
+    },
+    ResetParams,
+    Action {
+        action: ComponentAction,
     },
     SetSelection {
         name: String,
@@ -99,6 +105,7 @@ impl<R: Reader> DashboardApp<R> {
                 interactive: true,
                 client_assets: None,
                 brand: None,
+                base_dir: None,
             },
         )
     }
@@ -186,9 +193,29 @@ impl<R: Reader> DashboardApp<R> {
         cancel: &CancelToken,
     ) -> Result<(), ServeError> {
         let change = match event {
-            StateEvent::SetParam { name, value } => {
-                self.runtime.set_param(&name, value)?;
+            StateEvent::SetParam { name, value, mode } => {
+                self.runtime.set_param_with_mode(
+                    &name,
+                    value,
+                    mode.unwrap_or(ParamSetMode::Replace),
+                )?;
                 ChangeKind::Parameter
+            }
+            StateEvent::ResetParams => {
+                self.runtime.reset_params();
+                ChangeKind::Parameter
+            }
+            StateEvent::Action { action } => {
+                self.runtime.apply_action(&action)?;
+                match action.kind {
+                    dash_ir::ActionType::ResetSelections => ChangeKind::Selection,
+                    dash_ir::ActionType::ResetParams | dash_ir::ActionType::SetParam => {
+                        ChangeKind::Parameter
+                    }
+                    dash_ir::ActionType::SwitchTab | dash_ir::ActionType::OpenUrl => {
+                        return Ok(());
+                    }
+                }
             }
             StateEvent::SetSelection {
                 name,
@@ -1171,6 +1198,7 @@ SELECT region, revenue FROM {{models.sales}} TABULATE region, revenue
         app.apply(StateEvent::SetParam {
             name: "region".into(),
             value: serde_json::json!("South"),
+            mode: None,
         })
         .unwrap();
         let html = app.render_page().unwrap();
@@ -1192,6 +1220,7 @@ SELECT region, revenue FROM {{models.sales}} TABULATE region, revenue
         app.apply(StateEvent::SetParam {
             name: "region".into(),
             value: serde_json::json!("South"),
+            mode: None,
         })
         .unwrap();
         let html = app.render_page().unwrap();
@@ -1211,6 +1240,7 @@ SELECT region, revenue FROM {{models.sales}} TABULATE region, revenue
         app.apply(StateEvent::SetParam {
             name: "region".into(),
             value: serde_json::json!("all"),
+            mode: None,
         })
         .unwrap();
         app.apply(StateEvent::SetSelection {

@@ -668,6 +668,166 @@ fn canonical_metric(card: &dash_ir::MetricCard) -> String {
     format!("{opening}\n:::\n")
 }
 
+fn new_component_block(
+    classes: &[&str],
+    id: Option<&str>,
+    attrs: &StringMap,
+    body: Option<serde_json::Value>,
+) -> String {
+    let opening = div_opening(classes, id, attrs);
+    let Some(value) = body else {
+        return format!("{opening}\n:::\n");
+    };
+    let yaml = serde_yaml::to_string(&value).unwrap_or_default();
+    let yaml = yaml.trim_start_matches("---\n").trim_end();
+    if yaml.trim().is_empty() || yaml.trim() == "{}" {
+        format!("{opening}\n:::\n")
+    } else {
+        format!("{opening}\n{yaml}\n:::\n")
+    }
+}
+
+fn pivot_totals_name(totals: dash_ir::PivotTotals) -> &'static str {
+    match totals {
+        dash_ir::PivotTotals::None => "none",
+        dash_ir::PivotTotals::Rows => "rows",
+        dash_ir::PivotTotals::Columns => "columns",
+        dash_ir::PivotTotals::Both => "both",
+    }
+}
+
+fn new_component_source(component: &Component) -> Option<String> {
+    match component {
+        Component::Gauge(card) => {
+            let body = if card.thresholds.is_empty() {
+                None
+            } else {
+                Some(serde_json::json!({
+                    "thresholds": card.thresholds.iter().map(|t| serde_json::json!({"to": t.to, "color": t.color})).collect::<Vec<_>>()
+                }))
+            };
+            Some(new_component_block(
+                &["gauge"],
+                card.id.as_deref(),
+                &card.attrs,
+                body,
+            ))
+        }
+        Component::Funnel(block) => {
+            let stages: Vec<serde_json::Value> = block
+                .stages
+                .iter()
+                .map(|stage| {
+                    let mut item = serde_json::Map::new();
+                    item.insert("metric".into(), serde_json::json!(stage.metric));
+                    if let Some(label) = &stage.label {
+                        item.insert("label".into(), serde_json::json!(label));
+                    }
+                    if let Some(value) = &stage.value {
+                        item.insert("value".into(), value.clone());
+                    }
+                    serde_json::Value::Object(item)
+                })
+                .collect();
+            Some(new_component_block(
+                &["funnel"],
+                block.id.as_deref(),
+                &block.attrs,
+                Some(serde_json::json!({ "stages": stages })),
+            ))
+        }
+        Component::Pivot(block) => {
+            let values: Vec<serde_json::Value> = block
+                .values
+                .iter()
+                .map(|value| {
+                    let mut item = serde_json::Map::new();
+                    item.insert("column".into(), serde_json::json!(value.column));
+                    item.insert(
+                        "agg".into(),
+                        serde_json::to_value(value.agg).unwrap_or(serde_json::Value::Null),
+                    );
+                    if let Some(label) = &value.label {
+                        item.insert("label".into(), serde_json::json!(label));
+                    }
+                    if let Some(format) = &value.format {
+                        item.insert("format".into(), serde_json::json!(format));
+                    }
+                    if let Some(separator) = &value.separator {
+                        item.insert("separator".into(), serde_json::json!(separator));
+                    }
+                    if value.distinct {
+                        item.insert("distinct".into(), serde_json::json!(true));
+                    }
+                    let order =
+                        serde_json::to_value(value.order).unwrap_or(serde_json::Value::Null);
+                    if order != serde_json::json!("asc") {
+                        item.insert("order".into(), order);
+                    }
+                    serde_json::Value::Object(item)
+                })
+                .collect();
+            let body = serde_json::json!({
+                "model": block.model,
+                "rows": block.rows,
+                "columns": block.columns,
+                "values": values,
+                "totals": pivot_totals_name(block.totals),
+                "subtotals": block.subtotals,
+                "page_size": block.page_size,
+            });
+            Some(new_component_block(
+                &["pivot"],
+                block.id.as_deref(),
+                &block.attrs,
+                Some(body),
+            ))
+        }
+        Component::Image(block) => {
+            let mut body = serde_json::Map::new();
+            if !block.areas.is_empty() {
+                body.insert(
+                    "areas".into(),
+                    serde_json::to_value(&block.areas).unwrap_or(serde_json::Value::Null),
+                );
+            }
+            if let Some(model) = &block.areas_model {
+                body.insert("areas_model".into(), serde_json::json!(model));
+            }
+            if block.area_shape != dash_ir::AreaShape::Rect {
+                body.insert(
+                    "area_shape".into(),
+                    serde_json::to_value(block.area_shape).unwrap_or(serde_json::Value::Null),
+                );
+            }
+            let body = if body.is_empty() {
+                None
+            } else {
+                Some(serde_json::Value::Object(body))
+            };
+            Some(new_component_block(
+                &["image"],
+                block.id.as_deref(),
+                &block.attrs,
+                body,
+            ))
+        }
+        Component::Button(block) => {
+            let body = block
+                .action
+                .as_ref()
+                .map(|action| serde_json::json!({ "action": action }));
+            Some(new_component_block(
+                &["button"],
+                block.id.as_deref(),
+                &block.attrs,
+                body,
+            ))
+        }
+        _ => None,
+    }
+}
+
 fn canonical_block(node: &LayoutNode) -> Result<String, String> {
     match node {
         LayoutNode::Card(card) => Ok(canonical_card(card, None)),
@@ -679,6 +839,17 @@ fn canonical_block(node: &LayoutNode) -> Result<String, String> {
             &block.query,
             &block.attrs,
         )),
+        LayoutNode::Component(
+            Component::Gauge(_)
+            | Component::Funnel(_)
+            | Component::Pivot(_)
+            | Component::Image(_)
+            | Component::Button(_),
+        ) => match node {
+            LayoutNode::Component(component) => new_component_source(component)
+                .ok_or_else(|| "node cannot be serialized as a grid item".to_string()),
+            _ => unreachable!(),
+        },
         LayoutNode::Component(Component::Code(block)) => {
             let mut out = format!("```{{{}}}\n", block.language);
             for (key, value) in &block.attrs {
@@ -715,6 +886,13 @@ fn rewrite_node_preserving_body(original: &str, node: &LayoutNode) -> Result<Str
             &block.query,
             &block.attrs,
         )),
+        LayoutNode::Component(
+            Component::Gauge(_)
+            | Component::Funnel(_)
+            | Component::Pivot(_)
+            | Component::Image(_)
+            | Component::Button(_),
+        ) => canonical_block(node),
         _ => canonical_block(node),
     }
 }
@@ -836,6 +1014,21 @@ fn apply_placement_edits(
             LayoutNode::Component(Component::Code(block)) => {
                 set_placement_attrs(&mut block.attrs, *new_placement)
             }
+            LayoutNode::Component(Component::Gauge(card)) => {
+                set_placement_attrs(&mut card.attrs, *new_placement)
+            }
+            LayoutNode::Component(Component::Funnel(block)) => {
+                set_placement_attrs(&mut block.attrs, *new_placement)
+            }
+            LayoutNode::Component(Component::Pivot(block)) => {
+                set_placement_attrs(&mut block.attrs, *new_placement)
+            }
+            LayoutNode::Component(Component::Image(block)) => {
+                set_placement_attrs(&mut block.attrs, *new_placement)
+            }
+            LayoutNode::Component(Component::Button(block)) => {
+                set_placement_attrs(&mut block.attrs, *new_placement)
+            }
             _ => continue,
         }
         let replacement = rewrite_node_preserving_body(original, &updated)?;
@@ -854,6 +1047,8 @@ fn set_node_fields(
             .and_then(serde_json::Value::as_str)
             .map(|value| value.to_string())
     };
+    let number_field = |name: &str| op.get(name).and_then(serde_json::Value::as_f64);
+    let bool_field = |name: &str| op.get(name).and_then(serde_json::Value::as_bool);
     match node {
         LayoutNode::Card(card) => {
             if has("title") {
@@ -901,6 +1096,211 @@ fn set_node_fields(
                 block.query = string_field("query").unwrap_or_default();
             }
         }
+        LayoutNode::Component(Component::Gauge(card)) => {
+            if has("id") {
+                card.id = non_empty_str(op.get("id"));
+            }
+            if has("title") {
+                card.title = non_empty_str(op.get("title"));
+                set_optional_attr(&mut card.attrs, "title", card.title.as_deref());
+            }
+            if has("metric") {
+                card.metric = string_field("metric")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                set_optional_attr(&mut card.attrs, "metric", Some(card.metric.as_str()));
+            }
+            if has("min") {
+                card.min = number_field("min");
+                let text = card.min.map(|value| value.to_string());
+                set_optional_attr(&mut card.attrs, "min", text.as_deref());
+            }
+            if has("max") {
+                card.max = number_field("max");
+                let text = card.max.map(|value| value.to_string());
+                set_optional_attr(&mut card.attrs, "max", text.as_deref());
+            }
+            if has("target") {
+                card.target = number_field("target");
+                let text = card.target.map(|value| value.to_string());
+                set_optional_attr(&mut card.attrs, "target", text.as_deref());
+            }
+            if let Some(thresholds) = op.get("thresholds") {
+                card.thresholds = serde_json::from_value(thresholds.clone())
+                    .map_err(|err| format!("invalid gauge thresholds: {err}"))?;
+            }
+        }
+        LayoutNode::Component(Component::Funnel(block)) => {
+            if has("id") {
+                block.id = non_empty_str(op.get("id"));
+            }
+            if has("title") {
+                block.title = non_empty_str(op.get("title"));
+                set_optional_attr(&mut block.attrs, "title", block.title.as_deref());
+            }
+            if has("selection_dimension") {
+                block.selection_dimension = non_empty_str(op.get("selection_dimension"));
+                set_optional_attr(
+                    &mut block.attrs,
+                    "selection_dimension",
+                    block.selection_dimension.as_deref(),
+                );
+            }
+            if let Some(stages) = op.get("stages") {
+                block.stages = serde_json::from_value(stages.clone())
+                    .map_err(|err| format!("invalid funnel stages: {err}"))?;
+            }
+        }
+        LayoutNode::Component(Component::Pivot(block)) => {
+            if has("id") {
+                block.id = non_empty_str(op.get("id"));
+            }
+            if has("title") {
+                block.title = non_empty_str(op.get("title"));
+                set_optional_attr(&mut block.attrs, "title", block.title.as_deref());
+            }
+            if has("model") {
+                block.model = string_field("model").unwrap_or_default().trim().to_string();
+            }
+            if let Some(rows) = op.get("rows") {
+                block.rows = serde_json::from_value(rows.clone())
+                    .map_err(|err| format!("invalid pivot rows: {err}"))?;
+            }
+            if let Some(columns) = op.get("columns") {
+                block.columns = match columns {
+                    serde_json::Value::String(name) => vec![name.clone()],
+                    other => serde_json::from_value(other.clone())
+                        .map_err(|err| format!("invalid pivot columns: {err}"))?,
+                };
+            }
+            if let Some(values) = op.get("values") {
+                block.values = serde_json::from_value(values.clone())
+                    .map_err(|err| format!("invalid pivot values: {err}"))?;
+            }
+            if let Some(totals) = op.get("totals") {
+                block.totals = serde_json::from_value(totals.clone())
+                    .map_err(|err| format!("invalid pivot totals: {err}"))?;
+            }
+            if let Some(subtotals) = bool_field("subtotals") {
+                block.subtotals = subtotals;
+            }
+            if has("page_size") {
+                block.page_size = match op.get("page_size") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_u64()
+                            .and_then(|value| u32::try_from(value).ok())
+                            .ok_or_else(|| "page_size must be a positive integer".to_string())?,
+                    ),
+                };
+            }
+        }
+        LayoutNode::Component(Component::Image(block)) => {
+            if has("id") {
+                block.id = non_empty_str(op.get("id"));
+            }
+            if has("title") {
+                block.title = non_empty_str(op.get("title"));
+                set_optional_attr(&mut block.attrs, "title", block.title.as_deref());
+            }
+            if has("src") {
+                block.src = string_field("src").unwrap_or_default();
+                set_optional_attr(&mut block.attrs, "src", Some(block.src.as_str()));
+            }
+            if has("alt") {
+                block.alt = string_field("alt").unwrap_or_default();
+                set_optional_attr(&mut block.attrs, "alt", Some(block.alt.as_str()));
+            }
+            if has("caption") {
+                block.caption = non_empty_str(op.get("caption"));
+                set_optional_attr(&mut block.attrs, "caption", block.caption.as_deref());
+            }
+            if has("fit") {
+                block.fit = match string_field("fit")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "cover" => dash_ir::ImageFit::Cover,
+                    _ => dash_ir::ImageFit::Contain,
+                };
+                let fit = match block.fit {
+                    dash_ir::ImageFit::Cover => "cover",
+                    dash_ir::ImageFit::Contain => "contain",
+                };
+                set_optional_attr(&mut block.attrs, "fit", Some(fit));
+            }
+            if let Some(areas) = op.get("areas") {
+                block.areas = serde_json::from_value(areas.clone())
+                    .map_err(|err| format!("invalid image areas: {err}"))?;
+            }
+            if has("areas_model") {
+                block.areas_model = non_empty_str(op.get("areas_model"));
+                set_optional_attr(
+                    &mut block.attrs,
+                    "areas_model",
+                    block.areas_model.as_deref(),
+                );
+            }
+            if has("area_shape") {
+                block.area_shape = match string_field("area_shape")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "circle" => dash_ir::AreaShape::Circle,
+                    "poly" => dash_ir::AreaShape::Poly,
+                    _ => dash_ir::AreaShape::Rect,
+                };
+                let shape = match block.area_shape {
+                    dash_ir::AreaShape::Circle => "circle",
+                    dash_ir::AreaShape::Poly => "poly",
+                    dash_ir::AreaShape::Rect => "rect",
+                };
+                set_optional_attr(&mut block.attrs, "area_shape", Some(shape));
+            }
+        }
+        LayoutNode::Component(Component::Button(block)) => {
+            if has("id") {
+                block.id = non_empty_str(op.get("id"));
+            }
+            if has("title") {
+                block.title = non_empty_str(op.get("title"));
+                set_optional_attr(&mut block.attrs, "title", block.title.as_deref());
+            }
+            if has("label") {
+                block.label = string_field("label").unwrap_or_default();
+                set_optional_attr(&mut block.attrs, "label", Some(block.label.as_str()));
+            }
+            if has("style") {
+                block.style = match string_field("style")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "primary" => dash_ir::ButtonStyle::Primary,
+                    "danger" => dash_ir::ButtonStyle::Danger,
+                    _ => dash_ir::ButtonStyle::Secondary,
+                };
+                let style = match block.style {
+                    dash_ir::ButtonStyle::Primary => "primary",
+                    dash_ir::ButtonStyle::Danger => "danger",
+                    dash_ir::ButtonStyle::Secondary => "secondary",
+                };
+                set_optional_attr(&mut block.attrs, "style", Some(style));
+            }
+            if let Some(action) = op.get("action") {
+                block.action = Some(
+                    serde_json::from_value(action.clone())
+                        .map_err(|err| format!("invalid button action: {err}"))?,
+                );
+            }
+        }
         _ => {}
     }
     Ok(None)
@@ -940,6 +1340,21 @@ fn update_item(text: &str, root: &Path, op: &serde_json::Value) -> Result<String
             set_placement_attrs(&mut block.attrs, placement)
         }
         LayoutNode::Component(Component::Code(block)) => {
+            set_placement_attrs(&mut block.attrs, placement)
+        }
+        LayoutNode::Component(Component::Gauge(card)) => {
+            set_placement_attrs(&mut card.attrs, placement)
+        }
+        LayoutNode::Component(Component::Funnel(block)) => {
+            set_placement_attrs(&mut block.attrs, placement)
+        }
+        LayoutNode::Component(Component::Pivot(block)) => {
+            set_placement_attrs(&mut block.attrs, placement)
+        }
+        LayoutNode::Component(Component::Image(block)) => {
+            set_placement_attrs(&mut block.attrs, placement)
+        }
+        LayoutNode::Component(Component::Button(block)) => {
             set_placement_attrs(&mut block.attrs, placement)
         }
         _ => return Err("this node is not a chart or Markdown grid item".to_string()),
@@ -985,6 +1400,21 @@ fn update_item(text: &str, root: &Path, op: &serde_json::Value) -> Result<String
                 LayoutNode::Component(Component::Code(block)) => {
                     set_placement_attrs(&mut block.attrs, *new_placement)
                 }
+                LayoutNode::Component(Component::Gauge(card)) => {
+                    set_placement_attrs(&mut card.attrs, *new_placement)
+                }
+                LayoutNode::Component(Component::Funnel(block)) => {
+                    set_placement_attrs(&mut block.attrs, *new_placement)
+                }
+                LayoutNode::Component(Component::Pivot(block)) => {
+                    set_placement_attrs(&mut block.attrs, *new_placement)
+                }
+                LayoutNode::Component(Component::Image(block)) => {
+                    set_placement_attrs(&mut block.attrs, *new_placement)
+                }
+                LayoutNode::Component(Component::Button(block)) => {
+                    set_placement_attrs(&mut block.attrs, *new_placement)
+                }
                 _ => continue,
             }
             let replacement = rewrite_node_preserving_body(original, &moved)?;
@@ -1013,6 +1443,31 @@ fn unique_component_id(dashboard: &Dashboard, prefix: &str) -> String {
         }
         LayoutNode::Component(Component::Metric(card)) => {
             if let Some(id) = &card.id {
+                used.insert(id.clone());
+            }
+        }
+        LayoutNode::Component(Component::Gauge(card)) => {
+            if let Some(id) = &card.id {
+                used.insert(id.clone());
+            }
+        }
+        LayoutNode::Component(Component::Funnel(block)) => {
+            if let Some(id) = &block.id {
+                used.insert(id.clone());
+            }
+        }
+        LayoutNode::Component(Component::Pivot(block)) => {
+            if let Some(id) = &block.id {
+                used.insert(id.clone());
+            }
+        }
+        LayoutNode::Component(Component::Image(block)) => {
+            if let Some(id) = &block.id {
+                used.insert(id.clone());
+            }
+        }
+        LayoutNode::Component(Component::Button(block)) => {
+            if let Some(id) = &block.id {
                 used.insert(id.clone());
             }
         }

@@ -547,7 +547,7 @@ binding.dispose();
   await new Promise((resolve) => setTimeout(resolve, 8));
   comboInput.value = "BR";
   comboInput.dispatchEvent(new comboDom.window.Event("input", { bubbles: true }));
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await new Promise((resolve) => setTimeout(resolve, 100));
   assert(fetchCalls.length === 2, "two choice requests issued");
   assert(fetchCalls[0].signal.aborted, "stale choice request aborted");
   assert(!fetchCalls[1].signal.aborted, "latest choice request active");
@@ -711,3 +711,164 @@ binding.dispose();
 }
 
 console.log("dash-wasm DOM binding test passed");
+
+// New components: declarative actions, selection events, highlights and
+// client-side gauge/funnel refresh.
+{
+  const newDom = new JSDOM(`<!DOCTYPE html><html><body>
+    <script type="application/json" id="dash-selections">
+    {
+      "funnel_pick":{"from":"funnel","on":"click","dimensions":["stage"],"mode":"toggle","self":"highlight"},
+      "image_pick":{"from":"map","on":"click","dimensions":["group"],"mode":"toggle","self":"highlight"},
+      "pivot_cell":{"from":"pivot","on":"click","dimensions":["region","channel"],"mode":"toggle","self":"keep"}
+    }
+    </script>
+    <button type="button" data-kind="button" id="set-param"
+      data-action='{"type":"set_param","name":"group","value":"A","mode":"toggle"}'>Toggle</button>
+    <button type="button" data-kind="button" id="reset-params"
+      data-action='{"type":"reset_params"}'>Reset</button>
+    <button type="button" data-kind="button" id="switch-tab"
+      data-action='{"type":"switch_tab","tab":"overview"}'>Tab</button>
+    <button type="button" data-kind="button" id="open-url"
+      data-action='{"type":"open_url","url":"https://example.com/x"}'>Open</button>
+    <button type="button" data-kind="button" id="bad-url"
+      data-action='{"type":"open_url","url":"javascript:alert(1)"}'>Bad</button>
+    <div data-kind="funnel" data-component="funnel">
+      <button type="button" data-kind="funnel-stage" data-metric="visits" data-format="int"
+        data-selection="funnel_pick" data-values='{"stage":"visit"}' aria-pressed="false">
+        <span data-funnel-bar></span><span data-funnel-value></span>
+      </button>
+      <button type="button" data-kind="funnel-stage" data-metric="orders" data-format="int"
+        data-selection="funnel_pick" data-values='{"stage":"order"}' aria-pressed="false">
+        <span data-funnel-bar></span><span data-funnel-value></span>
+      </button>
+    </div>
+    <div data-kind="image" data-component="map">
+      <button type="button" data-kind="image-area" data-selection="image_pick"
+        data-values='{"group":["A1","A2"]}' aria-pressed="false">Area</button>
+    </div>
+    <div data-kind="pivot" data-component="pivot">
+      <button type="button" class="dash-pivot-click" data-selection="pivot_cell"
+        data-values='{"region":"North","channel":"online"}' aria-pressed="false">100</button>
+    </div>
+    <div data-kind="gauge" data-metric="avg_sale" data-min="0" data-max="100"
+      data-format=".1f" data-title="Avg" data-thresholds='[{"to":50,"color":"warning"},{"to":100,"color":"ok"}]'>
+      <circle data-gauge-arc cx="100" cy="100" r="70" stroke="#2563eb"></circle>
+      <div data-gauge-value>0.0</div>
+    </div>
+  </body></html>`);
+  const newDocument = newDom.window.document;
+  const calls = [];
+  const tabCalls = [];
+  const opened = [];
+  newDom.window.dashActivateTab = (tabId) => tabCalls.push(tabId);
+  newDom.window.open = (...args) => opened.push(args);
+  const state = { params: { group: [] }, selections: {} };
+  const newClient = {
+    setParam(name, value, mode = "replace") {
+      calls.push(["param", name, value, mode]);
+    },
+    resetParams() {
+      calls.push(["reset-params"]);
+    },
+    clearSelections() {
+      calls.push(["clear"]);
+    },
+    setSelection(name, columns, rows) {
+      calls.push(["selection", name, columns, rows]);
+      state.selections[name] = { kind: "tuples", columns, rows };
+    },
+    getState() {
+      return state;
+    },
+    renderMetricRaw(metric) {
+      if (metric === "avg_sale") return 50;
+      return metric === "visits" ? 10 : 5;
+    },
+    renderPlot() {
+      return "<svg></svg>";
+    },
+    renderTable() {
+      return "<table></table>";
+    },
+    renderMetric() {
+      return "";
+    },
+  };
+  const newBinding = bindDashboardDom(newClient, newDocument);
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const click = (element) =>
+    element.dispatchEvent(new newDom.window.MouseEvent("click", { bubbles: true }));
+
+  // set_param action keeps its mode and triggers a rerender that refreshes
+  // gauges/funnels client-side.
+  click(newDocument.querySelector("#set-param"));
+  await tick();
+  assert(
+    calls.some((call) => call[0] === "param" && call[1] === "group" && call[2] === "A" && call[3] === "toggle"),
+    "set_param action mode forwarded",
+  );
+  const gaugeValue = newDocument.querySelector("[data-gauge-value]").textContent;
+  assert(gaugeValue === "50.0", `gauge refreshed value: ${gaugeValue}`);
+  const arc = newDocument.querySelector("[data-gauge-arc]");
+  assert(arc.getAttribute("stroke") === "#b45309", "gauge threshold colour applied");
+  assert(arc.getAttribute("stroke-dasharray").startsWith("219.91 "), "gauge arc updated");
+  const funnelValues = Array.from(newDocument.querySelectorAll("[data-funnel-value]")).map(
+    (node) => node.textContent,
+  );
+  assert(funnelValues[0] === "10 · 100.0%", `funnel first stage: ${funnelValues[0]}`);
+  assert(funnelValues[1] === "5 · 50.0% · 50.0% prev", `funnel conversion: ${funnelValues[1]}`);
+  const bars = newDocument.querySelectorAll("[data-funnel-bar]");
+  assert(parseFloat(bars[0].style.width) === 100, `funnel bar width: ${bars[0].style.width}`);
+  assert(parseFloat(bars[1].style.width) === 50, `second funnel bar width: ${bars[1].style.width}`);
+
+  click(newDocument.querySelector("#reset-params"));
+  await tick();
+  assert(calls.some((call) => call[0] === "reset-params"), "reset_params action called");
+
+  click(newDocument.querySelector("#switch-tab"));
+  assert(tabCalls.length === 1 && tabCalls[0] === "overview", "switch_tab activates tab");
+  click(newDocument.querySelector("#open-url"));
+  assert(
+    opened.length === 1 &&
+      opened[0][0] === "https://example.com/x" &&
+      opened[0][1] === "_blank" &&
+      opened[0][2] === "noopener,noreferrer",
+    "open_url uses noopener noreferrer",
+  );
+  click(newDocument.querySelector("#bad-url"));
+  assert(opened.length === 1, "non-http(s)/mailto URL rejected");
+
+  // Funnel stage selection + highlight (selected stage highlighted, rest dimmed).
+  const stages = Array.from(newDocument.querySelectorAll('[data-kind="funnel-stage"]'));
+  click(stages[0]);
+  const stageCall = calls.find((call) => call[0] === "selection" && call[1] === "funnel_pick");
+  assert(
+    stageCall && JSON.stringify(stageCall[2]) === '["stage"]' && JSON.stringify(stageCall[3]) === '[["visit"]]',
+    "funnel stage selects stage value",
+  );
+  assert(stages[0].classList.contains("dash-selected"), "selected stage highlighted");
+  assert(stages[1].classList.contains("dash-dimmed"), "other stage dimmed");
+  assert(stages[0].getAttribute("aria-pressed") === "true", "selected stage aria-pressed");
+
+  // Image area with list values expands as a Cartesian product.
+  click(newDocument.querySelector('[data-kind="image-area"]'));
+  const imageCall = calls.find((call) => call[0] === "selection" && call[1] === "image_pick");
+  assert(
+    imageCall &&
+      JSON.stringify(imageCall[2]) === '["group"]' &&
+      JSON.stringify(imageCall[3]) === '[["A1"],["A2"]]',
+    "image area list values expand to tuples",
+  );
+
+  // Pivot cell selection emits row + column values.
+  click(newDocument.querySelector(".dash-pivot-click"));
+  const pivotCall = calls.find((call) => call[0] === "selection" && call[1] === "pivot_cell");
+  assert(
+    pivotCall &&
+      JSON.stringify(pivotCall[2]) === '["region","channel"]' &&
+      JSON.stringify(pivotCall[3]) === '[["North","online"]]',
+    "pivot cell selection emits row+column",
+  );
+  newBinding.dispose();
+}

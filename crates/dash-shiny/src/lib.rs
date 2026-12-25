@@ -645,6 +645,12 @@ server <- function(input, output, session) {
     send_event(list(type = "clear_selections"))
   })
 
+  observeEvent(input$dash_action, {
+    payload <- input$dash_action
+    if (is.null(payload) || is.null(payload$action)) return()
+    send_event(list(type = "action", action = payload$action))
+  }, ignoreInit = TRUE)
+
   # First-class selection inputs: selection_<name>.
   for (sel_name in names(meta$selections)) {
     local({
@@ -1187,6 +1193,15 @@ def server(input, output, session):
 
     effects.append(_clear_selections)
 
+    @reactive.effect
+    def _dash_action():
+        payload = input["dash_action"]()
+        if not isinstance(payload, dict) or not payload.get("action"):
+            return
+        send_event({"type": "action", "action": payload.get("action")})
+
+    effects.append(_dash_action)
+
     def make_selection_observer(name):
         input_id = "selection_" + name
 
@@ -1284,6 +1299,55 @@ function dashSendSelection(name, payload) {
   payload.name = name;
   payload.nonce = Date.now();
   Shiny.setInputValue("selection_" + name, payload, { priority: "event" });
+}
+function dashTuplesFromValues(valuesMap, dims) {
+  if (!valuesMap || !Array.isArray(dims) || dims.length === 0) return null;
+  const lists = [];
+  for (const dim of dims) {
+    if (!Object.prototype.hasOwnProperty.call(valuesMap, dim)) return null;
+    const raw = valuesMap[dim];
+    const items = Array.isArray(raw) ? raw.slice() : [raw];
+    if (items.length === 0 || items.some(function (item) { return item === null || item === undefined; })) return null;
+    lists.push(items);
+  }
+  let rows = [[]];
+  for (const items of lists) {
+    const next = [];
+    for (const row of rows) {
+      for (const item of items) next.push(row.concat([item]));
+    }
+    rows = next;
+  }
+  return rows;
+}
+function dashActivateTab(tabId) {
+  if (!tabId) return;
+  if (typeof window.dashActivateTab === "function") { window.dashActivateTab(tabId); return; }
+  const button = document.querySelector('[data-dash-tab-target="' + String(tabId).replace(/"/g, '\\"') + '"]');
+  if (button) button.click();
+}
+function dashDispatchAction(action) {
+  if (!action || typeof action !== "object") return;
+  if (action.type === "switch_tab") { dashActivateTab(action.tab); return; }
+  if (action.type === "open_url") {
+    if (typeof action.url === "string" && /^(https?:\/\/|mailto:)/i.test(action.url.trim())) {
+      window.open(action.url, "_blank", "noopener,noreferrer");
+    }
+    return;
+  }
+  Shiny.setInputValue("dash_action", { action: action, nonce: Date.now() }, { priority: "event" });
+}
+function dashActivateSelectionElement(element) {
+  const name = element.getAttribute("data-selection");
+  const selection = dashSelections[name];
+  let values = {};
+  try { values = JSON.parse(element.getAttribute("data-values") || "{}"); } catch (_) { return; }
+  const dims = selection && Array.isArray(selection.dimensions) && selection.dimensions.length
+    ? selection.dimensions
+    : Object.keys(values);
+  const rows = dashTuplesFromValues(values, dims);
+  if (!rows) return;
+  dashSendSelection(name, { kind: "tuples", columns: dims, rows: rows });
 }
 function dashActivateMark(mark) {
   const container = mark.closest('[data-kind="plot"]');
@@ -1393,6 +1457,18 @@ document.addEventListener("click", function (event) {
   const target = event.target;
   if (!target || !target.closest) return;
   if (Date.now() < dashSuppressClickUntil) return;
+  const selectionElement = target.closest("[data-selection][data-values]");
+  if (selectionElement) {
+    dashActivateSelectionElement(selectionElement);
+    return;
+  }
+  const actionElement = target.closest("[data-action]");
+  if (actionElement) {
+    try {
+      dashDispatchAction(JSON.parse(actionElement.getAttribute("data-action") || "{}"));
+    } catch (_) {}
+    return;
+  }
   const mark = target.closest("[data-dash-mark]");
   if (mark) {
     dashActivateMark(mark);
@@ -1491,6 +1567,9 @@ mod tests {
         assert!(selection_js.contains("\"selection_\" + name"));
         assert!(selection_js.contains("data-dash-mark"));
         assert!(selection_js.contains("data-dash-plot-data"));
+        assert!(selection_js.contains("dashDispatchAction"));
+        assert!(selection_js.contains("[data-selection][data-values]"));
+        assert!(app_source.contains("input$dash_action"));
         let _ = fs::remove_dir_all(&temp);
     }
 
@@ -1525,6 +1604,7 @@ mod tests {
         assert!(source.contains("native.dash_create"));
         assert!(source.contains("native.dash_component"));
         assert!(source.contains("viewer_credentials"));
+        assert!(source.contains("dash_action"));
         assert!(source.contains("\"selection_\" + name"));
         assert!(source.contains("app = App(app_ui, server)"));
         assert!(app_dir.join("dash_python.so").is_file());

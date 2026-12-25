@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use arrow::array::{
@@ -55,6 +55,9 @@ pub struct RenderOptions {
     /// Optional `_brand.yml` theme (q2 `quarto-brand` model) used to generate
     /// shared dashboard/table/plot-container CSS tokens.
     pub brand: Option<quarto_brand::Brand>,
+    /// Directory of the source QMD, used to resolve local `.image` paths for
+    /// data-URI embedding. Defaults to the current working directory.
+    pub base_dir: Option<std::path::PathBuf>,
 }
 
 /// Data rows behind a single-layer plot, in mark draw order.
@@ -72,6 +75,7 @@ struct RenderCtx<'a, R: Reader> {
     executor: &'a Executor<R>,
     options: &'a RenderOptions,
     plot_data: RefCell<BTreeMap<String, PlotData>>,
+    embedded_image_bytes: Cell<usize>,
 }
 
 impl<'a, R: Reader> RenderCtx<'a, R> {
@@ -87,6 +91,7 @@ impl<'a, R: Reader> RenderCtx<'a, R> {
             executor,
             options,
             plot_data: RefCell::new(BTreeMap::new()),
+            embedded_image_bytes: Cell::new(0),
         }
     }
 }
@@ -791,6 +796,42 @@ table tbody tr:nth-child(even) { background: #fafcfd; }
   .dash-grid { display: flex; flex-direction: column; gap: 14px; }
   .dash-grid > .grid-item { width: 100%; height: max(calc(var(--dash-h, 2) * 64px - 16px), var(--dash-min-h, 0px)); }
 }
+.dash-gauge { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; text-align: center; min-width: 0; height: 100%; padding: 4px; }
+.dash-gauge-title { font-size: 0.85rem; font-weight: 600; color: var(--dash-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.dash-gauge-svg { width: min(100%, 170px); height: auto; max-height: 170px; }
+.dash-gauge-value { font-size: 1.4rem; font-weight: 700; }
+.dash-gauge-range { font-size: 0.78rem; color: var(--dash-muted); }
+.dash-funnel { display: flex; flex-direction: column; gap: 8px; min-width: 0; height: 100%; }
+.dash-funnel-title, .dash-pivot-title, .dash-image-title { font-size: 0.85rem; font-weight: 600; color: var(--dash-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.dash-funnel-stage { display: grid; grid-template-columns: minmax(70px, 1fr) 2fr minmax(120px, auto); align-items: center; gap: 8px; width: 100%; padding: 4px 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; }
+button.dash-funnel-stage { cursor: pointer; }
+button.dash-funnel-stage:hover, button.dash-funnel-stage:focus-visible { border-color: var(--dash-border); background: #f8fafc; }
+.dash-funnel-label { font-weight: 600; font-size: 0.88rem; overflow-wrap: anywhere; }
+.dash-funnel-bar { display: block; height: 12px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+.dash-funnel-bar > span { display: block; height: 100%; background: var(--dash-primary); border-radius: 999px; }
+.dash-funnel-value { font-size: 0.82rem; color: var(--dash-muted); white-space: nowrap; }
+.dash-pivot { display: flex; flex-direction: column; gap: 6px; min-width: 0; height: 100%; overflow: auto; }
+.dash-pivot-table th, .dash-pivot-table td { white-space: nowrap; font-size: 0.86rem; }
+.dash-pivot-total { font-weight: 700; background: #f4f7fa; }
+.dash-pivot-missing { color: var(--dash-muted); }
+.dash-pivot-click { padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.dash-pivot-click:hover, .dash-pivot-click:focus-visible { background: #e8f0f7; }
+.dash-image { display: flex; flex-direction: column; gap: 6px; margin: 0; min-width: 0; height: 100%; }
+.dash-image-frame { position: relative; display: inline-block; max-width: 100%; line-height: 0; align-self: flex-start; }
+.dash-image-frame img { display: block; max-width: 100%; height: auto; }
+.dash-image[data-fit="cover"] .dash-image-frame { width: 100%; height: 100%; min-height: 140px; }
+.dash-image[data-fit="cover"] .dash-image-frame img { width: 100%; height: 100%; object-fit: cover; }
+.dash-image-areas { position: absolute; inset: 0; }
+.dash-image-area { position: absolute; padding: 0; border: 2px solid transparent; background: transparent; cursor: pointer; border-radius: 4px; }
+.dash-image-area:hover, .dash-image-area:focus-visible { border-color: var(--dash-primary); background: rgba(0, 103, 165, 0.16); }
+.dash-image figcaption { font-size: 0.82rem; color: var(--dash-muted); }
+.dash-button { font: inherit; font-weight: 600; border-radius: 6px; padding: 6px 12px; cursor: pointer; border: 1px solid var(--dash-border); }
+.dash-button-secondary { background: var(--dash-surface); color: var(--dash-fg); }
+.dash-button-primary { background: var(--dash-primary); border-color: var(--dash-primary); color: #ffffff; }
+.dash-button-danger { background: #b42318; border-color: #b42318; color: #ffffff; }
+.dash-button:hover, .dash-button:focus-visible { filter: brightness(0.97); }
+[data-selection][data-values].dash-dimmed { opacity: 0.35; }
+[data-selection][data-values].dash-selected { border-color: var(--dash-primary); background: rgba(0, 103, 165, 0.16); }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; animation: none !important; } }
 "#;
 
@@ -854,6 +895,14 @@ const GRID_LAYOUT_JS: &str = r#"
       });
       applySidebar(tabId);
     }
+
+    window.dashActivateTab = function (tabId) {
+      if (!tabId) return;
+      var exists = buttons.some(function (button) {
+        return button.getAttribute("data-dash-tab-target") === tabId;
+      });
+      if (exists) activate(tabId, false);
+    };
 
     buttons.forEach(function (button, index) {
       if (button.getAttribute("data-dash-layout-bound") === "true") return;
@@ -931,6 +980,67 @@ const INTERACTIVE_JS: &str = r#"
   const plotData = readJson("dash-plot-data", {});
   const state = readJson("dash-state", { params: {}, selections: {} });
   let suppressClickUntil = 0;
+
+  function tuplesFromValues(valuesMap, dims) {
+    if (!valuesMap || !Array.isArray(dims) || dims.length === 0) return null;
+    const lists = [];
+    for (const dim of dims) {
+      if (!Object.prototype.hasOwnProperty.call(valuesMap, dim)) return null;
+      const raw = valuesMap[dim];
+      const items = Array.isArray(raw) ? raw.slice() : [raw];
+      if (items.length === 0 || items.some((item) => item === null || item === undefined)) return null;
+      lists.push(items);
+    }
+    let rows = [[]];
+    for (const items of lists) {
+      const next = [];
+      for (const row of rows) {
+        for (const item of items) next.push(row.concat([item]));
+      }
+      rows = next;
+    }
+    return rows;
+  }
+  function activateTab(tabId) {
+    if (!tabId) return;
+    if (typeof window.dashActivateTab === "function") {
+      window.dashActivateTab(tabId);
+      return;
+    }
+    const selector = '[data-dash-tab-target="' + String(tabId).replace(/"/g, '\\"') + '"]';
+    const button = document.querySelector(selector);
+    if (button) button.click();
+  }
+  function openAllowed(url) {
+    if (typeof url !== "string" || !/^(https?:\/\/|mailto:)/i.test(url.trim())) return;
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+  function dispatchAction(action) {
+    if (!action || typeof action !== "object") return;
+    if (action.type === "switch_tab") { activateTab(action.tab); return; }
+    if (action.type === "open_url") { openAllowed(action.url); return; }
+    if (action.type === "set_param") {
+      const payload = { type: "set_param", name: action.name, value: action.value };
+      if (action.mode && action.mode !== "replace") payload.mode = action.mode;
+      post(payload);
+      return;
+    }
+    if (action.type === "reset_selections") { post({ type: "clear_selections" }); return; }
+    if (action.type === "reset_params") { post({ type: "reset_params" }); return; }
+  }
+  function activateSelectionElement(element) {
+    const name = element.getAttribute("data-selection");
+    const def = selections[name];
+    let values = {};
+    try { values = JSON.parse(element.getAttribute("data-values") || "{}"); } catch (_) { return; }
+    const dims = def && Array.isArray(def.dimensions) && def.dimensions.length ? def.dimensions : Object.keys(values);
+    const rows = tuplesFromValues(values, dims);
+    if (!rows) return;
+    post({ type: "set_selection", name: name, columns: dims, rows: rows });
+  }
+  function parseAction(element) {
+    try { return JSON.parse(element.getAttribute("data-action") || "{}"); } catch (_) { return null; }
+  }
 
   let pendingPost = null;
   async function post(payload) {
@@ -1064,6 +1174,26 @@ const INTERACTIVE_JS: &str = r#"
         const matched = row && active.some((value) => rowMatchesState(value, row, data.columns));
         mark.classList.add(matched ? "dash-selected" : "dash-dimmed");
       }
+    }
+    for (const element of document.querySelectorAll('[data-selection][data-values]:not([data-dash-mark])')) {
+      const name = element.getAttribute("data-selection");
+      const def = selections[name];
+      if (!def) continue;
+      element.classList.remove("dash-selected", "dash-dimmed");
+      element.setAttribute("aria-pressed", "false");
+      if (def.self !== "highlight" && def.self !== "filter") continue;
+      const active = state.selections && state.selections[name];
+      if (!active || active.kind === "none") continue;
+      let values = {};
+      try { values = JSON.parse(element.getAttribute("data-values") || "{}"); } catch (_) { continue; }
+      const dims = Array.isArray(def.dimensions) && def.dimensions.length ? def.dimensions : Object.keys(values);
+      const combos = tuplesFromValues(values, dims) || [];
+      const selected = active.kind === "tuples" && combos.some((combo) =>
+        (active.rows || []).some((row) => Array.isArray(row) && row.length === combo.length &&
+          row.every((item, index) => valueText(item) === valueText(combo[index])))
+      );
+      element.classList.add(selected ? "dash-selected" : "dash-dimmed");
+      element.setAttribute("aria-pressed", selected ? "true" : "false");
     }
   }
   function clearHover() {
@@ -1210,6 +1340,14 @@ const INTERACTIVE_JS: &str = r#"
     const clearButton = target.closest('[data-clear-selection]');
     if (clearButton) {
       post({ type: 'clear_selection', name: clearButton.dataset.clearSelection });
+      return;
+    }
+    const selectionElement = target.closest('[data-selection][data-values]');
+    if (selectionElement) { activateSelectionElement(selectionElement); return; }
+    const actionElement = target.closest('[data-action]');
+    if (actionElement) {
+      const action = parseAction(actionElement);
+      if (action) dispatchAction(action);
       return;
     }
     const mark = target.closest('[data-dash-mark]');
@@ -1386,31 +1524,48 @@ try {
   const client = new ClientDashboard({ wasm: instance.exports, ggsqlContext: ctx, dashboard, extracts });
   const hybrid = __HYBRID__;
   let pendingStatePost = null;
-  const options = hybrid ? {
-    onParam: async (name, value) => {
-      if (pendingStatePost) pendingStatePost.abort();
-      const controller = new AbortController();
-      pendingStatePost = controller;
-      try {
-        const response = await fetch("/api/state", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ type: "set_param", name, value }),
-          signal: controller.signal
-        });
-        if (!response.ok) {
-          console.error(await response.text());
-          return false;
-        }
-        window.location.reload();
-        return true;
-      } catch (error) {
-        if (error && error.name === "AbortError") return true;
-        console.error(error);
+  const postHybridState = async (payload) => {
+    if (pendingStatePost) pendingStatePost.abort();
+    const controller = new AbortController();
+    pendingStatePost = controller;
+    try {
+      const response = await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        console.error(await response.text());
         return false;
-      } finally {
-        if (pendingStatePost === controller) pendingStatePost = null;
       }
+      window.location.reload();
+      return true;
+    } catch (error) {
+      if (error && error.name === "AbortError") return true;
+      console.error(error);
+      return false;
+    } finally {
+      if (pendingStatePost === controller) pendingStatePost = null;
+    }
+  };
+  const options = hybrid ? {
+    onParam: async (name, value, mode) => {
+      const payload = { type: "set_param", name, value };
+      if (mode && mode !== "replace") payload.mode = mode;
+      return postHybridState(payload);
+    },
+    onAction: async (action) => {
+      if (!action || typeof action !== "object") return false;
+      if (action.type === "switch_tab" || action.type === "open_url") return false;
+      if (action.type === "reset_selections") return postHybridState({ type: "clear_selections" });
+      if (action.type === "reset_params") return postHybridState({ type: "reset_params" });
+      if (action.type === "set_param") {
+        const payload = { type: "set_param", name: action.name, value: action.value };
+        if (action.mode && action.mode !== "replace") payload.mode = action.mode;
+        return postHybridState(payload);
+      }
+      return false;
     }
   } : {};
   bindDashboardDom(client, document, options);
@@ -1433,6 +1588,53 @@ fn is_sidebar(node: &LayoutNode) -> bool {
 
 /// Runtime keys components by their explicit `id` or, when absent, by their
 /// layout path (e.g. `layout[1].children[0]`). Find the key for `block`.
+fn component_key_for(dashboard: &Dashboard, target: &Component) -> Option<String> {
+    fn explicit_id(component: &Component) -> Option<String> {
+        match component {
+            Component::Plot(block) | Component::Table(block) => block.id.clone(),
+            Component::Metric(card) => card.id.clone(),
+            Component::Gauge(card) => card.id.clone(),
+            Component::Funnel(block) => block.id.clone(),
+            Component::Pivot(block) => block.id.clone(),
+            Component::Image(block) => block.id.clone(),
+            Component::Button(block) => block.id.clone(),
+            Component::Input(_) | Component::Text(_) | Component::Code(_) => None,
+        }
+    }
+    fn walk(nodes: &[LayoutNode], prefix: &str, target: &Component) -> Option<String> {
+        for (index, node) in nodes.iter().enumerate() {
+            let path = format!("{prefix}[{index}]");
+            match node {
+                LayoutNode::Section(section) => {
+                    if let Some(found) =
+                        walk(&section.children, &format!("{path}.children"), target)
+                    {
+                        return Some(found);
+                    }
+                }
+                LayoutNode::Card(card) => {
+                    if let Some(found) = walk(&card.children, &format!("{path}.children"), target) {
+                        return Some(found);
+                    }
+                }
+                LayoutNode::Group(group) => {
+                    if let Some(found) = walk(&group.children, &format!("{path}.children"), target)
+                    {
+                        return Some(found);
+                    }
+                }
+                LayoutNode::Component(component) => {
+                    if std::ptr::eq(component, target) {
+                        return Some(explicit_id(component).unwrap_or(path));
+                    }
+                }
+            }
+        }
+        None
+    }
+    walk(&dashboard.layout, "layout", target).or_else(|| explicit_id(target))
+}
+
 fn component_key_for_block(dashboard: &Dashboard, target: &GgsqlBlock) -> Option<String> {
     fn walk(nodes: &[LayoutNode], prefix: &str, target: &GgsqlBlock) -> Option<String> {
         for (index, node) in nodes.iter().enumerate() {
@@ -1765,9 +1967,18 @@ fn render_component<R: Reader>(
             }
         }
         Component::Gauge(card) => render_gauge(ctx, card, in_card),
-        Component::Funnel(block) => render_funnel(ctx, block, in_card),
-        Component::Pivot(block) => render_pivot(ctx, block, in_card),
-        Component::Image(block) => render_image(ctx, block, in_card),
+        Component::Funnel(block) => {
+            let key = component_key_for(dashboard, component).unwrap_or_default();
+            render_funnel(ctx, block, &key, in_card)
+        }
+        Component::Pivot(block) => {
+            let key = component_key_for(dashboard, component).unwrap_or_default();
+            render_pivot(ctx, block, &key, in_card)
+        }
+        Component::Image(block) => {
+            let key = component_key_for(dashboard, component).unwrap_or_default();
+            render_image(ctx, block, &key, in_card)
+        }
         Component::Button(block) => render_button(ctx, block, in_card),
     }
 }
@@ -2096,10 +2307,24 @@ fn render_gauge<R: Reader>(
         let rad = angle.to_radians();
         format!("<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#17212b\" stroke-width=\"3\"/>", 100.0 + 58.0 * rad.cos(), 100.0 + 58.0 * rad.sin(), 100.0 + 82.0 * rad.cos(), 100.0 + 82.0 * rad.sin())
     }).unwrap_or_default();
+    let format_attr = metric.and_then(|m| m.format.clone()).unwrap_or_default();
+    let thresholds_json = serde_json::to_string(
+        &card
+            .thresholds
+            .iter()
+            .map(|t| serde_json::json!({ "to": t.to, "color": t.color }))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|_| "[]".to_string());
     let inner = format!(
-        "<div class=\"dash-gauge\" data-kind=\"gauge\" data-metric=\"{}\" data-value=\"{}\" role=\"img\" aria-label=\"{}: {}\"><div class=\"dash-gauge-title\">{}</div><svg viewBox=\"0 0 200 200\" class=\"dash-gauge-svg\" aria-hidden=\"true\"><circle cx=\"100\" cy=\"100\" r=\"70\" fill=\"none\" stroke=\"#e2e8f0\" stroke-width=\"16\"/><circle cx=\"100\" cy=\"100\" r=\"70\" fill=\"none\" stroke=\"{}\" stroke-width=\"16\" stroke-linecap=\"round\" stroke-dasharray=\"{:.2} {:.2}\" transform=\"rotate(-90 100 100)\"/>{}</svg><div class=\"dash-gauge-value\">{}</div><div class=\"dash-gauge-range\">{} – {}</div></div>",
+        "<div class=\"dash-gauge\" data-kind=\"gauge\" data-metric=\"{}\" data-value=\"{}\" data-min=\"{}\" data-max=\"{}\" data-format=\"{}\" data-title=\"{}\" data-thresholds=\"{}\" role=\"img\" aria-label=\"{}: {}\"><div class=\"dash-gauge-title\">{}</div><svg viewBox=\"0 0 200 200\" class=\"dash-gauge-svg\" aria-hidden=\"true\"><circle cx=\"100\" cy=\"100\" r=\"70\" fill=\"none\" stroke=\"#e2e8f0\" stroke-width=\"16\"/><circle data-gauge-arc cx=\"100\" cy=\"100\" r=\"70\" fill=\"none\" stroke=\"{}\" stroke-width=\"16\" stroke-linecap=\"round\" stroke-dasharray=\"{:.2} {:.2}\" transform=\"rotate(-90 100 100)\"/>{}</svg><div class=\"dash-gauge-value\" data-gauge-value>{}</div><div class=\"dash-gauge-range\">{} – {}</div></div>",
         escape_attr(&card.metric),
         escape_attr(&raw),
+        escape_attr(&min.to_string()),
+        escape_attr(&max.to_string()),
+        escape_attr(&format_attr),
+        escape_attr(&title),
+        escape_attr(&thresholds_json),
         escape_attr(&title),
         escape_attr(&formatted),
         escape_html(&title),
@@ -2129,6 +2354,7 @@ fn render_gauge<R: Reader>(
 fn render_funnel<R: Reader>(
     ctx: &RenderCtx<'_, R>,
     block: &FunnelBlock,
+    component_key: &str,
     in_card: bool,
 ) -> Result<String, RenderError> {
     let dashboard = ctx.dashboard;
@@ -2146,7 +2372,11 @@ fn render_funnel<R: Reader>(
         values.push((value, formatted, label));
     }
     let first = values.first().map(|v| v.0).unwrap_or(0.0).max(1e-9);
-    let component_id = block.id.clone().unwrap_or_default();
+    let component_id = if component_key.is_empty() {
+        block.id.clone().unwrap_or_default()
+    } else {
+        component_key.to_string()
+    };
     let selection = dashboard.frontmatter.selections.iter().find(|(_, sel)| {
         sel.from == component_id
             && sel.on == SelectionGesture::Click
@@ -2167,17 +2397,33 @@ fn render_funnel<R: Reader>(
             .value
             .clone()
             .unwrap_or_else(|| serde_json::Value::String(stage.metric.clone()));
-        let tag = if let Some((sel_name, _)) = selection {
-            let values_json = serde_json::json!({ block.selection_dimension.clone().unwrap_or_default(): stage_value }).to_string();
+        let metric_format = dashboard
+            .frontmatter
+            .metrics
+            .get(&stage.metric)
+            .and_then(|m| m.format.clone())
+            .unwrap_or_default();
+        let stage_attrs = format!(
+            "data-metric=\"{}\" data-format=\"{}\"",
+            escape_attr(&stage.metric),
+            escape_attr(&metric_format)
+        );
+        let tag = if let Some((sel_name, sel_def)) = selection {
+            let dimension = block
+                .selection_dimension
+                .clone()
+                .or_else(|| sel_def.dimensions.first().cloned())
+                .unwrap_or_default();
+            let values_json = serde_json::json!({ dimension: stage_value }).to_string();
             format!(
-                "<button type=\"button\" class=\"dash-funnel-stage\" data-kind=\"funnel-stage\" data-selection=\"{}\" data-values=\"{}\" aria-label=\"{}: {}\" aria-pressed=\"false\">",
+                "<button type=\"button\" class=\"dash-funnel-stage\" data-kind=\"funnel-stage\" {stage_attrs} data-selection=\"{}\" data-values=\"{}\" aria-label=\"{}: {}\" aria-pressed=\"false\">",
                 escape_attr(sel_name),
                 escape_attr(&values_json),
                 escape_attr(label),
                 escape_attr(formatted)
             )
         } else {
-            "<div class=\"dash-funnel-stage\" data-kind=\"funnel-stage\">".to_string()
+            format!("<div class=\"dash-funnel-stage\" data-kind=\"funnel-stage\" {stage_attrs}>")
         };
         let close = if selection.is_some() {
             "</button>"
@@ -2185,7 +2431,7 @@ fn render_funnel<R: Reader>(
             "</div>"
         };
         rows.push_str(&format!(
-            "{}<span class=\"dash-funnel-label\">{}</span><span class=\"dash-funnel-bar\"><span style=\"width:{:.1}%\"></span></span><span class=\"dash-funnel-value\">{} · {:.1}%{}</span>{}",
+            "{}<span class=\"dash-funnel-label\">{}</span><span class=\"dash-funnel-bar\"><span data-funnel-bar style=\"width:{:.1}%\"></span></span><span class=\"dash-funnel-value\" data-funnel-value>{} · {:.1}%{}</span>{}",
             tag,
             escape_html(label),
             width,
@@ -2197,7 +2443,8 @@ fn render_funnel<R: Reader>(
         previous = Some(*value);
     }
     let inner = format!(
-        "<div class=\"dash-funnel\" data-kind=\"funnel\"><div class=\"dash-funnel-title\">{}</div>{rows}</div>",
+        "<div class=\"dash-funnel\" data-kind=\"funnel\" data-component=\"{}\"><div class=\"dash-funnel-title\">{}</div>{rows}</div>",
+        escape_attr(&component_id),
         escape_html(&title)
     );
     if in_card {
@@ -2216,308 +2463,452 @@ fn pivot_missing_text(agg: PivotAgg, format: Option<&str>) -> String {
     }
 }
 
-fn pivot_aggregate(
-    agg: PivotAgg,
-    values: &[serde_json::Value],
-    value: &dash_ir::PivotValue,
-) -> String {
-    if values.is_empty() {
-        return pivot_missing_text(agg, value.format.as_deref());
+fn pivot_cell_value(df: &ggsql::DataFrame, column: &str, row: usize) -> serde_json::Value {
+    let raw = df
+        .column(column)
+        .map(|col| value_to_string(col, row))
+        .unwrap_or_default();
+    if raw.is_empty() || raw == "NULL" || raw == "null" {
+        serde_json::Value::Null
+    } else if let Ok(number) = raw.parse::<f64>() {
+        serde_json::Number::from_f64(number)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::String(raw))
+    } else {
+        serde_json::Value::String(raw)
     }
-    match agg {
-        PivotAgg::Count => {
-            if value.column == "*" {
-                format_metric(&values.len().to_string(), value.format.as_deref())
-            } else {
-                let count = values.iter().filter(|v| !v.is_null()).count();
-                format_metric(&count.to_string(), value.format.as_deref())
-            }
-        }
+}
+
+fn pivot_value_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn pivot_format_value(value_def: &dash_ir::PivotValue, value: &serde_json::Value) -> String {
+    if value.is_null() {
+        return pivot_missing_text(value_def.agg, value_def.format.as_deref());
+    }
+    match value_def.agg {
         PivotAgg::Concat => {
-            let mut parts: Vec<String> = values
-                .iter()
-                .filter(|v| !v.is_null())
-                .map(|v| match v {
-                    serde_json::Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                })
-                .collect();
-            if value.distinct {
-                parts.sort();
-                parts.dedup();
-            }
-            match value.order {
-                dash_ir::ConcatOrder::Asc => parts.sort(),
-                dash_ir::ConcatOrder::Desc => parts.sort_by(|a, b| b.cmp(a)),
-                dash_ir::ConcatOrder::None => {}
-            }
-            let separator = value.separator.as_deref().unwrap_or(", ");
-            let mut text = parts.join(separator);
+            let mut text = pivot_value_text(value);
             if text.chars().count() > 200 {
                 text = text.chars().take(199).collect::<String>() + "…";
             }
             text
         }
-        _ => {
-            let nums: Vec<f64> = values
-                .iter()
-                .filter_map(|v| match v {
-                    serde_json::Value::Number(n) => n.as_f64(),
-                    serde_json::Value::String(s) => s.trim().parse::<f64>().ok(),
-                    _ => None,
-                })
-                .collect();
-            if nums.is_empty() {
-                return pivot_missing_text(agg, value.format.as_deref());
+        _ => format_metric(&pivot_value_text(value), value_def.format.as_deref()),
+    }
+}
+
+fn pivot_values_html(values: &[serde_json::Value], defs: &[dash_ir::PivotValue]) -> String {
+    defs.iter()
+        .enumerate()
+        .map(|(index, value_def)| {
+            let value = values
+                .get(index)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            format!(
+                "<span class=\"dash-pivot-value\">{}</span>",
+                escape_html(&pivot_format_value(value_def, &value))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// First selection emitted by `component_id` for `gesture` whose dimensions
+/// are all available on the clicked target.
+fn pivot_selection(
+    dashboard: &Dashboard,
+    component_id: &str,
+    gesture: SelectionGesture,
+    available: &[String],
+) -> Option<(String, Vec<String>)> {
+    dashboard
+        .frontmatter
+        .selections
+        .iter()
+        .find_map(|(name, sel)| {
+            if sel.from != component_id || sel.on != gesture || sel.dimensions.is_empty() {
+                return None;
             }
-            let result = match agg {
-                PivotAgg::Sum => nums.iter().sum::<f64>(),
-                PivotAgg::Avg => nums.iter().sum::<f64>() / nums.len() as f64,
-                PivotAgg::Min => nums.iter().cloned().fold(f64::INFINITY, f64::min),
-                PivotAgg::Max => nums.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
-                _ => 0.0,
-            };
-            format_metric(&format!("{result}"), value.format.as_deref())
+            if sel.dimensions.iter().all(|dim| available.contains(dim)) {
+                Some((name.clone(), sel.dimensions.clone()))
+            } else {
+                None
+            }
+        })
+}
+
+fn pivot_selection_values(
+    dims: &[String],
+    row_dims: &[String],
+    row_values: &[serde_json::Value],
+    col_dim: &str,
+    col_value: &serde_json::Value,
+) -> Option<String> {
+    let mut map = serde_json::Map::new();
+    for dim in dims {
+        if let Some(index) = row_dims.iter().position(|candidate| candidate == dim) {
+            let value = row_values
+                .get(index)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            if value.is_null() {
+                return None;
+            }
+            map.insert(dim.clone(), value);
+        } else if dim == col_dim {
+            if col_value.is_null() {
+                return None;
+            }
+            map.insert(dim.clone(), col_value.clone());
+        } else {
+            return None;
         }
+    }
+    Some(serde_json::Value::Object(map).to_string())
+}
+
+fn pivot_selection_button(
+    selection: &Option<(String, Vec<String>)>,
+    values_json: &Option<String>,
+    inner: &str,
+) -> String {
+    match (selection, values_json) {
+        (Some((name, _)), Some(values)) => format!(
+            "<button type=\"button\" class=\"dash-pivot-click\" data-selection=\"{}\" data-values=\"{}\" aria-pressed=\"false\">{inner}</button>",
+            escape_attr(name),
+            escape_attr(values)
+        ),
+        _ => inner.to_string(),
     }
 }
 
 fn render_pivot<R: Reader>(
     ctx: &RenderCtx<'_, R>,
-    block: &PivotBlock,
+    _block: &PivotBlock,
+    component_key: &str,
     in_card: bool,
 ) -> Result<String, RenderError> {
     let dashboard = ctx.dashboard;
-    let model_sql = ctx.runtime.render_model_sql(&block.model)?;
-    let field = |name: &str| -> String {
-        if dashboard.frontmatter.dimensions.contains_key(name) {
-            ctx.runtime
-                .render_sql(&format!("{{{{dimensions.{}}}}}", name.trim()))
-                .unwrap_or_else(|_| name.to_string())
-        } else {
-            name.to_string()
-        }
-    };
-    let row_exprs: Vec<String> = block.rows.iter().map(|name| field(name)).collect();
-    let col_expr = block
-        .columns
-        .first()
-        .map(|name| field(name))
-        .unwrap_or_else(|| "1".to_string());
-    let value_exprs: Vec<String> = block.values.iter().map(|v| field(&v.column)).collect();
-    let mut selects: Vec<String> = Vec::new();
-    for expr in row_exprs
-        .iter()
-        .chain(std::iter::once(&col_expr))
-        .chain(value_exprs.iter())
-    {
-        selects.push(expr.clone());
-    }
-    let query = format!(
-        "SELECT {} FROM ({}) AS _dash_pivot",
-        selects.join(", "),
-        model_sql
-    );
-    let df = ctx.executor.execute_warehouse_sql(&query)?;
-    let width = block.rows.len() + 1 + block.values.len();
-    let col_names: Vec<String> = (0..width).map(|i| format!("c{i}")).collect();
-    let query2 = format!(
-        "SELECT {} FROM ({}) AS _dash_pivot",
-        selects
-            .iter()
-            .enumerate()
-            .map(|(i, expr)| format!("{expr} AS {}", col_names[i]))
-            .collect::<Vec<_>>()
-            .join(", "),
-        model_sql
-    );
-    let df = if df.width() == width {
-        df
+    let plan = ctx
+        .runtime
+        .render_pivot_sql_with_cache(component_key, &BTreeMap::new())?;
+    let pivot_id = if component_key.is_empty() {
+        plan.id.clone()
     } else {
-        ctx.executor.execute_warehouse_sql(&query2)?
+        component_key.to_string()
     };
-    let cell = |row: usize, idx: usize| -> serde_json::Value {
-        let name = format!("c{idx}");
-        let raw = df
-            .column(&name)
-            .map(|col| value_to_string(col, row))
-            .unwrap_or_default();
-        if raw.is_empty() || raw == "NULL" || raw == "null" {
-            serde_json::Value::Null
-        } else if let Ok(n) = raw.parse::<f64>() {
-            serde_json::Number::from_f64(n)
-                .map(serde_json::Value::Number)
-                .unwrap_or(serde_json::Value::String(raw))
-        } else {
-            serde_json::Value::String(raw)
-        }
-    };
-    let row_count = df.height();
-    let mut column_keys: Vec<String> = Vec::new();
+    let row_dims = plan.rows.clone();
+    let col_dim = plan.columns.clone();
+    let value_defs = plan.values.clone();
+
+    let cell_df = ctx.executor.execute_warehouse_sql(&plan.cell_sql)?;
+    let mut col_keys: Vec<String> = Vec::new();
+    let mut col_json: BTreeMap<String, serde_json::Value> = BTreeMap::new();
     let mut row_keys: Vec<Vec<String>> = Vec::new();
-    let mut cells: BTreeMap<(Vec<String>, String), Vec<Vec<serde_json::Value>>> = BTreeMap::new();
-    let mut all_values: Vec<Vec<serde_json::Value>> = vec![Vec::new(); block.values.len()];
-    let text_of = |value: &serde_json::Value| -> String {
-        match value {
-            serde_json::Value::Null => String::new(),
-            serde_json::Value::String(text) => text.clone(),
-            other => other.to_string(),
-        }
-    };
-    for r in 0..row_count {
-        let mut rk = Vec::new();
-        for i in 0..block.rows.len() {
-            rk.push(text_of(&cell(r, i)));
-        }
-        let ck = text_of(&cell(r, block.rows.len()));
-        if !column_keys.contains(&ck) {
-            column_keys.push(ck.clone());
-        }
-        if !row_keys.contains(&rk) {
-            row_keys.push(rk.clone());
-        }
-        let values_row: Vec<serde_json::Value> = (0..block.values.len())
-            .map(|vi| cell(r, block.rows.len() + 1 + vi))
+    let mut row_json: BTreeMap<Vec<String>, Vec<serde_json::Value>> = BTreeMap::new();
+    let mut cells: BTreeMap<(Vec<String>, String), Vec<serde_json::Value>> = BTreeMap::new();
+    for r in 0..cell_df.height() {
+        let row_values: Vec<serde_json::Value> = (0..row_dims.len())
+            .map(|i| pivot_cell_value(&cell_df, &format!("r{i}"), r))
             .collect();
-        cells.entry((rk, ck)).or_default().push(values_row.clone());
-        for (vi, value) in values_row.into_iter().enumerate() {
-            all_values[vi].push(value);
+        let row_key: Vec<String> = row_values.iter().map(pivot_value_text).collect();
+        let col_value = pivot_cell_value(&cell_df, "c0", r);
+        let col_key = pivot_value_text(&col_value);
+        let values: Vec<serde_json::Value> = (0..value_defs.len())
+            .map(|i| pivot_cell_value(&cell_df, &format!("v{i}"), r))
+            .collect();
+        if !col_keys.contains(&col_key) {
+            col_keys.push(col_key.clone());
+            col_json.insert(col_key.clone(), col_value);
         }
+        if !row_keys.contains(&row_key) {
+            row_keys.push(row_key.clone());
+            row_json.insert(row_key.clone(), row_values);
+        }
+        cells.insert((row_key, col_key), values);
     }
-    column_keys.sort();
+    col_keys.sort();
     row_keys.sort();
-    let show_rows = matches!(block.totals, PivotTotals::Rows | PivotTotals::Both);
-    let show_cols = matches!(block.totals, PivotTotals::Columns | PivotTotals::Both);
-    let header: String = column_keys
-        .iter()
-        .map(|key| format!("<th scope=\"col\">{}</th>", escape_html(key)))
-        .collect();
-    let mut body = String::new();
-    for rk in &row_keys {
-        body.push_str("<tr>");
-        for value in rk {
-            body.push_str(&format!("<th scope=\"row\">{}</th>", escape_html(value)));
-        }
-        for ck in &column_keys {
-            let empty: Vec<Vec<serde_json::Value>> = Vec::new();
-            let entries = cells.get(&(rk.clone(), ck.clone())).unwrap_or(&empty);
-            let mut html = String::new();
-            for (vi, value_def) in block.values.iter().enumerate() {
-                let values: Vec<serde_json::Value> =
-                    entries.iter().map(|row| row[vi].clone()).collect();
-                let text = pivot_aggregate(value_def.agg, &values, value_def);
-                if vi > 0 {
-                    html.push_str(" · ");
-                }
-                html.push_str(&format!(
-                    "<span class=\"dash-pivot-value\">{}</span>",
-                    escape_html(&text)
-                ));
+
+    let read_totals = |sql: &str,
+                       row_count: usize,
+                       with_col: bool|
+     -> Result<
+        (
+            BTreeMap<Vec<String>, Vec<serde_json::Value>>,
+            BTreeMap<String, Vec<serde_json::Value>>,
+        ),
+        ExecError,
+    > {
+        let df = ctx.executor.execute_warehouse_sql(sql)?;
+        let mut by_rows = BTreeMap::new();
+        let mut by_cols = BTreeMap::new();
+        for r in 0..df.height() {
+            let values: Vec<serde_json::Value> = (0..value_defs.len())
+                .map(|i| pivot_cell_value(&df, &format!("v{i}"), r))
+                .collect();
+            if with_col {
+                let col_key = pivot_value_text(&pivot_cell_value(&df, "c0", r));
+                by_cols.insert(col_key, values);
+            } else {
+                let key: Vec<String> = (0..row_count)
+                    .map(|i| pivot_value_text(&pivot_cell_value(&df, &format!("r{i}"), r)))
+                    .collect();
+                by_rows.insert(key, values);
             }
-            body.push_str(&format!("<td>{html}</td>"));
+        }
+        Ok((by_rows, by_cols))
+    };
+
+    let row_totals = if let Some(sql) = &plan.row_total_sql {
+        read_totals(sql, row_dims.len(), false)?.0
+    } else {
+        BTreeMap::new()
+    };
+    let col_totals = if let Some(sql) = &plan.col_total_sql {
+        read_totals(sql, 0, true)?.1
+    } else {
+        BTreeMap::new()
+    };
+    let grand_total: Vec<serde_json::Value> = if let Some(sql) = &plan.grand_total_sql {
+        let df = ctx.executor.execute_warehouse_sql(sql)?;
+        if df.height() > 0 {
+            (0..value_defs.len())
+                .map(|i| pivot_cell_value(&df, &format!("v{i}"), 0))
+                .collect()
+        } else {
+            vec![serde_json::Value::Null; value_defs.len()]
+        }
+    } else {
+        Vec::new()
+    };
+    let mut subtotal_tables: Vec<(usize, BTreeMap<Vec<String>, Vec<serde_json::Value>>)> =
+        Vec::new();
+    for (prefix, sql) in &plan.subtotal_sql {
+        let (map, _) = read_totals(sql, *prefix, false)?;
+        subtotal_tables.push((*prefix, map));
+    }
+
+    let show_rows = matches!(plan.totals, PivotTotals::Rows | PivotTotals::Both);
+    let show_cols = matches!(plan.totals, PivotTotals::Columns | PivotTotals::Both);
+    let show_grand = matches!(plan.totals, PivotTotals::Both);
+
+    let mut cell_available = row_dims.clone();
+    cell_available.push(col_dim.clone());
+    let body_selection = pivot_selection(
+        dashboard,
+        &pivot_id,
+        SelectionGesture::Click,
+        &cell_available,
+    );
+    let row_selection =
+        pivot_selection(dashboard, &pivot_id, SelectionGesture::RowClick, &row_dims);
+    let col_selection = pivot_selection(
+        dashboard,
+        &pivot_id,
+        SelectionGesture::ColumnClick,
+        std::slice::from_ref(&col_dim),
+    );
+
+    let column_header: String = col_keys
+        .iter()
+        .map(|key| {
+            let inner = if key.is_empty() {
+                "—".to_string()
+            } else {
+                escape_html(key)
+            };
+            let col_value = col_json
+                .get(key)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let values = col_selection
+                .as_ref()
+                .and_then(|(_, dims)| pivot_selection_values(dims, &[], &[], &col_dim, &col_value));
+            let content = if values.is_some() {
+                pivot_selection_button(&col_selection, &values, &inner)
+            } else {
+                inner
+            };
+            format!("<th scope=\"col\">{content}</th>")
+        })
+        .collect();
+
+    let empty_values = vec![serde_json::Value::Null; value_defs.len()];
+    let mut body = String::new();
+    for (row_index, rk) in row_keys.iter().enumerate() {
+        let rjson = row_json.get(rk).cloned().unwrap_or_default();
+        body.push_str("<tr>");
+        for (dim_index, value) in rk.iter().enumerate() {
+            let inner = if value.is_empty() {
+                "—".to_string()
+            } else {
+                escape_html(value)
+            };
+            let values = row_selection.as_ref().and_then(|(_, dims)| {
+                pivot_selection_values(dims, &row_dims, &rjson, &col_dim, &serde_json::Value::Null)
+            });
+            let content = if values.is_some() {
+                pivot_selection_button(&row_selection, &values, &inner)
+            } else {
+                inner
+            };
+            body.push_str(&format!(
+                "<th scope=\"row\" data-row-dim=\"{}\">{content}</th>",
+                escape_attr(&row_dims[dim_index])
+            ));
+        }
+        for ck in &col_keys {
+            let entries = cells.get(&(rk.clone(), ck.clone()));
+            let values = entries.cloned().unwrap_or_else(|| empty_values.clone());
+            let cjson = col_json.get(ck).cloned().unwrap_or(serde_json::Value::Null);
+            let mut selection_values = None;
+            if entries.is_some() {
+                if let Some((_, dims)) = &body_selection {
+                    let combined =
+                        pivot_selection_values(dims, &row_dims, &rjson, &col_dim, &cjson);
+                    if combined.is_some() && values.iter().all(|value| !value.is_null()) {
+                        selection_values = combined;
+                    }
+                }
+            }
+            let inner = pivot_values_html(&values, &value_defs);
+            let content = pivot_selection_button(&body_selection, &selection_values, &inner);
+            let missing_class = if entries.is_none() {
+                " dash-pivot-missing-cell"
+            } else {
+                ""
+            };
+            body.push_str(&format!(
+                "<td class=\"dash-pivot-cell{missing_class}\">{content}</td>"
+            ));
         }
         if show_rows {
-            let mut html = String::new();
-            for (vi, value_def) in block.values.iter().enumerate() {
-                let values: Vec<serde_json::Value> = all_values[vi].clone();
-                // Row totals are computed over all columns for this row below.
-                let _ = values;
-                let _ = value_def;
-            }
-            let mut row_total = String::new();
-            for (vi, value_def) in block.values.iter().enumerate() {
-                let values: Vec<serde_json::Value> = column_keys
-                    .iter()
-                    .flat_map(|ck| {
-                        cells
-                            .get(&(rk.clone(), ck.clone()))
-                            .map(|entries| {
-                                entries
-                                    .iter()
-                                    .map(|row| row[vi].clone())
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default()
-                    })
-                    .collect();
-                let text = pivot_aggregate(value_def.agg, &values, value_def);
-                if vi > 0 {
-                    row_total.push_str(" · ");
-                }
-                row_total.push_str(&format!(
-                    "<span class=\"dash-pivot-value\">{}</span>",
-                    escape_html(&text)
-                ));
-            }
-            html.push_str(&row_total);
-            body.push_str(&format!("<td class=\"dash-pivot-total\">{html}</td>"));
+            let values = row_totals
+                .get(rk)
+                .cloned()
+                .unwrap_or_else(|| empty_values.clone());
+            body.push_str(&format!(
+                "<td class=\"dash-pivot-total\">{}</td>",
+                pivot_values_html(&values, &value_defs)
+            ));
         }
         body.push_str("</tr>");
+
+        if plan.subtotals && row_dims.len() >= 2 {
+            let next = row_keys.get(row_index + 1);
+            for k in (1..row_dims.len()).rev() {
+                let boundary = match next {
+                    None => true,
+                    Some(next_key) => next_key[..k] != rk[..k],
+                };
+                if !boundary {
+                    continue;
+                }
+                let prefix_key: Vec<String> = rk[..k].to_vec();
+                let subtotal_values = subtotal_tables
+                    .iter()
+                    .find(|(prefix, _)| *prefix == k)
+                    .and_then(|(_, map)| map.get(&prefix_key))
+                    .cloned()
+                    .unwrap_or_else(|| empty_values.clone());
+                let label = format!(
+                    "{} subtotal",
+                    prefix_key
+                        .iter()
+                        .map(|part| if part.is_empty() {
+                            "—"
+                        } else {
+                            part.as_str()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                );
+                body.push_str("<tr class=\"dash-pivot-subtotal\">");
+                body.push_str(&format!(
+                    "<th scope=\"rowgroup\" colspan=\"{}\">{}</th>",
+                    k,
+                    escape_html(&label)
+                ));
+                for _ in k..row_dims.len() {
+                    body.push_str("<th></th>");
+                }
+                for _ in &col_keys {
+                    body.push_str(&format!(
+                        "<td class=\"dash-pivot-total\">{}</td>",
+                        pivot_values_html(&subtotal_values, &value_defs)
+                    ));
+                }
+                if show_rows {
+                    body.push_str(&format!(
+                        "<td class=\"dash-pivot-total\">{}</td>",
+                        pivot_values_html(&subtotal_values, &value_defs)
+                    ));
+                }
+                body.push_str("</tr>");
+            }
+        }
+    }
+    if row_keys.is_empty() {
+        let colspan = row_dims.len() + col_keys.len().max(1) + if show_rows { 1 } else { 0 };
+        body.push_str(&format!(
+            "<tr><td colspan=\"{colspan}\" class=\"dash-pivot-missing\">No data</td></tr>"
+        ));
     }
     if show_cols {
-        body.push_str("<tr class=\"dash-pivot-total\">");
-        if show_rows {
-            body.push_str("<th scope=\"row\">Total</th>");
-        }
-        for _ in 0..block.rows.len().saturating_sub(1) {
+        body.push_str("<tr class=\"dash-pivot-total-row\">");
+        body.push_str("<th scope=\"row\">Total</th>");
+        let extra_headers = row_dims.len().saturating_sub(1);
+        for _ in 0..extra_headers {
             body.push_str("<th></th>");
         }
-        for ck in &column_keys {
-            let mut html = String::new();
-            for (vi, value_def) in block.values.iter().enumerate() {
-                let values: Vec<serde_json::Value> = row_keys
-                    .iter()
-                    .flat_map(|rk| {
-                        cells
-                            .get(&(rk.clone(), ck.clone()))
-                            .map(|entries| {
-                                entries
-                                    .iter()
-                                    .map(|row| row[vi].clone())
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default()
-                    })
-                    .collect();
-                let text = pivot_aggregate(value_def.agg, &values, value_def);
-                if vi > 0 {
-                    html.push_str(" · ");
-                }
-                html.push_str(&format!(
-                    "<span class=\"dash-pivot-value\">{}</span>",
-                    escape_html(&text)
-                ));
-            }
-            body.push_str(&format!("<td>{html}</td>"));
+        for ck in &col_keys {
+            let values = col_totals
+                .get(ck)
+                .cloned()
+                .unwrap_or_else(|| empty_values.clone());
+            body.push_str(&format!(
+                "<td class=\"dash-pivot-total\">{}</td>",
+                pivot_values_html(&values, &value_defs)
+            ));
         }
-        if show_rows {
-            let mut html = String::new();
-            for (vi, value_def) in block.values.iter().enumerate() {
-                let text = pivot_aggregate(value_def.agg, &all_values[vi], value_def);
-                if vi > 0 {
-                    html.push_str(" · ");
-                }
-                html.push_str(&format!(
-                    "<span class=\"dash-pivot-value\">{}</span>",
-                    escape_html(&text)
-                ));
-            }
-            body.push_str(&format!("<td class=\"dash-pivot-total\">{html}</td>"));
+        if show_grand {
+            let values = if grand_total.is_empty() {
+                empty_values.clone()
+            } else {
+                grand_total.clone()
+            };
+            body.push_str(&format!(
+                "<td class=\"dash-pivot-total\">{}</td>",
+                pivot_values_html(&values, &value_defs)
+            ));
         }
         body.push_str("</tr>");
     }
-    let head_rows = format!(
-        "<tr><th scope=\"col\"></th>{}{}</tr>",
-        (0..block.rows.len().saturating_sub(1))
-            .map(|_| "<th></th>".to_string())
-            .collect::<String>(),
-        header
-    );
+    let header_cells = row_dims
+        .iter()
+        .map(|dim| {
+            format!(
+                "<th scope=\"col\" data-row-dim=\"{}\">{}</th>",
+                escape_attr(dim),
+                escape_html(dim)
+            )
+        })
+        .collect::<String>();
+    let head_rows = format!("<tr>{header_cells}{column_header}</tr>");
     let inner = format!(
-        "<div class=\"dash-pivot\" data-kind=\"pivot\" data-pivot-model=\"{}\" data-page-size=\"{}\"><div class=\"dash-pivot-title\">{}</div><table class=\"dash-pivot-table\"><thead>{head_rows}</thead><tbody>{body}</tbody></table></div>",
-        escape_attr(&block.model),
-        block.page_size.unwrap_or(50),
-        escape_html(block.title.as_deref().unwrap_or("Pivot"))
+        "<div class=\"dash-pivot\" data-kind=\"pivot\" data-component=\"{}\" data-pivot-model=\"{}\" data-page-size=\"{}\"><div class=\"dash-pivot-title\">{}</div><table class=\"dash-pivot-table\"><thead>{head_rows}</thead><tbody>{body}</tbody></table></div>",
+        escape_attr(&pivot_id),
+        escape_attr(&plan.model),
+        plan.page_size,
+        escape_html(&plan.title)
     );
     if in_card {
         Ok(inner)
@@ -2531,10 +2922,15 @@ fn render_pivot<R: Reader>(
 fn render_image<R: Reader>(
     ctx: &RenderCtx<'_, R>,
     block: &ImageBlock,
+    component_key: &str,
     in_card: bool,
 ) -> Result<String, RenderError> {
     let dashboard = ctx.dashboard;
-    let image_id = block.id.as_deref().unwrap_or("image");
+    let image_id = if component_key.is_empty() {
+        block.id.clone().unwrap_or_else(|| "image".to_string())
+    } else {
+        component_key.to_string()
+    };
     let selection = dashboard
         .frontmatter
         .selections
@@ -2559,88 +2955,101 @@ fn render_image<R: Reader>(
             escape_attr(&height)
         )
     };
+    let (src, size_warning) = match resolve_image_source(ctx, &block.src) {
+        Ok(resolved) => resolved,
+        Err(message) => {
+            let inner = format!(
+                "<div class=\"card image-card bslib-card card-body\"><div class=\"error\" data-image-error>{}</div></div>",
+                escape_html(&message)
+            );
+            return Ok(inner);
+        }
+    };
     let mut areas = String::new();
+    let mut areas_error: Option<String> = None;
+    let mut skipped_areas = 0usize;
     if let Some(model_name) = block.areas_model.as_deref() {
         let model_sql = ctx.runtime.render_model_sql(model_name)?;
-        let shape_cols = match block.area_shape {
-            AreaShape::Circle => vec!["cx", "cy", "r"],
-            _ => vec!["x", "y", "w", "h"],
-        };
         let dims: Vec<String> = selection
             .map(|(_, sel)| sel.dimensions.clone())
             .unwrap_or_default();
-        let mut cols: Vec<String> = shape_cols.iter().map(|s| s.to_string()).collect();
-        cols.extend(dims.iter().cloned());
-        cols.push("label".to_string());
-        let sql = format!(
-            "SELECT {} FROM ({}) AS _dash_areas LIMIT 500",
-            cols.iter()
-                .map(|c| c.clone())
-                .collect::<Vec<_>>()
-                .join(", "),
-            model_sql
-        );
-        if let Ok(df) = ctx.executor.execute_warehouse_sql(&sql) {
-            let rows = df.height();
-            for r in 0..rows {
-                let mut values = serde_json::Map::new();
-                let mut ok = true;
-                for (i, dim) in dims.iter().enumerate() {
-                    let raw = df
-                        .column(&cols[shape_cols.len() + i])
+        let sql = format!("SELECT * FROM ({model_sql}) AS _dash_areas LIMIT 500");
+        match ctx.executor.execute_warehouse_sql(&sql) {
+            Ok(df) => {
+                let rows = df.height();
+                for r in 0..rows {
+                    let mut values = serde_json::Map::new();
+                    let mut ok = true;
+                    for dim in &dims {
+                        let raw = df
+                            .column(dim)
+                            .map(|c| value_to_string(c, r))
+                            .unwrap_or_default();
+                        if raw.is_empty() || raw == "NULL" || raw == "null" {
+                            ok = false;
+                            break;
+                        }
+                        values.insert(dim.clone(), serde_json::Value::String(raw));
+                    }
+                    if !ok {
+                        skipped_areas += 1;
+                        continue;
+                    }
+                    let num = |name: &str| -> f64 {
+                        df.column(name)
+                            .map(|c| value_to_string(c, r).parse::<f64>().unwrap_or(0.0))
+                            .unwrap_or(0.0)
+                    };
+                    let label = df
+                        .column("label")
                         .map(|c| value_to_string(c, r))
                         .unwrap_or_default();
-                    if raw.is_empty() || raw == "NULL" || raw == "null" {
-                        ok = false;
-                        break;
-                    }
-                    values.insert(dim.clone(), serde_json::Value::String(raw));
-                }
-                if !ok {
-                    continue;
-                }
-                let num = |name: &str| -> f64 {
-                    df.column(name)
-                        .map(|c| value_to_string(c, r).parse::<f64>().unwrap_or(0.0))
-                        .unwrap_or(0.0)
-                };
-                let label = df
-                    .column("label")
-                    .map(|c| value_to_string(c, r))
-                    .unwrap_or_default();
-                let values_json = serde_json::Value::Object(values).to_string();
-                let (shape_attr, style) = match block.area_shape {
-                    AreaShape::Circle => (
-                        "circle",
-                        format!(
-                            "left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;",
-                            num("cx") - num("r"),
-                            num("cy") - num("r"),
-                            2.0 * num("r"),
-                            2.0 * num("r")
+                    let label = if label.trim().is_empty() {
+                        "Area".to_string()
+                    } else {
+                        label
+                    };
+                    let values_json = serde_json::Value::Object(values).to_string();
+                    let (shape_attr, style) = match block.area_shape {
+                        AreaShape::Circle => (
+                            "circle",
+                            format!(
+                                "left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;border-radius:50%;",
+                                num("cx") - num("r"),
+                                num("cy") - num("r"),
+                                2.0 * num("r"),
+                                2.0 * num("r")
+                            ),
                         ),
-                    ),
-                    _ => (
-                        "rect",
-                        format!(
-                            "left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;",
-                            num("x"),
-                            num("y"),
-                            num("w"),
-                            num("h")
+                        _ => (
+                            "rect",
+                            format!(
+                                "left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;",
+                                num("x"),
+                                num("y"),
+                                num("w"),
+                                num("h")
+                            ),
                         ),
-                    ),
-                };
-                let selection_attr = selection
-                    .map(|(name, _)| {
-                        format!(
-                            " data-selection=\"{}\" data-values=\"{}\"",
-                            escape_attr(name),
-                            escape_attr(&values_json)
-                        )
-                    })
-                    .unwrap_or_default();
-                areas.push_str(&format!("<button type=\"button\" class=\"dash-image-area\" data-kind=\"image-area\" data-area-shape=\"{}\" style=\"{}\"{} aria-label=\"{}\" aria-pressed=\"false\" title=\"{}\"></button>", shape_attr, style, selection_attr, escape_attr(&label), escape_attr(&label)));
+                    };
+                    let selection_attr = selection
+                        .map(|(name, _)| {
+                            format!(
+                                " data-selection=\"{}\" data-values=\"{}\"",
+                                escape_attr(name),
+                                escape_attr(&values_json)
+                            )
+                        })
+                        .unwrap_or_default();
+                    areas.push_str(&format!(
+                        "<button type=\"button\" class=\"dash-image-area\" data-kind=\"image-area\" data-area-shape=\"{shape_attr}\" style=\"{style}\"{selection_attr} aria-label=\"{}\" aria-pressed=\"false\" title=\"{}\"></button>",
+                        escape_attr(&label),
+                        escape_attr(&label)
+                    ));
+                }
+            }
+            Err(err) => {
+                areas_error = Some(err.to_string());
             }
         }
     } else {
@@ -2691,13 +3100,24 @@ fn render_image<R: Reader>(
                         .collect(),
                 )
                 .to_string();
-                areas.push_str(&format!("<button type=\"button\" class=\"dash-image-area\" data-kind=\"image-area\" style=\"{}\" data-selection=\"{}\" data-values=\"{}\" aria-label=\"{}\" aria-pressed=\"false\" title=\"{}\"></button>", style, escape_attr(selection_name), escape_attr(&values_json), escape_attr(&area.label), escape_attr(&area.label)));
+                areas.push_str(&format!(
+                    "<button type=\"button\" class=\"dash-image-area\" data-kind=\"image-area\" style=\"{style}\" data-selection=\"{}\" data-values=\"{}\" aria-label=\"{}\" aria-pressed=\"false\" title=\"{}\"></button>",
+                    escape_attr(selection_name),
+                    escape_attr(&values_json),
+                    escape_attr(&area.label),
+                    escape_attr(&area.label)
+                ));
             } else if let Some(action) = &area.action {
-                areas.push_str(&format!("<button type=\"button\" class=\"dash-image-area\" data-kind=\"image-area\" style=\"{}\" data-action=\"{}\" aria-label=\"{}\" title=\"{}\"></button>", style, escape_attr(&action_json(action)), escape_attr(&area.label), escape_attr(&area.label)));
+                areas.push_str(&format!(
+                    "<button type=\"button\" class=\"dash-image-area\" data-kind=\"image-area\" style=\"{style}\" data-action=\"{}\" aria-label=\"{}\" title=\"{}\"></button>",
+                    escape_attr(&action_json(action)),
+                    escape_attr(&area.label),
+                    escape_attr(&area.label)
+                ));
             } else {
                 areas.push_str(&format!(
-                    "<span class=\"dash-image-area\" style=\"{}\" title=\"{}\"></span>",
-                    style,
+                    "<button type=\"button\" class=\"dash-image-area\" style=\"{style}\" aria-label=\"{}\" title=\"{}\"></button>",
+                    escape_attr(&area.label),
                     escape_attr(&area.label)
                 ));
             }
@@ -2713,15 +3133,39 @@ fn render_image<R: Reader>(
         .as_deref()
         .map(|c| format!("<figcaption>{}</figcaption>", escape_html(c)))
         .unwrap_or_default();
+    let selection_name = selection.map(|(name, _)| name.clone()).unwrap_or_default();
+    let areas_model_attr = block.areas_model.clone().unwrap_or_default();
+    let area_shape = match block.area_shape {
+        AreaShape::Circle => "circle",
+        AreaShape::Poly => "poly",
+        AreaShape::Rect => "rect",
+    };
+    let warning_attr = size_warning
+        .map(|warning| format!(" data-image-warning=\"{}\"", escape_attr(warning)))
+        .unwrap_or_default();
+    let error_html = areas_error
+        .map(|err| {
+            format!(
+                "<div class=\"error\" data-image-error>Image areas query failed: {}</div>",
+                escape_html(&err)
+            )
+        })
+        .unwrap_or_default();
+    let skipped_html = if skipped_areas > 0 {
+        format!(
+            "<div class=\"dash-image-warning\" role=\"status\">{} area(s) skipped: a selection value was null.</div>",
+            skipped_areas
+        )
+    } else {
+        String::new()
+    };
     let inner = format!(
-        "<figure class=\"dash-image\" data-kind=\"image\" style=\"{}object-fit:{};\">{title}<div class=\"dash-image-frame\"><img src=\"{}\" alt=\"{}\" style=\"object-fit:{};\" loading=\"lazy\"/>{}</div>{}</figure>",
-        size_style,
-        fit,
-        escape_attr(&block.src),
+        "<figure class=\"dash-image\" data-kind=\"image\" data-component=\"{}\" data-fit=\"{fit}\" data-areas-model=\"{}\" data-area-shape=\"{area_shape}\" data-selection=\"{}\" style=\"{size_style}\"{warning_attr}>{title}<div class=\"dash-image-frame\"><img src=\"{}\" alt=\"{}\" style=\"object-fit:{fit};\" loading=\"lazy\"/><div class=\"dash-image-areas\">{areas}</div></div>{error_html}{skipped_html}{caption}</figure>",
+        escape_attr(&image_id),
+        escape_attr(&areas_model_attr),
+        escape_attr(&selection_name),
+        escape_attr(&src),
         escape_attr(&block.alt),
-        fit,
-        areas,
-        caption
     );
     if in_card {
         Ok(inner)
@@ -2952,6 +3396,101 @@ fn escape_html(input: &str) -> String {
 
 fn escape_attr(input: &str) -> String {
     escape_html(input)
+}
+
+const IMAGE_EMBED_LIMIT_PER_FILE: usize = 5 * 1024 * 1024;
+const IMAGE_EMBED_LIMIT_TOTAL: usize = 20 * 1024 * 1024;
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let value = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((value >> 18) & 63) as usize] as char);
+        out.push(TABLE[((value >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((value >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(value & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn image_mime_for_path(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("svg") => "image/svg+xml",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("avif") => "image/avif",
+        Some("bmp") => "image/bmp",
+        Some("ico") => "image/x-icon",
+        _ => "image/png",
+    }
+}
+
+/// Resolve an `.image` source to something usable in a `src` attribute.
+/// Remote `http(s)` URLs are kept verbatim; local relative paths are read and
+/// embedded as data URIs under the per-file/total size budgets.
+fn resolve_image_source<R: Reader>(
+    ctx: &RenderCtx<'_, R>,
+    src: &str,
+) -> Result<(String, Option<&'static str>), String> {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return Err("image_missing_src: image `src` is empty".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("data:") || lower.starts_with("file:") || lower.starts_with("javascript:")
+    {
+        return Err(format!(
+            "image_invalid_src: `{}` scheme is not allowed",
+            trimmed.split(':').next().unwrap_or(trimmed)
+        ));
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok((trimmed.to_string(), None));
+    }
+    let path = std::path::Path::new(trimmed);
+    if path.is_absolute() {
+        return Err("image_invalid_src: local image paths must be relative to the QMD".to_string());
+    }
+    let base = ctx
+        .options
+        .base_dir
+        .clone()
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let full = base.join(path);
+    let bytes = std::fs::read(&full)
+        .map_err(|err| format!("image_missing_file: {} ({err})", full.display()))?;
+    let mut warning = None;
+    if bytes.len() > IMAGE_EMBED_LIMIT_PER_FILE {
+        warning = Some("image_too_large: image exceeds 5 MB");
+    }
+    let used = ctx.embedded_image_bytes.get();
+    if used + bytes.len() > IMAGE_EMBED_LIMIT_TOTAL {
+        warning = Some("image_too_large: total embedded images exceed 20 MB");
+    }
+    ctx.embedded_image_bytes.set(used + bytes.len());
+    let mime = image_mime_for_path(&full);
+    Ok((
+        format!("data:{mime};base64,{}", base64_encode(&bytes)),
+        warning,
+    ))
 }
 
 #[cfg(test)]
@@ -3294,7 +3833,7 @@ FORMAT revenue LABEL * => '{:num %.0f}'
             "hybrid mode should enable parameter controls: {html}"
         );
         assert!(
-            html.contains("onParam: async (name, value) =>"),
+            html.contains("onParam: async (name, value, mode) =>"),
             "hybrid server bridge missing: {html}"
         );
         assert!(
@@ -4082,5 +4621,308 @@ Only static text.
         assert!(fragment.contains("data-dash-grid-item"));
         assert!(!fragment.contains("id=\"dash-sidebar\""));
         assert!(!fragment.contains("data-param=\"region\""));
+    }
+    const NEW_COMPONENTS_QMD: &str = r#"---
+title: "Components"
+sources:
+  local: { ggsql_uri: "sqlite://:memory:" }
+dimensions:
+  region: { from: "region" }
+  category: { from: "category" }
+  channel: { from: "channel" }
+  stage: { from: "stage" }
+  group: { from: "group" }
+params:
+  group:
+    type: multi_select
+    choices: [A, B]
+    default: []
+selections:
+  funnel_pick:
+    from: sales_funnel
+    on: click
+    dimensions: [stage]
+    mode: toggle
+    self: highlight
+  pivot_cell:
+    from: revenue_pivot
+    on: click
+    dimensions: [region, channel]
+    mode: toggle
+    self: highlight
+  pivot_row:
+    from: revenue_pivot
+    on: row_click
+    dimensions: [region]
+  pivot_col:
+    from: revenue_pivot
+    on: column_click
+    dimensions: [channel]
+  image_pick:
+    from: map_img
+    on: click
+    dimensions: [group]
+    mode: toggle
+    self: highlight
+models:
+  sales:
+    sql: "SELECT region, category, channel, revenue, order_id FROM sales"
+metrics:
+  avg_sale:
+    model: sales
+    expr: "AVG(revenue)"
+    format: "$,.2f"
+    label: "Avg Sale"
+  visits:
+    model: sales
+    expr: "COUNT(*)"
+    format: int
+    label: Visits
+  orders:
+    model: sales
+    expr: "COUNT(DISTINCT order_id)"
+    format: int
+    label: Orders
+  buyers:
+    model: sales
+    expr: "COUNT(DISTINCT region)"
+    format: int
+    label: Buyers
+---
+
+::: {.gauge id="gauge" title="Avg Sale" metric="avg_sale" min=0 max=250 target=150}
+thresholds:
+  - {to: 100, color: warning}
+  - {to: 250, color: ok}
+:::
+
+::: {.funnel id="sales_funnel" title="Sales funnel" selection_dimension="stage"}
+stages:
+  - {metric: visits, label: Visits, value: visit}
+  - {metric: orders, label: Orders, value: order}
+  - {metric: buyers, label: Buyers, value: buyer}
+:::
+
+::: {.pivot id="revenue_pivot" title="Revenue matrix"}
+model: sales
+rows: [region, category]
+columns: [channel]
+values:
+  - {column: revenue, agg: sum, label: Revenue, format: "$,.2f"}
+  - {column: revenue, agg: avg, label: "Avg", format: ".1f"}
+  - {column: category, agg: concat, label: Categories, separator: "|", distinct: true, order: asc}
+totals: both
+subtotals: true
+page_size: 2
+:::
+
+::: {.image id="map_img" src="map.png" alt="Map" title="Pick a group" fit="contain"}
+areas:
+  - shape: rect
+    x: 10
+    y: 20
+    w: 6
+    h: 8
+    label: "Group A"
+    selection: image_pick
+    values: {group: [A1, A2]}
+  - shape: circle
+    cx: 40
+    cy: 30
+    r: 4
+    label: "Reset"
+    action: {type: reset_params}
+:::
+
+::: {.button id="toggle_group" label="Toggle group A" style="primary"}
+action: {type: set_param, name: group, value: A, mode: toggle}
+:::
+"#;
+
+    fn new_components_reader() -> SqliteReader {
+        let reader = SqliteReader::from_connection_string("sqlite://:memory:").unwrap();
+        reader
+            .execute_sql(
+                "CREATE TABLE sales (region TEXT, category TEXT, channel TEXT, revenue REAL, order_id TEXT)",
+            )
+            .unwrap();
+        reader
+            .execute_sql(
+                "INSERT INTO sales VALUES
+                 ('North','A','online',100,'o1'),
+                 ('North','A','store',50,'o2'),
+                 ('North','B','online',200,'o3'),
+                 ('South','A','online',75,'o4'),
+                 ('South','B','store',125,'o5'),
+                 ('South','B','online',25,'o6')",
+            )
+            .unwrap();
+        reader
+    }
+
+    #[test]
+    fn renders_gauge_funnel_pivot_image_and_button_components() {
+        let temp = std::env::temp_dir().join(format!(
+            "q2dash-new-components-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::write(temp.join("map.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
+
+        let dashboard = parse_dashboard(NEW_COMPONENTS_QMD).expect("qmd parses");
+        let report = validate(&dashboard);
+        assert!(
+            report.is_valid(),
+            "invalid dashboard: {:#?}",
+            report.diagnostics
+        );
+        let image_report = dash_semantics::validate_image_files(&dashboard, &temp);
+        assert!(
+            image_report.diagnostics.is_empty(),
+            "image files: {:#?}",
+            image_report.diagnostics
+        );
+        let runtime = Runtime::new(dashboard.clone());
+        let reader = new_components_reader();
+        let html = render_dashboard_with_options(
+            &dashboard,
+            &runtime,
+            &reader,
+            &RenderOptions {
+                base_dir: Some(temp.clone()),
+                interactive: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Gauge: custom format, threshold colour and target metadata.
+        assert!(html.contains("data-kind=\"gauge\""), "gauge rendered");
+        assert!(html.contains("$95.83"), "gauge formatted value: {html}");
+        assert!(
+            html.contains("stroke=\"#b45309\""),
+            "threshold warning colour"
+        );
+        assert!(html.contains("data-gauge-value"), "gauge hook for client");
+
+        // Funnel: declared stage order, formatted values, percentages and
+        // clickable stages wired to the declared selection.
+        assert!(html.contains("data-kind=\"funnel\""), "funnel rendered");
+        let visits = html.find("data-metric=\"visits\"").unwrap();
+        let orders = html.find("data-metric=\"orders\"").unwrap();
+        let buyers = html.find("data-metric=\"buyers\"").unwrap();
+        assert!(visits < orders && orders < buyers, "funnel order preserved");
+        assert!(html.contains("6 · 100.0%"), "first stage percentage");
+        assert!(
+            html.contains("data-selection=\"funnel_pick\""),
+            "funnel selection"
+        );
+        assert!(
+            html.contains("&quot;stage&quot;:&quot;visit&quot;"),
+            "funnel stage value"
+        );
+
+        // Pivot: SQL aggregate cells and totals (avg grand total 575/6),
+        // missing cells render 0 for sum, row subtotal, totals non-clickable,
+        // body/row/column selection hooks, and concat.
+        assert!(html.contains("data-kind=\"pivot\""), "pivot rendered");
+        assert!(html.contains("data-component=\"revenue_pivot\""));
+        assert!(html.contains("$575.00"), "grand total revenue: {html}");
+        assert!(
+            html.contains("95.8"),
+            "grand total average not average of cells"
+        );
+        assert!(html.contains("North subtotal"), "row subtotal rendered");
+        assert!(html.contains("A|B"), "concat distinct ordered value");
+        assert!(
+            html.contains("data-selection=\"pivot_cell\""),
+            "cell selection"
+        );
+        assert!(
+            html.contains("data-selection=\"pivot_row\""),
+            "row selection"
+        );
+        assert!(
+            html.contains("data-selection=\"pivot_col\""),
+            "column selection"
+        );
+        // Two row dimensions and one column: body cell values include row + column dims.
+        assert!(
+            html.contains("&quot;region&quot;:&quot;North&quot;")
+                && html.contains("&quot;channel&quot;:&quot;online&quot;"),
+            "cell selection values: {html}"
+        );
+        // Totals rows/columns are not clickable.
+        let total_row_start = html.find("dash-pivot-total-row").expect("totals row");
+        let total_row_end = html[total_row_start..]
+            .find("</tr>")
+            .map(|offset| total_row_start + offset)
+            .unwrap_or(html.len());
+        assert!(
+            !html[total_row_start..total_row_end].contains("data-selection="),
+            "total row remains non-clickable"
+        );
+        let subtotal_start = html.find("dash-pivot-subtotal").expect("subtotal row");
+        let subtotal_end = html[subtotal_start..]
+            .find("</tr>")
+            .map(|offset| subtotal_start + offset)
+            .unwrap_or(html.len());
+        assert!(
+            !html[subtotal_start..subtotal_end].contains("data-selection="),
+            "subtotal row remains non-clickable"
+        );
+
+        // Image: local file embedded as data URI, static areas are buttons,
+        // selection values and action JSON are carried for the client.
+        assert!(html.contains("data:image/png;base64,"), "image embedded");
+        assert!(
+            html.contains("src=\"data:image/png;base64,"),
+            "img src embedded"
+        );
+        assert!(
+            html.contains("aria-label=\"Group A\""),
+            "area accessible label"
+        );
+        assert!(
+            html.contains("data-selection=\"image_pick\""),
+            "area selection"
+        );
+        assert!(
+            html.contains("data-values=\"{&quot;group&quot;:[&quot;A1&quot;,&quot;A2&quot;]}\"")
+        );
+        assert!(html.contains("data-action="), "area action carried");
+        assert!(html.contains("reset_params"), "area action type");
+
+        // Button: native button with action and style.
+        assert!(html.contains("dash-button-primary"), "button style");
+        assert!(html.contains("Toggle group A"), "button label");
+        assert!(html.contains("data-kind=\"button\""));
+        assert!(html.contains("set_param"), "button action");
+        assert!(html.contains("&quot;mode&quot;:&quot;toggle&quot;"));
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn missing_local_image_is_reported_by_file_validation() {
+        let dashboard = parse_dashboard(NEW_COMPONENTS_QMD).expect("qmd parses");
+        let empty = std::env::temp_dir().join(format!(
+            "q2dash-image-missing-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&empty);
+        std::fs::create_dir_all(&empty).unwrap();
+        let report = dash_semantics::validate_image_files(&dashboard, &empty);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "image_missing_file"),
+            "diagnostics: {:#?}",
+            report.diagnostics
+        );
+        let _ = std::fs::remove_dir_all(&empty);
     }
 }

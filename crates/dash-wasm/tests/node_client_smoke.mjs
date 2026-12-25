@@ -185,4 +185,151 @@ assert(trendData.rows.length === 4, "plot data rows");
 const query = client.componentQuery("trend");
 assert(typeof query.data_sql === "string" && !query.data_sql.includes("VISUALISE"), "data SQL strips VISUALISE");
 
+// New components: gauge/funnel metric values, pivot SQL plan + client matrix
+// data, dynamic image areas and button/action parameter modes in WASM.
+{
+  const ctx2 = new GgsqlContext();
+  const dashboard2 = {
+    title: "Components",
+    dimensions: {
+      region: { from: "region" },
+      category: { from: "category" },
+    },
+    params: {
+      group: { type: "multi_select", choices: ["A", "B"], default: [] },
+    },
+    selections: {
+      pivot_pick: {
+        from: "pivot",
+        on: "click",
+        dimensions: ["region", "category"],
+        mode: "toggle",
+        self: "highlight",
+      },
+      map_pick: {
+        from: "map",
+        on: "click",
+        dimensions: ["region"],
+        mode: "toggle",
+        self: "highlight",
+      },
+    },
+    models: {
+      sales: { sql: "SELECT region, category, revenue FROM fct_orders" },
+      areas: { sql: "SELECT x, y, w, h, region, label FROM area_source" },
+    },
+    metrics: {
+      revenue: { model: "sales", expr: "sum(revenue)", format: "usd", label: "Revenue" },
+    },
+    layout: [
+      {
+        Section: {
+          level: 2,
+          title: "Row",
+          classes: [],
+          attrs: {},
+          children: [
+            {
+              Component: {
+                Gauge: {
+                  id: "gauge",
+                  title: "Revenue",
+                  metric: "revenue",
+                  min: 0,
+                  max: 800,
+                  target: 700,
+                  thresholds: [],
+                  attrs: {},
+                },
+              },
+            },
+            {
+              Component: {
+                Pivot: {
+                  id: "pivot",
+                  title: "Matrix",
+                  model: "sales",
+                  rows: ["region"],
+                  columns: ["category"],
+                  values: [
+                    { column: "revenue", agg: "sum", label: "Revenue", format: "usd" },
+                    { column: "category", agg: "concat", label: "Categories", separator: "|", distinct: true, order: "asc" },
+                  ],
+                  totals: "both",
+                  subtotals: false,
+                  page_size: 50,
+                  attrs: {},
+                },
+              },
+            },
+            {
+              Component: {
+                Image: {
+                  id: "map",
+                  title: "Map",
+                  src: "https://example.com/map.png",
+                  alt: "Map",
+                  areas: [],
+                  areas_model: "areas",
+                  area_shape: "rect",
+                  attrs: {},
+                },
+              },
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const extracts2 = {
+    sales: {
+      model: "sales",
+      columns: ["region", "category", "revenue"],
+      rows: [
+        ["North", "A", "100"],
+        ["North", "B", "50"],
+        ["South", "A", "75"],
+        ["South", "A", "25"],
+      ],
+    },
+    areas: {
+      model: "areas",
+      columns: ["x", "y", "w", "h", "region", "label"],
+      rows: [
+        ["10", "10", "20", "20", "North", "North area"],
+        ["40", "10", "20", "20", "South", "South area"],
+      ],
+    },
+  };
+  const client2 = new ClientDashboard({
+    wasm: instance.exports,
+    ggsqlContext: ctx2,
+    dashboard: dashboard2,
+    extracts: extracts2,
+  });
+  assert(Number(client2.renderMetricRaw("revenue")) === 250, "raw metric value for gauge/funnel");
+  client2.setParam("group", "A", "add");
+  assert(JSON.stringify(client2.getState().params.group) === '["A"]', "add mode works in WASM");
+  client2.applyAction({ type: "set_param", name: "group", value: "A", mode: "toggle" });
+  assert(JSON.stringify(client2.getState().params.group) === "[]", "toggle action works in WASM");
+
+  const matrix = client2.pivotMatrix("pivot");
+  assert(matrix.plan.cell_sql.includes("GROUP BY region, category"), "pivot plan groups in SQL");
+  assert(matrix.cell.rows.length === 3, "pivot cell rows");
+  assert(matrix.rowTotals && matrix.rowTotals.rows.length === 2, "pivot row totals query");
+  assert(matrix.colTotals && matrix.colTotals.rows.length === 2, "pivot column totals query");
+  assert(matrix.grandTotal && Number(matrix.grandTotal.rows[0][0]) === 250, "pivot grand total");
+  const northRow = matrix.cell.rows.find((row) => row[0] === "North" && row[1] === "A");
+  assert(northRow && Number(northRow[2]) === 100, "pivot cell aggregate");
+  assert(String(northRow[3]) === "A", "pivot concat aggregate");
+
+  const areas = client2.imageAreas("map");
+  assert(Array.isArray(areas.rows) && areas.rows.length === 2, "image areas rows");
+  assert(areas.columns.includes("region") && areas.columns.includes("label"), "image areas columns");
+
+  client2.setSelection("map_pick", ["region"], [["North"]]);
+  assert(client2.getState().selections.map_pick.kind === "tuples", "image selection stored");
+  client2.clearSelections();
+}
+
 console.log("dash-wasm client smoke test passed");

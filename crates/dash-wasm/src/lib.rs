@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use dash_ir::Dashboard;
+use dash_ir::{ComponentAction, Dashboard, ParamSetMode};
 use dash_pred::{Literal, Relation, SelectionValue};
 use dash_runtime::Runtime;
 use serde::Deserialize;
@@ -31,6 +31,12 @@ enum Request {
     SetParam {
         name: String,
         value: Value,
+        #[serde(default)]
+        mode: Option<ParamSetMode>,
+    },
+    ResetParams,
+    Action {
+        action: ComponentAction,
     },
     SetSelection {
         name: String,
@@ -60,6 +66,16 @@ enum Request {
         #[serde(default)]
         cache_tables: BTreeMap<String, String>,
     },
+    ImageAreas {
+        component_id: String,
+        #[serde(default)]
+        cache_tables: BTreeMap<String, String>,
+    },
+    PivotQuery {
+        component_id: String,
+        #[serde(default)]
+        cache_tables: BTreeMap<String, String>,
+    },
 }
 
 fn ok(mut value: Value) -> String {
@@ -86,9 +102,19 @@ pub fn handle_request(request_json: &str) -> String {
             SESSION.with(|cell| *cell.borrow_mut() = Some(runtime));
             ok(json!({ "initialized": true }))
         }
-        Request::SetParam { name, value } => with_session(|runtime| {
+        Request::SetParam { name, value, mode } => with_session(|runtime| {
             runtime
-                .set_param(&name, value)
+                .set_param_with_mode(&name, value, mode.unwrap_or(ParamSetMode::Replace))
+                .map_err(|err| err.to_string())?;
+            Ok(ok(json!({})))
+        }),
+        Request::ResetParams => with_session(|runtime| {
+            runtime.reset_params();
+            Ok(ok(json!({})))
+        }),
+        Request::Action { action } => with_session(|runtime| {
+            runtime
+                .apply_action(&action)
                 .map_err(|err| err.to_string())?;
             Ok(ok(json!({})))
         }),
@@ -168,6 +194,51 @@ pub fn handle_request(request_json: &str) -> String {
                 .render_metric_sql_with_cache(&metric_name, &cache_tables)
                 .map_err(|err| err.to_string())?;
             Ok(ok(json!({ "sql": sql })))
+        }),
+        Request::ImageAreas {
+            component_id,
+            cache_tables,
+        } => with_session(|runtime| {
+            let (sql, shape, dimensions) = runtime
+                .render_image_areas_query(&component_id, &cache_tables)
+                .map_err(|err| err.to_string())?;
+            Ok(ok(json!({
+                "sql": sql,
+                "shape": match shape {
+                    dash_ir::AreaShape::Circle => "circle",
+                    dash_ir::AreaShape::Poly => "poly",
+                    dash_ir::AreaShape::Rect => "rect",
+                },
+                "dimensions": dimensions,
+            })))
+        }),
+        Request::PivotQuery {
+            component_id,
+            cache_tables,
+        } => with_session(|runtime| {
+            let plan = runtime
+                .render_pivot_sql_with_cache(&component_id, &cache_tables)
+                .map_err(|err| err.to_string())?;
+            Ok(ok(json!({
+                "id": plan.id,
+                "title": plan.title,
+                "model": plan.model,
+                "rows": plan.rows,
+                "columns": plan.columns,
+                "values": plan.values,
+                "cell_sql": plan.cell_sql,
+                "row_total_sql": plan.row_total_sql,
+                "col_total_sql": plan.col_total_sql,
+                "grand_total_sql": plan.grand_total_sql,
+                "subtotal_sql": plan
+                    .subtotal_sql
+                    .iter()
+                    .map(|(prefix, sql)| json!({ "prefix": prefix, "sql": sql }))
+                    .collect::<Vec<_>>(),
+                "totals": plan.totals,
+                "subtotals": plan.subtotals,
+                "page_size": plan.page_size,
+            })))
         }),
     }
 }
@@ -481,5 +552,163 @@ mod tests {
         assert_eq!(second["ok"], true);
         let state = call(json!({ "op": "state" }));
         assert_eq!(state["selections"]["region_pick"]["kind"], "none");
+    }
+    #[test]
+    fn actions_and_multi_select_modes_reach_runtime() {
+        let mut dashboard = dashboard_json();
+        dashboard["params"]["group"] = json!({
+            "type": "multi_select",
+            "choices": ["A", "B"],
+            "default": []
+        });
+        assert_eq!(
+            call(json!({ "op": "init", "dashboard": dashboard }))["ok"],
+            true
+        );
+        let add = call(json!({
+            "op": "set_param",
+            "name": "group",
+            "value": "A",
+            "mode": "add"
+        }));
+        assert_eq!(add["ok"], true, "response: {add}");
+        let state = call(json!({ "op": "state" }));
+        assert_eq!(state["params"]["group"], json!(["A"]));
+        let toggle = call(json!({
+            "op": "action",
+            "action": { "type": "set_param", "name": "group", "value": "A", "mode": "toggle" }
+        }));
+        assert_eq!(toggle["ok"], true, "response: {toggle}");
+        let state = call(json!({ "op": "state" }));
+        assert_eq!(state["params"]["group"], json!([]));
+        let invalid = call(json!({
+            "op": "set_param",
+            "name": "region",
+            "value": "South",
+            "mode": "toggle"
+        }));
+        assert_eq!(invalid["ok"], false);
+        let reset = call(json!({ "op": "reset_params" }));
+        assert_eq!(reset["ok"], true);
+        assert_eq!(call(json!({ "op": "state" }))["params"]["group"], json!([]));
+    }
+
+    #[test]
+    fn pivot_query_plan_uses_grouped_sql_and_separate_totals() {
+        let mut dashboard = dashboard_json();
+        dashboard["layout"] = json!([
+            {
+                "Section": {
+                    "level": 2,
+                    "title": "Row",
+                    "classes": [],
+                    "attrs": {},
+                    "children": [{
+                        "Component": {
+                            "Pivot": {
+                                "id": "matrix",
+                                "title": "Matrix",
+                                "model": "sales",
+                                "rows": ["region"],
+                                "columns": ["category"],
+                                "values": [
+                                    { "column": "revenue", "agg": "sum", "label": "Revenue" },
+                                    { "column": "revenue", "agg": "avg", "label": "Avg" }
+                                ],
+                                "totals": "both",
+                                "subtotals": false,
+                                "page_size": 25,
+                                "attrs": {}
+                            }
+                        }
+                    }]
+                }
+            }
+        ]);
+        assert_eq!(
+            call(json!({ "op": "init", "dashboard": dashboard }))["ok"],
+            true
+        );
+        let response = call(json!({
+            "op": "pivot_query",
+            "component_id": "matrix",
+            "cache_tables": { "sales": "dash_cache_sales" }
+        }));
+        assert_eq!(response["ok"], true, "response: {response}");
+        let cell = response["cell_sql"].as_str().unwrap();
+        assert!(
+            cell.contains("GROUP BY region, category"),
+            "cell sql: {cell}"
+        );
+        assert!(cell.contains("SUM(revenue) AS v0"), "cell sql: {cell}");
+        assert!(cell.contains("AVG(revenue) AS v1"), "cell sql: {cell}");
+        let row_total = response["row_total_sql"].as_str().unwrap();
+        assert!(
+            row_total.contains("GROUP BY region"),
+            "row total: {row_total}"
+        );
+        assert!(
+            !row_total.contains("category AS c0"),
+            "row total: {row_total}"
+        );
+        let col_total = response["col_total_sql"].as_str().unwrap();
+        assert!(
+            col_total.contains("GROUP BY category"),
+            "col total: {col_total}"
+        );
+        let grand = response["grand_total_sql"].as_str().unwrap();
+        assert!(!grand.contains("GROUP BY"), "grand total: {grand}");
+        assert_eq!(response["totals"], "both");
+        assert_eq!(response["page_size"], 25);
+    }
+
+    #[test]
+    fn image_areas_query_reads_areas_model() {
+        let mut dashboard = dashboard_json();
+        dashboard["models"]["areas"] = json!({
+            "sql": "SELECT x, y, w, h, region, label FROM area_source"
+        });
+        dashboard["selections"] = json!({
+            "map_pick": {
+                "from": "map",
+                "on": "click",
+                "dimensions": ["region"],
+                "mode": "toggle",
+                "self": "highlight"
+            }
+        });
+        dashboard["layout"] = json!([{
+            "Section": {
+                "level": 2,
+                "title": "Row",
+                "classes": [],
+                "attrs": {},
+                "children": [{
+                    "Component": {
+                        "Image": {
+                            "id": "map",
+                            "title": "Map",
+                            "src": "https://example.com/map.png",
+                            "alt": "Map",
+                            "areas": [],
+                            "areas_model": "areas",
+                            "area_shape": "rect",
+                            "attrs": {}
+                        }
+                    }
+                }]
+            }
+        }]);
+        assert_eq!(
+            call(json!({ "op": "init", "dashboard": dashboard }))["ok"],
+            true
+        );
+        let response = call(json!({ "op": "image_areas", "component_id": "map" }));
+        assert_eq!(response["ok"], true, "response: {response}");
+        let sql = response["sql"].as_str().unwrap();
+        assert!(sql.contains("_dash_areas"), "sql: {sql}");
+        assert!(sql.contains("LIMIT 500"), "sql: {sql}");
+        assert_eq!(response["shape"], "rect");
+        assert_eq!(response["dimensions"], json!(["region"]));
     }
 }

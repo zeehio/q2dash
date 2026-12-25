@@ -161,8 +161,60 @@ pub fn parse_dashboard_file(path: &Path) -> Result<Dashboard, AdapterError> {
 
 /// Parse a QMD string, resolving multi-file declarations relative to
 /// `base_dir`.
+/// Literal `{`/`}` in YAML bodies of the new component divs (flow mappings
+/// such as `- {metric: visits, label: Visits}` or `action: {type: ...}`) are
+/// rejected by the Q2 markdown parser, which reserves braces for attribute
+/// syntax. Mask them with same-length ASCII bytes before parsing; component
+/// YAML is read back from the original source spans, so offsets stay aligned.
+fn mask_component_yaml_braces(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut in_component_body = 0usize;
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with(":::") && trimmed != ":::" {
+            let is_component = trimmed
+                .find('{')
+                .and_then(|brace| {
+                    trimmed[brace + 1..]
+                        .split(|ch: char| ch.is_whitespace() || ch == '}')
+                        .find(|token| token.starts_with('.'))
+                })
+                .is_some_and(|token| {
+                    matches!(
+                        token.trim_start_matches('.'),
+                        "gauge" | "funnel" | "pivot" | "image" | "button"
+                    )
+                });
+            if is_component {
+                in_component_body += 1;
+            }
+            out.push_str(line);
+            continue;
+        }
+        if trimmed == ":::" {
+            if in_component_body > 0 {
+                in_component_body -= 1;
+            }
+            out.push_str(line);
+            continue;
+        }
+        if in_component_body > 0 {
+            for ch in line.chars() {
+                match ch {
+                    '{' | '}' | '$' => out.push('x'),
+                    other => out.push(other),
+                }
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
 pub fn parse_dashboard_with_base(source: &str, base_dir: &Path) -> Result<Dashboard, AdapterError> {
-    let (pandoc, context) = qmd_to_pandoc(source.as_bytes()).map_err(AdapterError::QmdParse)?;
+    let masked = mask_component_yaml_braces(source);
+    let (pandoc, context) = qmd_to_pandoc(masked.as_bytes()).map_err(AdapterError::QmdParse)?;
     let source_context = &context.source_context;
     let mut source_spans = std::collections::BTreeMap::new();
     collect_config_spans(&pandoc.meta, "", source_context, &mut source_spans);

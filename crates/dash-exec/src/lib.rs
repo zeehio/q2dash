@@ -356,12 +356,16 @@ impl<'a, R: Reader> Executor<RefReader<'a, R>> {
 /// method to a ggsql [`SqlDialect`]. All backend-specific escaping and
 /// identifier quoting lives in ggsql; `q2dash` only forwards calls.
 #[derive(Clone, Copy)]
-pub struct GgsqlDialect(DialectRef);
+pub struct GgsqlDialect {
+    dialect: DialectRef,
+    /// Canonical ggsql registry scheme (e.g. `sqlite`, `postgres`).
+    scheme: &'static str,
+}
 
 impl fmt::Debug for GgsqlDialect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("GgsqlDialect")
-            .field(&self.0.quote_ident("name"))
+            .field(&self.dialect.quote_ident("name"))
             .finish()
     }
 }
@@ -369,21 +373,131 @@ impl fmt::Debug for GgsqlDialect {
 impl GgsqlDialect {
     /// The underlying ggsql dialect reference.
     pub fn as_ggsql(self) -> DialectRef {
-        self.0
+        self.dialect
+    }
+
+    /// Canonical registry scheme for this dialect.
+    pub fn scheme(self) -> &'static str {
+        self.scheme
     }
 }
 
 impl dash_pred::SqlDialect for GgsqlDialect {
     fn quote_ident(&self, ident: &str) -> String {
-        self.0.quote_ident(ident)
+        self.dialect.quote_ident(ident)
     }
 
     fn sql_string_literal(&self, value: &str) -> String {
-        self.0.sql_string_literal(value)
+        self.dialect.sql_string_literal(value)
     }
 
     fn sql_boolean_literal(&self, value: bool) -> String {
-        self.0.sql_boolean_literal(value)
+        self.dialect.sql_boolean_literal(value)
+    }
+
+    fn string_agg(
+        &self,
+        expr: &str,
+        separator: &str,
+        distinct: bool,
+        order: &str,
+    ) -> Result<String, String> {
+        let sep = self.dialect.sql_string_literal(separator);
+        let order_clause = match order {
+            "asc" => format!(" ORDER BY {expr} ASC"),
+            "desc" => format!(" ORDER BY {expr} DESC"),
+            _ => String::new(),
+        };
+        match self.scheme {
+            "sqlite" => {
+                if distinct {
+                    let base = format!("GROUP_CONCAT(DISTINCT {expr})");
+                    if separator == "," {
+                        Ok(base)
+                    } else if separator.contains(',') {
+                        Err(
+                            "concat with distinct and a separator containing ',' is not supported on SQLite"
+                                .to_string(),
+                        )
+                    } else {
+                        Ok(format!("REPLACE({base}, ',', {sep})"))
+                    }
+                } else {
+                    Ok(format!("GROUP_CONCAT({expr}, {sep})"))
+                }
+            }
+            "postgres" | "postgresql" | "redshift" | "duckdb" => {
+                let distinct_kw = if distinct { "DISTINCT " } else { "" };
+                Ok(format!(
+                    "STRING_AGG({distinct_kw}{expr}, {sep}{order_clause})"
+                ))
+            }
+            "databricks" | "spark" => {
+                if distinct {
+                    if order == "none" {
+                        Ok(format!("array_join(collect_set({expr}), {sep})"))
+                    } else if order == "desc" {
+                        Ok(format!(
+                            "array_join(reverse(array_sort(collect_set({expr}))), {sep})"
+                        ))
+                    } else {
+                        Ok(format!(
+                            "array_join(array_sort(collect_set({expr})), {sep})"
+                        ))
+                    }
+                } else if order == "none" {
+                    Ok(format!("array_join(collect_list({expr}), {sep})"))
+                } else if order == "desc" {
+                    Ok(format!(
+                        "array_join(reverse(array_sort(collect_list({expr}))), {sep})"
+                    ))
+                } else {
+                    Ok(format!(
+                        "array_join(array_sort(collect_list({expr})), {sep})"
+                    ))
+                }
+            }
+            "bigquery" => {
+                let distinct_kw = if distinct { "DISTINCT " } else { "" };
+                Ok(format!(
+                    "STRING_AGG({distinct_kw}CAST({expr} AS STRING), {sep}{order_clause})"
+                ))
+            }
+            "snowflake" => {
+                let distinct_kw = if distinct { "DISTINCT " } else { "" };
+                let within = if order == "none" {
+                    String::new()
+                } else {
+                    let direction = if order == "desc" { "DESC" } else { "ASC" };
+                    format!(" WITHIN GROUP (ORDER BY {expr} {direction})")
+                };
+                Ok(format!("LISTAGG({distinct_kw}{expr}, {sep}){within}"))
+            }
+            "trino" | "presto" | "athena" => {
+                let base = if distinct {
+                    format!("array_sort(array_distinct(array_agg({expr})))")
+                } else if order == "none" {
+                    format!("array_agg({expr})")
+                } else {
+                    format!("array_sort(array_agg({expr}))")
+                };
+                if distinct && order == "desc" {
+                    Ok(format!("array_join(reverse({base}), {sep})"))
+                } else {
+                    Ok(format!("array_join({base}, {sep})"))
+                }
+            }
+            "mysql" | "mariadb" => {
+                let distinct_kw = if distinct { "DISTINCT " } else { "" };
+                Ok(format!(
+                    "GROUP_CONCAT({distinct_kw}{expr}{order_clause} SEPARATOR {sep})"
+                ))
+            }
+            _ => Err(format!(
+                "concat aggregation is not supported by the {} dialect",
+                self.scheme
+            )),
+        }
     }
 }
 
@@ -413,13 +527,25 @@ fn same_rendering(a: &dyn SqlDialect, b: &dyn SqlDialect) -> bool {
 pub fn dialect_from_sql_dialect(dialect: &dyn SqlDialect) -> GgsqlDialect {
     let registry = ggsql::reader::registry::REGISTRY
         .iter()
-        .map(|entry| entry.dialect());
-    for candidate in std::iter::once(ansi_dialect()).chain(registry) {
+        .map(|entry| (entry.scheme, entry.dialect()));
+    for (scheme, candidate) in registry {
         if same_rendering(candidate, dialect) {
-            return GgsqlDialect(candidate);
+            return GgsqlDialect {
+                dialect: candidate,
+                scheme,
+            };
         }
     }
-    GgsqlDialect(ansi_dialect())
+    if same_rendering(ansi_dialect(), dialect) {
+        return GgsqlDialect {
+            dialect: ansi_dialect(),
+            scheme: "ansi",
+        };
+    }
+    GgsqlDialect {
+        dialect: ansi_dialect(),
+        scheme: "ansi",
+    }
 }
 
 /// Choose the ggsql dialect for a reader.
@@ -457,7 +583,10 @@ impl UriReader {
         let sqlite = same_rendering(inner.dialect(), &ggsql::reader::dialects::SqliteDialect);
         let (dialect, dialect_override) = if sqlite {
             (
-                GgsqlDialect(sqlite_compat::dialect_ref()),
+                GgsqlDialect {
+                    dialect: sqlite_compat::dialect_ref(),
+                    scheme: "sqlite",
+                },
                 Some(sqlite_compat::dialect_ref()),
             )
         } else {

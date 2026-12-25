@@ -33,7 +33,7 @@ const PARAM_TYPES: &[&str] = &[
     "text",
 ];
 const FORMATS: &[&str] = &["usd", "int", "percent", "currency"];
-const SELECTION_GESTURES: &[&str] = &["click", "brush", "row_click", "hover"];
+const SELECTION_GESTURES: &[&str] = &["click", "brush", "row_click", "column_click", "hover"];
 const SELECTION_MODES: &[&str] = &["replace", "toggle", "multi"];
 const SELF_MODES: &[&str] = &["keep", "highlight", "filter"];
 const EXECUTION_ENGINES: &[&str] = &["warehouse", "cache", "browser"];
@@ -1524,6 +1524,402 @@ fn ggsql_block_at(text: &str, offset: usize) -> Option<(usize, usize)> {
 }
 
 // ---------------------------------------------------------------------------
+// New first-class component div / YAML body completion
+// ---------------------------------------------------------------------------
+
+const KIND_CLASS: u32 = 7;
+const COMPONENT_DIV_CLASSES: &[(&str, &str)] = &[
+    ("card", "titled container"),
+    ("kpi", "KPI metric card"),
+    ("gauge", "radial gauge for one metric"),
+    ("funnel", "ordered metric funnel"),
+    ("pivot", "aggregated cross-tab from a model"),
+    ("image", "image with static or SQL active areas"),
+    ("button", "native button with a declarative action"),
+    ("tabs", "grid tab container"),
+    ("tab", "grid tab panel"),
+];
+const COMMON_DIV_ATTRS: &[&str] = &["id", "title", "col", "row", "w", "h"];
+const GAUGE_DIV_ATTRS: &[&str] = &["metric", "min", "max", "target"];
+const FUNNEL_DIV_ATTRS: &[&str] = &["selection_dimension"];
+const IMAGE_DIV_ATTRS: &[&str] = &["src", "alt", "caption", "fit", "areas_model", "area_shape"];
+const BUTTON_DIV_ATTRS: &[&str] = &["label", "style"];
+
+const GAUGE_BODY_KEYS: &[&str] = &["thresholds"];
+const FUNNEL_BODY_KEYS: &[&str] = &["stages"];
+const PIVOT_BODY_KEYS: &[&str] = &[
+    "model",
+    "rows",
+    "columns",
+    "values",
+    "totals",
+    "subtotals",
+    "page_size",
+];
+const IMAGE_BODY_KEYS: &[&str] = &["areas", "areas_model", "area_shape"];
+const BUTTON_BODY_KEYS: &[&str] = &["action"];
+const ACTION_FIELDS: &[&str] = &["type", "name", "value", "mode", "tab", "url"];
+const PIVOT_VALUE_FIELDS: &[&str] = &[
+    "column",
+    "agg",
+    "label",
+    "format",
+    "separator",
+    "distinct",
+    "order",
+];
+const FUNNEL_STAGE_FIELDS: &[&str] = &["metric", "label", "value"];
+const THRESHOLD_FIELDS: &[&str] = &["to", "color"];
+const IMAGE_AREA_FIELDS: &[&str] = &[
+    "shape",
+    "x",
+    "y",
+    "w",
+    "h",
+    "cx",
+    "cy",
+    "r",
+    "points",
+    "label",
+    "selection",
+    "values",
+    "action",
+];
+const ACTION_TYPES: &[&str] = &[
+    "reset_selections",
+    "reset_params",
+    "set_param",
+    "switch_tab",
+    "open_url",
+];
+const PARAM_SET_MODES: &[&str] = &["replace", "add", "remove", "toggle"];
+const PIVOT_AGGS: &[&str] = &["sum", "avg", "count", "min", "max", "concat"];
+const PIVOT_TOTALS: &[&str] = &["none", "rows", "columns", "both"];
+const CONCAT_ORDERS: &[&str] = &["asc", "desc", "none"];
+const THRESHOLD_COLORS: &[&str] = &["ok", "warning", "danger", "accent", "neutral"];
+const IMAGE_FITS: &[&str] = &["contain", "cover"];
+const AREA_SHAPES: &[&str] = &["rect", "circle", "poly"];
+const IMAGE_MODEL_SHAPES: &[&str] = &["rect", "circle"];
+const BUTTON_STYLES: &[&str] = &["secondary", "primary", "danger"];
+
+fn is_new_component_class(class: &str) -> bool {
+    matches!(class, "gauge" | "funnel" | "pivot" | "image" | "button")
+}
+
+fn component_div_attrs(class: &str) -> Vec<&'static str> {
+    let mut attrs = COMMON_DIV_ATTRS.to_vec();
+    attrs.extend(match class {
+        "gauge" => GAUGE_DIV_ATTRS,
+        "funnel" => FUNNEL_DIV_ATTRS,
+        "image" => IMAGE_DIV_ATTRS,
+        "button" => BUTTON_DIV_ATTRS,
+        _ => &[],
+    });
+    attrs
+}
+
+fn component_body_keys(class: &str) -> &'static [&'static str] {
+    match class {
+        "gauge" => GAUGE_BODY_KEYS,
+        "funnel" => FUNNEL_BODY_KEYS,
+        "pivot" => PIVOT_BODY_KEYS,
+        "image" => IMAGE_BODY_KEYS,
+        "button" => BUTTON_BODY_KEYS,
+        _ => &[],
+    }
+}
+
+#[derive(Debug)]
+struct DivContext {
+    class: String,
+    body_start: usize,
+}
+
+fn enclosing_div(text: &str, offset: usize) -> Option<DivContext> {
+    let mut stack: Vec<DivContext> = Vec::new();
+    let mut cursor = 0usize;
+    for line in text.split_inclusive('\n') {
+        let line_start = cursor;
+        cursor += line.len();
+        if line_start >= offset {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.starts_with(":::") {
+            if trimmed == ":::" || trimmed.trim_end() == ":::" {
+                stack.pop();
+                continue;
+            }
+            if let Some(brace) = trimmed.find('{') {
+                let inside = &trimmed[brace + 1..];
+                let class = inside
+                    .split(|ch: char| ch.is_whitespace() || ch == '}')
+                    .find(|token| token.starts_with('.'))
+                    .unwrap_or("")
+                    .trim_start_matches('.')
+                    .to_string();
+                stack.push(DivContext {
+                    class,
+                    body_start: cursor,
+                });
+            }
+        }
+    }
+    stack.pop()
+}
+
+fn yaml_key_on_line(trimmed: &str) -> Option<String> {
+    let stripped = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim_start();
+    if stripped.starts_with('{') || stripped.starts_with('[') || stripped.starts_with('#') {
+        return None;
+    }
+    let (key, _) = stripped.split_once(':')?;
+    let key = key.trim().trim_matches('"').trim_matches('\'');
+    if key.is_empty()
+        || key.contains(' ') && !key.contains("__") && key.split_whitespace().count() > 1
+    {
+        return None;
+    }
+    Some(key.to_string())
+}
+
+/// Last container key (`action`, `values`, `stages`, ...) in the indentation
+/// stack above the current line inside the div body.
+fn yaml_container_above(
+    text: &str,
+    body_start: usize,
+    line_start: usize,
+    indent: usize,
+) -> Option<String> {
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    for line in text[body_start..line_start].split_inclusive('\n') {
+        let raw = line.trim_end_matches(['\n', '\r']);
+        if raw.trim().is_empty() || raw.trim_start().starts_with('#') {
+            continue;
+        }
+        let line_indent = raw.chars().take_while(|ch| *ch == ' ').count();
+        while stack.last().is_some_and(|(level, _)| *level >= line_indent) {
+            stack.pop();
+        }
+        if let Some(key) = yaml_key_on_line(raw.trim()) {
+            stack.push((line_indent, key));
+        }
+    }
+    while stack.last().is_some_and(|(level, _)| *level >= indent) {
+        stack.pop();
+    }
+    let container_keys = ["action", "values", "stages", "thresholds", "areas"];
+    stack
+        .iter()
+        .rev()
+        .find(|(_, key)| container_keys.contains(&key.as_str()))
+        .map(|(_, key)| key.clone())
+}
+
+fn completion_fields_for(class: &str, container: Option<&str>) -> Vec<&'static str> {
+    match container {
+        Some("action") => ACTION_FIELDS.to_vec(),
+        Some("values") => PIVOT_VALUE_FIELDS.to_vec(),
+        Some("stages") => FUNNEL_STAGE_FIELDS.to_vec(),
+        Some("thresholds") => THRESHOLD_FIELDS.to_vec(),
+        Some("areas") => IMAGE_AREA_FIELDS.to_vec(),
+        _ => component_body_keys(class).to_vec(),
+    }
+}
+
+fn component_value_items(
+    key: &str,
+    class: &str,
+    dashboard: Option<&Dashboard>,
+    schema: &SchemaInfo,
+) -> Vec<RawItem> {
+    let enum_values =
+        |values: &[&str], detail: &str| -> Vec<RawItem> { enum_items(values, detail, "0") };
+    match key {
+        "type" => enum_values(ACTION_TYPES, "action type"),
+        "mode" => enum_values(PARAM_SET_MODES, "set_param mode"),
+        "agg" => enum_values(PIVOT_AGGS, "pivot aggregation"),
+        "totals" => enum_values(PIVOT_TOTALS, "pivot totals"),
+        "order" => enum_values(CONCAT_ORDERS, "concat order"),
+        "color" => enum_values(THRESHOLD_COLORS, "threshold colour"),
+        "fit" => enum_values(IMAGE_FITS, "image fit"),
+        "shape" => enum_values(AREA_SHAPES, "area shape"),
+        "area_shape" => {
+            if class == "image" {
+                enum_values(IMAGE_MODEL_SHAPES, "SQL area shape")
+            } else {
+                enum_values(AREA_SHAPES, "area shape")
+            }
+        }
+        "style" => enum_values(BUTTON_STYLES, "button style"),
+        "model" => dashboard
+            .map(|d| reference_items(d.frontmatter.models.keys(), "model", KIND_REFERENCE, "0"))
+            .unwrap_or_default(),
+        "metric" => dashboard
+            .map(|d| reference_items(d.frontmatter.metrics.keys(), "metric", KIND_REFERENCE, "0"))
+            .unwrap_or_default(),
+        "selection" => dashboard
+            .map(|d| {
+                reference_items(
+                    d.frontmatter.selections.keys(),
+                    "selection",
+                    KIND_REFERENCE,
+                    "0",
+                )
+            })
+            .unwrap_or_default(),
+        "name" => dashboard
+            .map(|d| reference_items(d.frontmatter.params.keys(), "param", KIND_REFERENCE, "0"))
+            .unwrap_or_default(),
+        "format" => enum_values(FORMATS, "format preset"),
+        "column" => {
+            let mut columns = BTreeSet::new();
+            for model_columns in schema.model_columns.values() {
+                for column in model_columns {
+                    columns.insert(column.clone());
+                }
+            }
+            for table in &schema.tables {
+                for column in &table.columns {
+                    columns.insert(column.name.clone());
+                }
+            }
+            columns
+                .into_iter()
+                .map(|column| raw(column, KIND_FIELD, Some("column".to_string())).sort("0"))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn new_component_completions(
+    text: &str,
+    offset: usize,
+    dashboard: Option<&Dashboard>,
+    schema: &SchemaInfo,
+) -> Option<Vec<Value>> {
+    let line_start = text[..offset]
+        .rfind('\n')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let line_end = line_end_offset(text, line_start);
+    let line = &text[line_start..line_end];
+    let prefix = &text[line_start..offset];
+    let trimmed_prefix = prefix.trim_start();
+
+    // Opening fenced-div line: class names and component attributes.
+    if trimmed_prefix.starts_with(":::") && !trimmed_prefix.contains('}') {
+        if let Some(brace) = prefix.rfind('{') {
+            let inside = &prefix[brace + 1..];
+            let (word_start, _) = trailing_prefix(text, offset, |ch| {
+                ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.'
+            });
+            let token = &text[word_start..offset];
+            let first_token_done = inside.trim().contains(char::is_whitespace);
+            if !first_token_done {
+                let typed = token.trim_start_matches('.');
+                let items: Vec<RawItem> = COMPONENT_DIV_CLASSES
+                    .iter()
+                    .filter(|(name, _)| name.starts_with(typed))
+                    .map(|(name, detail)| {
+                        raw(format!(".{name}"), KIND_CLASS, Some(detail.to_string())).sort("0")
+                    })
+                    .collect();
+                return Some(items_to_lsp(text, word_start, offset, items));
+            }
+            let class = inside
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_start_matches('.');
+            if is_new_component_class(class) {
+                let ident_start = trailing_prefix(text, offset, |ch| {
+                    ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
+                })
+                .0;
+                let typed = &text[ident_start..offset];
+                let items: Vec<RawItem> = component_div_attrs(class)
+                    .into_iter()
+                    .filter(|name| name.starts_with(typed))
+                    .map(|name| {
+                        raw(name, KIND_PROPERTY, Some("component attribute".to_string()))
+                            .new_text(format!("{name}="))
+                            .sort("0")
+                    })
+                    .collect();
+                return Some(items_to_lsp(text, ident_start, offset, items));
+            }
+        }
+        return None;
+    }
+
+    let div = enclosing_div(text, offset)?;
+    if !is_new_component_class(&div.class) || offset < div.body_start {
+        return None;
+    }
+    let class = div.class.as_str();
+    if trimmed_prefix.starts_with('#') {
+        return None;
+    }
+    let indent = prefix.chars().take_while(|ch| *ch == ' ').count();
+    let container = yaml_container_above(text, div.body_start, line_start, indent);
+    let (word_start, _) = trailing_prefix(text, offset, is_yaml_word_char);
+
+    // Value completion after `key:` (including inside list items `- key: val`).
+    let line_without_prefix = line.trim_start();
+    let stripped = line_without_prefix
+        .strip_prefix("- ")
+        .unwrap_or(line_without_prefix);
+    let dash_offset = line.len() - line_without_prefix.len()
+        + if line_without_prefix.starts_with("- ") {
+            2
+        } else {
+            0
+        };
+    let colon_in_stripped = stripped.find(':');
+    let colon_in_line = colon_in_stripped.map(|index| dash_offset + index);
+    if let Some(colon) = colon_in_line
+        && offset > line_start + colon
+    {
+        let key = stripped[..colon_in_stripped.unwrap_or(0)]
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'');
+        let value_start = line_start + colon + 1;
+        let items = component_value_items(key, class, dashboard, schema);
+        if items.is_empty() {
+            return None;
+        }
+        let start = word_start.max(value_start);
+        return Some(items_to_lsp(text, start, offset, items));
+    }
+
+    // Key completion: after `- ` in a list item, or at the start of a line.
+    let after_dash = line_without_prefix.starts_with("- ") && offset >= line_start + dash_offset;
+    let key_typed_from = if after_dash {
+        line_start + dash_offset
+    } else {
+        line_start + indent
+    };
+    if offset < key_typed_from {
+        return None;
+    }
+    let typed = text[key_typed_from..offset].trim();
+    if typed.contains(':') {
+        return None;
+    }
+    let fields = completion_fields_for(class, container.as_deref());
+    let items: Vec<RawItem> = fields
+        .into_iter()
+        .filter(|field| field.starts_with(typed))
+        .map(|field| raw(field, KIND_PROPERTY, Some("component body key".to_string())).sort("0"))
+        .collect();
+    let start = word_start.max(key_typed_from);
+    Some(items_to_lsp(text, start, offset, items))
+}
+
+// ---------------------------------------------------------------------------
 // Public entry point
 // ---------------------------------------------------------------------------
 
@@ -1555,6 +1951,9 @@ pub fn completions(
     }
     if let Some((block_start, block_end)) = ggsql_block_at(text, offset) {
         return sql_completions(text, offset, (block_start, block_end), schema, dashboard);
+    }
+    if let Some(items) = new_component_completions(text, offset, dashboard, schema) {
+        return items;
     }
     Vec::new()
 }
@@ -1886,6 +2285,72 @@ VISUALISE region AS x, revenue AS y DRAW bar
         assert_eq!(
             position_to_offset(text, 1, 2),
             text.find('\n').unwrap() + 1 + "bé".len()
+        );
+    }
+    #[test]
+    fn completes_new_component_classes_attrs_bodies_and_actions() {
+        let dashboard = parsed_dashboard();
+        let schema = schema();
+        let classes = labels(&complete("::: {.‸\n:::\n", Some(&dashboard), &schema));
+        for class in [".gauge", ".funnel", ".pivot", ".image", ".button"] {
+            assert!(classes.contains(&class.to_string()), "{classes:?}");
+        }
+        let attrs = labels(&complete(
+            "::: {.image alt=\"Map\" ‸}\n:::\n",
+            Some(&dashboard),
+            &schema,
+        ));
+        assert!(attrs.contains(&"src".to_string()), "{attrs:?}");
+        assert!(attrs.contains(&"areas_model".to_string()), "{attrs:?}");
+        let pivot_keys = labels(&complete(
+            "::: {.pivot id=\"p\"\n‸\n:::\n",
+            Some(&dashboard),
+            &schema,
+        ));
+        for key in ["model", "rows", "columns", "values", "totals", "page_size"] {
+            assert!(pivot_keys.contains(&key.to_string()), "{pivot_keys:?}");
+        }
+        let image_keys = labels(&complete(
+            "::: {.image id=\"i\" src=\"https://example.com/x.png\" alt=\"X\"\n‸\n:::\n",
+            Some(&dashboard),
+            &schema,
+        ));
+        for key in ["areas", "areas_model", "area_shape"] {
+            assert!(image_keys.contains(&key.to_string()), "{image_keys:?}");
+        }
+        let aggs = labels(&complete(
+            "::: {.pivot id=\"p\"\nmodel: sales\nvalues:\n  - column: revenue\n    agg: ‸\n:::\n",
+            Some(&dashboard),
+            &schema,
+        ));
+        for agg in ["sum", "avg", "count", "min", "max", "concat"] {
+            assert!(aggs.contains(&agg.to_string()), "{aggs:?}");
+        }
+        let action_types = labels(&complete(
+            "::: {.button id=\"b\" label=\"Go\"}\naction:\n  type: ‸\n:::\n",
+            Some(&dashboard),
+            &schema,
+        ));
+        for action in [
+            "reset_selections",
+            "reset_params",
+            "set_param",
+            "switch_tab",
+            "open_url",
+        ] {
+            assert!(
+                action_types.contains(&action.to_string()),
+                "{action_types:?}"
+            );
+        }
+        let gestures = labels(&complete(
+            "---\nselections:\n  pick:\n    on: ‸\n---\n",
+            Some(&dashboard),
+            &schema,
+        ));
+        assert!(
+            gestures.contains(&"column_click".to_string()),
+            "{gestures:?}"
         );
     }
 }

@@ -305,7 +305,8 @@ pub fn analyze(
         source.schema.as_deref().unwrap_or(""),
         init_sql.unwrap_or(""),
     );
-    let static_report = dash_semantics::validate(&dashboard);
+    let mut static_report = dash_semantics::validate(&dashboard);
+    dash_semantics::extend_image_file_checks(&mut static_report, &dashboard, base_dir);
 
     let live = UriReader::open_with_env(&source.ggsql_uri, &BTreeMap::new()).and_then(|reader| {
         run_init_sql(&reader, init_sql).map_err(dash_exec::ExecError::Reader)?;

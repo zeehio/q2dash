@@ -7,7 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use dash_ir::{Component, Dashboard, LayoutNode, SelectionMode, SelfMode};
+use dash_ir::{
+    ActionType, Component, ComponentAction, Dashboard, LayoutNode, ParamKind, ParamSetMode,
+    SelectionMode, SelfMode,
+};
 use dash_pred::{AnsiDialect, Literal, SelectionValue, SqlDialect, render_json_param};
 use dash_semantics::SqlContext;
 use dash_semantics::template::{RefKind, TemplateError, render_template};
@@ -34,10 +37,40 @@ pub enum RuntimeError {
     ParamMissingChoices(String),
     #[error("parameter {0:?} is not a searchable select")]
     ParamNotSearchSelect(String),
+    #[error("parameter {0:?} is not multi_select; only replace mode is allowed")]
+    ParamModeNotAllowed(String),
+    #[error("set_param action is missing a parameter `name`")]
+    ActionMissingParam,
+    #[error("{0}")]
+    Component(String),
     #[error("template error: {0}")]
     Template(#[from] TemplateError),
     #[error("predicate error: {0}")]
     Predicate(#[from] dash_pred::PredError),
+}
+
+/// SQL plan for one `.pivot` component. Cell values and totals each come from
+/// their own aggregate query so averages/min/max/concat totals over grouped
+/// rows are never computed by combining cell aggregates.
+#[derive(Debug, Clone)]
+pub struct PivotSqlPlan {
+    pub id: String,
+    pub title: String,
+    pub model: String,
+    pub rows: Vec<String>,
+    pub columns: String,
+    pub values: Vec<dash_ir::PivotValue>,
+    pub row_exprs: Vec<String>,
+    pub col_expr: String,
+    pub cell_sql: String,
+    pub row_total_sql: Option<String>,
+    pub col_total_sql: Option<String>,
+    pub grand_total_sql: Option<String>,
+    /// `(prefix row-dimension count, SQL)` for each subtotal level.
+    pub subtotal_sql: Vec<(usize, String)>,
+    pub totals: dash_ir::PivotTotals,
+    pub subtotals: bool,
+    pub page_size: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -130,6 +163,118 @@ impl Runtime {
             self.selections.insert(selection_name, SelectionValue::None);
         }
         Ok(())
+    }
+
+    /// Set a parameter using a declarative action's write mode. `replace` (the
+    /// default) is identical to [`set_param`](Self::set_param). `add`, `remove`
+    /// and `toggle` merge values into a `multi_select` parameter's list; a
+    /// scalar value is treated as a single-item list. An empty list is kept as
+    /// `[]`, which SQL templates render with the documented `[] -> (NULL)`
+    /// semantics.
+    pub fn set_param_with_mode(
+        &mut self,
+        name: &str,
+        value: serde_json::Value,
+        mode: ParamSetMode,
+    ) -> Result<(), RuntimeError> {
+        let Some(param) = self.dashboard.frontmatter.params.get(name) else {
+            return Err(RuntimeError::UnknownParam(name.to_string()));
+        };
+        if mode == ParamSetMode::Replace {
+            return self.set_param(name, value);
+        }
+        if param.kind != ParamKind::MultiSelect {
+            return Err(RuntimeError::ParamModeNotAllowed(name.to_string()));
+        }
+        let incoming: Vec<serde_json::Value> = match value {
+            serde_json::Value::Array(items) => {
+                items.into_iter().filter(|item| !item.is_null()).collect()
+            }
+            serde_json::Value::Null => Vec::new(),
+            other => vec![other],
+        };
+        let current: Vec<serde_json::Value> = match self.params.get(name) {
+            Some(serde_json::Value::Array(items)) => items.clone(),
+            Some(serde_json::Value::Null) | None => Vec::new(),
+            Some(other) => vec![other.clone()],
+        };
+        let merged = match mode {
+            ParamSetMode::Add => {
+                let mut out = current;
+                for item in incoming {
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                }
+                out
+            }
+            ParamSetMode::Remove => current
+                .into_iter()
+                .filter(|item| !incoming.contains(item))
+                .collect(),
+            ParamSetMode::Toggle => {
+                let mut out = current;
+                for item in incoming {
+                    if let Some(position) = out.iter().position(|existing| existing == &item) {
+                        out.remove(position);
+                    } else {
+                        out.push(item);
+                    }
+                }
+                out
+            }
+            ParamSetMode::Replace => unreachable!(),
+        };
+        self.set_param(name, serde_json::Value::Array(merged))
+    }
+
+    /// Restore every declared parameter to its default (`null` when absent),
+    /// applying `reset_on` selection clearing as for any parameter change.
+    pub fn reset_params(&mut self) {
+        let defaults: Vec<(String, serde_json::Value)> = self
+            .dashboard
+            .frontmatter
+            .params
+            .iter()
+            .map(|(name, param)| {
+                (
+                    name.clone(),
+                    param.default.clone().unwrap_or(serde_json::Value::Null),
+                )
+            })
+            .collect();
+        for (name, default) in defaults {
+            let _ = self.set_param(&name, default);
+        }
+    }
+
+    /// Execute a declarative button or image-area action against runtime
+    /// state. `switch_tab` and `open_url` are handled by the client (they do
+    /// not change data state) and are accepted here as no-ops.
+    pub fn apply_action(&mut self, action: &ComponentAction) -> Result<(), RuntimeError> {
+        match action.kind {
+            ActionType::ResetSelections => {
+                self.clear_all_selections();
+                Ok(())
+            }
+            ActionType::ResetParams => {
+                self.reset_params();
+                Ok(())
+            }
+            ActionType::SetParam => {
+                let Some(name) = action.name.as_deref() else {
+                    return Err(RuntimeError::ActionMissingParam);
+                };
+                let value = action.value.clone().unwrap_or(serde_json::Value::Null);
+                self.set_param_with_mode(name, value, action.mode)
+            }
+            ActionType::SwitchTab | ActionType::OpenUrl => Ok(()),
+        }
+    }
+
+    /// Selection type for a declared selection (used by runtime/action code).
+    pub fn selection_definition(&self, name: &str) -> Option<&dash_ir::Selection> {
+        self.dashboard.frontmatter.selections.get(name)
     }
 
     pub fn set_selection(&mut self, name: &str, value: SelectionValue) -> Result<(), RuntimeError> {
@@ -350,6 +495,287 @@ impl Runtime {
         let excluded = self.ignored_selections(component_id);
         let mut stack = Vec::new();
         self.render_sql_template_inner(&block.query, &excluded, cache_overrides, true, &mut stack)
+    }
+
+    /// Render the SQL query that feeds `areas_model` rows for a `.image`
+    /// component. Returns `(sql, area_shape, selection_dimensions)`.
+    pub fn render_image_areas_query(
+        &self,
+        component_id: &str,
+        cache_overrides: &BTreeMap<String, String>,
+    ) -> Result<(String, dash_ir::AreaShape, Vec<String>), RuntimeError> {
+        let Some(block) = self.find_image_block(component_id) else {
+            if self.component_exists(component_id) {
+                return Err(RuntimeError::Component(format!(
+                    "component {component_id:?} is not an image"
+                )));
+            }
+            return Err(RuntimeError::UnknownComponent(component_id.to_string()));
+        };
+        let Some(model_name) = block.areas_model.as_deref() else {
+            return Err(RuntimeError::Component(format!(
+                "image {component_id:?} does not declare `areas_model`"
+            )));
+        };
+        if block.area_shape == dash_ir::AreaShape::Poly {
+            return Err(RuntimeError::Component(
+                "SQL-driven image areas do not support `poly` in v1".to_string(),
+            ));
+        }
+        let dims: Vec<String> = self
+            .dashboard
+            .frontmatter
+            .selections
+            .iter()
+            .find(|(_, sel)| sel.from == component_id && sel.on == dash_ir::SelectionGesture::Click)
+            .map(|(_, sel)| sel.dimensions.clone())
+            .unwrap_or_default();
+        let excluded = self.ignored_selections(component_id);
+        let mut stack = Vec::new();
+        let model_sql =
+            self.render_model_sql_inner(model_name, &excluded, cache_overrides, true, &mut stack)?;
+        Ok((
+            format!("SELECT * FROM ({model_sql}) AS _dash_areas LIMIT 500"),
+            block.area_shape,
+            dims,
+        ))
+    }
+
+    fn find_image_block(&self, component_id: &str) -> Option<dash_ir::ImageBlock> {
+        fn walk(nodes: &[LayoutNode], prefix: &str, target: &str) -> Option<dash_ir::ImageBlock> {
+            for (index, node) in nodes.iter().enumerate() {
+                let path = format!("{prefix}[{index}]");
+                match node {
+                    LayoutNode::Section(section) => {
+                        if let Some(found) =
+                            walk(&section.children, &format!("{path}.children"), target)
+                        {
+                            return Some(found);
+                        }
+                    }
+                    LayoutNode::Card(card) => {
+                        if let Some(found) =
+                            walk(&card.children, &format!("{path}.children"), target)
+                        {
+                            return Some(found);
+                        }
+                    }
+                    LayoutNode::Group(group) => {
+                        if let Some(found) =
+                            walk(&group.children, &format!("{path}.children"), target)
+                        {
+                            return Some(found);
+                        }
+                    }
+                    LayoutNode::Component(Component::Image(block)) => {
+                        let key = block.id.clone().unwrap_or(path);
+                        if key == target {
+                            return Some(block.clone());
+                        }
+                    }
+                    LayoutNode::Component(_) => {}
+                }
+            }
+            None
+        }
+        walk(&self.dashboard.layout, "layout", component_id)
+    }
+
+    /// Render all SQL queries needed to display a `.pivot` component:
+    /// grouped cell query plus separate aggregate queries for row/column/grand
+    /// totals and optional row subtotals (never averaging cells in Rust).
+    pub fn render_pivot_sql_with_cache(
+        &self,
+        component_id: &str,
+        cache_overrides: &BTreeMap<String, String>,
+    ) -> Result<PivotSqlPlan, RuntimeError> {
+        let Some(block) = self.find_pivot_block(component_id) else {
+            if self.component_exists(component_id) {
+                return Err(RuntimeError::Component(format!(
+                    "component {component_id:?} is not a pivot"
+                )));
+            }
+            return Err(RuntimeError::UnknownComponent(component_id.to_string()));
+        };
+        if block.model.trim().is_empty() {
+            return Err(RuntimeError::Component(format!(
+                "pivot {component_id:?} does not declare a model"
+            )));
+        }
+        let excluded = self.ignored_selections(component_id);
+        let mut stack = Vec::new();
+        let model_sql = self.render_model_sql_inner(
+            &block.model,
+            &excluded,
+            cache_overrides,
+            true,
+            &mut stack,
+        )?;
+        let field = |name: &str| -> String {
+            let trimmed = name.trim();
+            if self.dashboard.frontmatter.dimensions.contains_key(trimmed) {
+                self.render_dimension(trimmed)
+                    .unwrap_or_else(|_| trimmed.to_string())
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let row_exprs: Vec<String> = block.rows.iter().map(|name| field(name)).collect();
+        let col_expr = block
+            .columns
+            .first()
+            .map(|name| field(name))
+            .unwrap_or_else(|| "1".to_string());
+        let mut agg_exprs = Vec::with_capacity(block.values.len());
+        for value in &block.values {
+            let expr = if value.column.trim() == "*" {
+                if value.agg == dash_ir::PivotAgg::Count {
+                    "COUNT(*)".to_string()
+                } else {
+                    return Err(RuntimeError::Component(format!(
+                        "pivot value column `*` only supports count (got {:?})",
+                        value.agg
+                    )));
+                }
+            } else {
+                let column_expr = field(&value.column);
+                match value.agg {
+                    dash_ir::PivotAgg::Sum => format!("SUM({column_expr})"),
+                    dash_ir::PivotAgg::Avg => format!("AVG({column_expr})"),
+                    dash_ir::PivotAgg::Count => format!("COUNT({column_expr})"),
+                    dash_ir::PivotAgg::Min => format!("MIN({column_expr})"),
+                    dash_ir::PivotAgg::Max => format!("MAX({column_expr})"),
+                    dash_ir::PivotAgg::Concat => {
+                        let separator = value.separator.as_deref().unwrap_or(", ");
+                        let order = match value.order {
+                            dash_ir::ConcatOrder::Asc => "asc",
+                            dash_ir::ConcatOrder::Desc => "desc",
+                            dash_ir::ConcatOrder::None => "none",
+                        };
+                        self.dialect
+                            .string_agg(&column_expr, separator, value.distinct, order)
+                            .map_err(RuntimeError::Component)?
+                    }
+                }
+            };
+            agg_exprs.push(expr);
+        }
+        let from = format!("({model_sql}) AS _dash_pivot");
+        let select_grouped = |row_count: usize, include_col: bool, alias_prefix: &str| -> String {
+            let mut parts: Vec<String> = Vec::new();
+            let mut group: Vec<String> = Vec::new();
+            for i in 0..row_count {
+                parts.push(format!("{} AS r{i}", row_exprs[i]));
+                group.push(row_exprs[i].clone());
+            }
+            if include_col {
+                parts.push(format!("{col_expr} AS c0"));
+                group.push(col_expr.clone());
+            }
+            for (i, agg) in agg_exprs.iter().enumerate() {
+                parts.push(format!("{agg} AS {alias_prefix}{i}"));
+            }
+            let mut sql = format!("SELECT {} FROM {from}", parts.join(", "));
+            if !group.is_empty() {
+                sql.push_str(" GROUP BY ");
+                sql.push_str(&group.join(", "));
+            }
+            sql
+        };
+        let cell_sql = select_grouped(block.rows.len(), true, "v");
+        let totals = block.totals;
+        let show_rows = matches!(
+            totals,
+            dash_ir::PivotTotals::Rows | dash_ir::PivotTotals::Both
+        );
+        let show_cols = matches!(
+            totals,
+            dash_ir::PivotTotals::Columns | dash_ir::PivotTotals::Both
+        );
+        let row_total_sql = if show_rows {
+            Some(select_grouped(block.rows.len(), false, "v"))
+        } else {
+            None
+        };
+        let col_total_sql = if show_cols {
+            Some(select_grouped(0, true, "v"))
+        } else {
+            None
+        };
+        let grand_total_sql = if matches!(totals, dash_ir::PivotTotals::Both) {
+            let parts: Vec<String> = agg_exprs
+                .iter()
+                .enumerate()
+                .map(|(i, agg)| format!("{agg} AS v{i}"))
+                .collect();
+            Some(format!("SELECT {} FROM {from}", parts.join(", ")))
+        } else {
+            None
+        };
+        let mut subtotal_sql = Vec::new();
+        if block.subtotals && block.rows.len() >= 2 {
+            for prefix in 1..block.rows.len() {
+                subtotal_sql.push((prefix, select_grouped(prefix, false, "v")));
+            }
+        }
+        Ok(PivotSqlPlan {
+            id: block.id.clone().unwrap_or_else(|| component_id.to_string()),
+            title: block.title.clone().unwrap_or_else(|| "Pivot".to_string()),
+            model: block.model.clone(),
+            rows: block.rows.clone(),
+            columns: block.columns.first().cloned().unwrap_or_default(),
+            values: block.values.clone(),
+            row_exprs,
+            col_expr,
+            cell_sql,
+            row_total_sql,
+            col_total_sql,
+            grand_total_sql,
+            subtotal_sql,
+            totals,
+            subtotals: block.subtotals,
+            page_size: block.page_size.unwrap_or(50),
+        })
+    }
+
+    fn find_pivot_block(&self, component_id: &str) -> Option<dash_ir::PivotBlock> {
+        fn walk(nodes: &[LayoutNode], prefix: &str, target: &str) -> Option<dash_ir::PivotBlock> {
+            for (index, node) in nodes.iter().enumerate() {
+                let path = format!("{prefix}[{index}]");
+                match node {
+                    LayoutNode::Section(section) => {
+                        if let Some(found) =
+                            walk(&section.children, &format!("{path}.children"), target)
+                        {
+                            return Some(found);
+                        }
+                    }
+                    LayoutNode::Card(card) => {
+                        if let Some(found) =
+                            walk(&card.children, &format!("{path}.children"), target)
+                        {
+                            return Some(found);
+                        }
+                    }
+                    LayoutNode::Group(group) => {
+                        if let Some(found) =
+                            walk(&group.children, &format!("{path}.children"), target)
+                        {
+                            return Some(found);
+                        }
+                    }
+                    LayoutNode::Component(Component::Pivot(block)) => {
+                        let key = block.id.clone().unwrap_or(path);
+                        if key == target {
+                            return Some(block.clone());
+                        }
+                    }
+                    LayoutNode::Component(_) => {}
+                }
+            }
+            None
+        }
+        walk(&self.dashboard.layout, "layout", component_id)
     }
 
     fn render_model_sql_inner(
@@ -1423,5 +1849,133 @@ mod tests {
             rt.render_search_choices_sql("missing", "x"),
             Err(RuntimeError::UnknownParam(_))
         ));
+    }
+
+    fn multi_dashboard() -> Dashboard {
+        let mut d = dashboard();
+        d.frontmatter.params.insert(
+            "regions".into(),
+            Param {
+                label: None,
+                kind: ParamKind::MultiSelect,
+                default: Some(serde_json::json!(["North"])),
+                from: None,
+                choices: vec![
+                    serde_json::json!("North"),
+                    serde_json::json!("South"),
+                    serde_json::json!("West"),
+                ],
+                min: None,
+                max: None,
+                step: None,
+                min_chars: None,
+                limit: None,
+            },
+        );
+        d.frontmatter.models.get_mut("sales").unwrap().sql =
+            "SELECT week, region, revenue FROM orders WHERE region IN {{params.regions}}".into();
+        d
+    }
+
+    #[test]
+    fn multi_select_modes_add_remove_and_toggle_values() {
+        let mut rt = Runtime::new(multi_dashboard());
+        rt.set_param_with_mode("regions", serde_json::json!("South"), ParamSetMode::Add)
+            .unwrap();
+        assert_eq!(
+            rt.params()["regions"],
+            serde_json::json!(["North", "South"])
+        );
+        // Adding an existing value does not duplicate it.
+        rt.set_param_with_mode("regions", serde_json::json!(["South"]), ParamSetMode::Add)
+            .unwrap();
+        assert_eq!(
+            rt.params()["regions"],
+            serde_json::json!(["North", "South"])
+        );
+        rt.set_param_with_mode(
+            "regions",
+            serde_json::json!(["North"]),
+            ParamSetMode::Remove,
+        )
+        .unwrap();
+        assert_eq!(rt.params()["regions"], serde_json::json!(["South"]));
+        rt.set_param_with_mode("regions", serde_json::json!("West"), ParamSetMode::Toggle)
+            .unwrap();
+        assert_eq!(rt.params()["regions"], serde_json::json!(["South", "West"]));
+        rt.set_param_with_mode("regions", serde_json::json!("South"), ParamSetMode::Toggle)
+            .unwrap();
+        assert_eq!(rt.params()["regions"], serde_json::json!(["West"]));
+        // Removing the last value keeps the documented `[] -> (NULL)` semantics.
+        rt.set_param_with_mode("regions", serde_json::json!(["West"]), ParamSetMode::Remove)
+            .unwrap();
+        assert_eq!(rt.params()["regions"], serde_json::json!([]));
+        let sql = rt.render_model_sql("sales").unwrap();
+        assert!(sql.contains("IN (NULL)"), "sql was {sql}");
+        // Modes other than replace are rejected for non multi_select params.
+        assert!(matches!(
+            rt.set_param_with_mode("region", serde_json::json!("South"), ParamSetMode::Toggle),
+            Err(RuntimeError::ParamModeNotAllowed(_))
+        ));
+    }
+
+    #[test]
+    fn apply_action_resets_params_and_selections_and_sets_params() {
+        let mut d = multi_dashboard();
+        d.frontmatter
+            .selections
+            .get_mut("region_pick")
+            .unwrap()
+            .reset_on = vec!["regions".into()];
+        let mut rt = Runtime::new(d);
+        let relation = Relation::new(
+            vec!["region".into()],
+            vec![vec![Literal::String("South".into())]],
+        )
+        .unwrap();
+        rt.set_selection("region_pick", SelectionValue::Tuples(relation.clone()))
+            .unwrap();
+        rt.set_param("threshold", serde_json::json!(10)).unwrap();
+        rt.apply_action(&ComponentAction {
+            kind: ActionType::SetParam,
+            name: Some("regions".into()),
+            value: Some(serde_json::json!("South")),
+            mode: ParamSetMode::Add,
+            tab: None,
+            url: None,
+        })
+        .unwrap();
+        assert_eq!(
+            rt.params()["regions"],
+            serde_json::json!(["North", "South"])
+        );
+        // Changing `regions` cleared the selection via reset_on.
+        assert_eq!(rt.selections()["region_pick"], SelectionValue::None);
+
+        rt.set_selection("region_pick", SelectionValue::Tuples(relation))
+            .unwrap();
+        rt.apply_action(&ComponentAction {
+            kind: ActionType::ResetSelections,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(rt.selections()["region_pick"], SelectionValue::None);
+        assert_eq!(rt.params()["threshold"], serde_json::json!(10));
+
+        rt.apply_action(&ComponentAction {
+            kind: ActionType::ResetParams,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(rt.params()["threshold"], serde_json::json!(100));
+        assert_eq!(rt.params()["regions"], serde_json::json!(["North"]));
+        assert_eq!(rt.params()["region"], serde_json::json!("North"));
+        // Client-only actions are accepted as no-ops.
+        rt.apply_action(&ComponentAction {
+            kind: ActionType::SwitchTab,
+            tab: Some("overview".into()),
+            ..Default::default()
+        })
+        .unwrap();
     }
 }

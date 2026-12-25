@@ -116,6 +116,20 @@ pub trait SqlDialect: fmt::Debug + Send + Sync {
     fn quote_ident(&self, ident: &str) -> String;
     fn sql_string_literal(&self, value: &str) -> String;
     fn sql_boolean_literal(&self, value: bool) -> String;
+
+    /// Dialect-specific SQL for concatenating `expr` across grouped rows,
+    /// ignoring NULLs. `order` is `"asc"`, `"desc"` or `"none"`. Returns an
+    /// explicit error when the dialect cannot express the requested options.
+    fn string_agg(
+        &self,
+        expr: &str,
+        separator: &str,
+        distinct: bool,
+        order: &str,
+    ) -> Result<String, String> {
+        let _ = (expr, separator, distinct, order);
+        Err("concat aggregation is not supported by this SQL dialect".to_string())
+    }
 }
 
 /// Generic ANSI fallback dialect (double-quoted identifiers, doubled single
@@ -137,6 +151,31 @@ impl SqlDialect for AnsiDialect {
             "TRUE".to_string()
         } else {
             "FALSE".to_string()
+        }
+    }
+
+    fn string_agg(
+        &self,
+        expr: &str,
+        separator: &str,
+        distinct: bool,
+        _order: &str,
+    ) -> Result<String, String> {
+        let sep = self.sql_string_literal(separator);
+        if distinct {
+            let base = format!("GROUP_CONCAT(DISTINCT {expr})");
+            if separator == "," {
+                Ok(base)
+            } else if separator.contains(',') {
+                Err(
+                    "concat with distinct and a separator containing ',' is not supported by the ANSI fallback dialect"
+                        .to_string(),
+                )
+            } else {
+                Ok(format!("REPLACE({base}, ',', {sep})"))
+            }
+        } else {
+            Ok(format!("GROUP_CONCAT({expr}, {sep})"))
         }
     }
 }

@@ -346,7 +346,12 @@ fn validate_with_fallback(
     let parsed = parse_dashboard(path)?;
     let (name, source) = resolve_source(&parsed.dashboard, source_name)?;
     let init_sql_text = read_init_sql(init_sql)?;
-    let static_report = dash_semantics::validate(&parsed.dashboard);
+    let mut static_report = dash_semantics::validate(&parsed.dashboard);
+    dash_semantics::extend_image_file_checks(
+        &mut static_report,
+        &parsed.dashboard,
+        path.parent().unwrap_or_else(|| Path::new(".")),
+    );
     let snap_path = snapshot_path(path, &name);
 
     match open_source_reader(&source) {
@@ -651,7 +656,12 @@ pub fn render_dashboard(
         }
     };
     run_init_sql(&reader, init_sql_text.as_deref())?;
-    let static_report = dash_semantics::validate(&parsed.dashboard);
+    let mut static_report = dash_semantics::validate(&parsed.dashboard);
+    dash_semantics::extend_image_file_checks(
+        &mut static_report,
+        &parsed.dashboard,
+        path.parent().unwrap_or_else(|| Path::new(".")),
+    );
     let schema_report = validate_with_schema(&parsed.dashboard, &reader);
     let mut diagnostics = static_report.diagnostics;
     diagnostics.extend(schema_report.diagnostics);
@@ -685,6 +695,11 @@ pub fn render_dashboard(
         interactive: false,
         client_assets: None,
         brand,
+        base_dir: Some(
+            path.parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
+        ),
     };
     let html = render_dashboard_with_options(&parsed.dashboard, &runtime, &reader, &options)
         .map_err(|err| format!("render failed: {err}"))?;
@@ -741,7 +756,12 @@ pub fn plan_dashboard(
         }
     };
     run_init_sql(&reader, init_sql_text.as_deref())?;
-    let static_report = dash_semantics::validate(&parsed.dashboard);
+    let mut static_report = dash_semantics::validate(&parsed.dashboard);
+    dash_semantics::extend_image_file_checks(
+        &mut static_report,
+        &parsed.dashboard,
+        path.parent().unwrap_or_else(|| Path::new(".")),
+    );
     let schema_report = validate_with_schema(&parsed.dashboard, &reader);
     let mut diagnostics = static_report.diagnostics;
     diagnostics.extend(schema_report.diagnostics);

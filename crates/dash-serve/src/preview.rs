@@ -194,7 +194,15 @@ impl PreviewState {
                 })?;
             }
         }
-        let report = validate_all(&dashboard, &reader);
+        let mut report = validate_all(&dashboard, &reader);
+        dash_semantics::extend_image_file_checks(
+            &mut report,
+            &dashboard,
+            self.config
+                .dashboard_path
+                .parent()
+                .unwrap_or_else(|| Path::new(".")),
+        );
         if !report.is_valid() {
             let file_name = self
                 .config
@@ -218,6 +226,13 @@ impl PreviewState {
             interactive: true,
             client_assets: None,
             brand,
+            base_dir: Some(
+                self.config
+                    .dashboard_path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf(),
+            ),
         };
         DashboardApp::from_validated_parts(dashboard, reader, options)
             .map_err(|err| plain_build_error("render_error", err.to_string()))

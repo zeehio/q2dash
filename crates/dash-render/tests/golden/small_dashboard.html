@@ -117,6 +117,42 @@ table tbody tr:nth-child(even) { background: #fafcfd; }
   .dash-grid { display: flex; flex-direction: column; gap: 14px; }
   .dash-grid > .grid-item { width: 100%; height: max(calc(var(--dash-h, 2) * 64px - 16px), var(--dash-min-h, 0px)); }
 }
+.dash-gauge { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; text-align: center; min-width: 0; height: 100%; padding: 4px; }
+.dash-gauge-title { font-size: 0.85rem; font-weight: 600; color: var(--dash-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.dash-gauge-svg { width: min(100%, 170px); height: auto; max-height: 170px; }
+.dash-gauge-value { font-size: 1.4rem; font-weight: 700; }
+.dash-gauge-range { font-size: 0.78rem; color: var(--dash-muted); }
+.dash-funnel { display: flex; flex-direction: column; gap: 8px; min-width: 0; height: 100%; }
+.dash-funnel-title, .dash-pivot-title, .dash-image-title { font-size: 0.85rem; font-weight: 600; color: var(--dash-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.dash-funnel-stage { display: grid; grid-template-columns: minmax(70px, 1fr) 2fr minmax(120px, auto); align-items: center; gap: 8px; width: 100%; padding: 4px 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; }
+button.dash-funnel-stage { cursor: pointer; }
+button.dash-funnel-stage:hover, button.dash-funnel-stage:focus-visible { border-color: var(--dash-border); background: #f8fafc; }
+.dash-funnel-label { font-weight: 600; font-size: 0.88rem; overflow-wrap: anywhere; }
+.dash-funnel-bar { display: block; height: 12px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+.dash-funnel-bar > span { display: block; height: 100%; background: var(--dash-primary); border-radius: 999px; }
+.dash-funnel-value { font-size: 0.82rem; color: var(--dash-muted); white-space: nowrap; }
+.dash-pivot { display: flex; flex-direction: column; gap: 6px; min-width: 0; height: 100%; overflow: auto; }
+.dash-pivot-table th, .dash-pivot-table td { white-space: nowrap; font-size: 0.86rem; }
+.dash-pivot-total { font-weight: 700; background: #f4f7fa; }
+.dash-pivot-missing { color: var(--dash-muted); }
+.dash-pivot-click { padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.dash-pivot-click:hover, .dash-pivot-click:focus-visible { background: #e8f0f7; }
+.dash-image { display: flex; flex-direction: column; gap: 6px; margin: 0; min-width: 0; height: 100%; }
+.dash-image-frame { position: relative; display: inline-block; max-width: 100%; line-height: 0; align-self: flex-start; }
+.dash-image-frame img { display: block; max-width: 100%; height: auto; }
+.dash-image[data-fit="cover"] .dash-image-frame { width: 100%; height: 100%; min-height: 140px; }
+.dash-image[data-fit="cover"] .dash-image-frame img { width: 100%; height: 100%; object-fit: cover; }
+.dash-image-areas { position: absolute; inset: 0; }
+.dash-image-area { position: absolute; padding: 0; border: 2px solid transparent; background: transparent; cursor: pointer; border-radius: 4px; }
+.dash-image-area:hover, .dash-image-area:focus-visible { border-color: var(--dash-primary); background: rgba(0, 103, 165, 0.16); }
+.dash-image figcaption { font-size: 0.82rem; color: var(--dash-muted); }
+.dash-button { font: inherit; font-weight: 600; border-radius: 6px; padding: 6px 12px; cursor: pointer; border: 1px solid var(--dash-border); }
+.dash-button-secondary { background: var(--dash-surface); color: var(--dash-fg); }
+.dash-button-primary { background: var(--dash-primary); border-color: var(--dash-primary); color: #ffffff; }
+.dash-button-danger { background: #b42318; border-color: #b42318; color: #ffffff; }
+.dash-button:hover, .dash-button:focus-visible { filter: brightness(0.97); }
+[data-selection][data-values].dash-dimmed { opacity: 0.35; }
+[data-selection][data-values].dash-selected { border-color: var(--dash-primary); background: rgba(0, 103, 165, 0.16); }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; animation: none !important; } }
 </style>
 </head>

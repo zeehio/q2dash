@@ -99,6 +99,7 @@ pub fn create(dashboard_json: &str, init_sql: &str, credentials_json: &str) -> S
         interactive: false,
         client_assets: None,
         brand,
+        base_dir: None,
     };
     let app = match DashboardApp::with_options(dashboard, reader, options) {
         Ok(app) => app,

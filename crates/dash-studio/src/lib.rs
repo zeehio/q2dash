@@ -407,6 +407,7 @@ impl StudioState {
             .collect();
         if !missing.is_empty() {
             let mut report = dash_semantics::validate(&dashboard);
+            dash_semantics::extend_image_file_checks(&mut report, &dashboard, &self.root);
             let (mut diagnostics, mut lsp) = diagnostics_json(&report, &dashboard);
             sanitize_diagnostics(&mut diagnostics, &mut lsp, &source_uri, &self.credentials);
             diagnostics.push(json!({
@@ -475,7 +476,8 @@ impl StudioState {
             }
         };
         let schema = live_schema(&reader);
-        let static_report = dash_semantics::validate(&dashboard);
+        let mut static_report = dash_semantics::validate(&dashboard);
+        dash_semantics::extend_image_file_checks(&mut static_report, &dashboard, &self.root);
         let schema_report = dash_schema::validate_with_schema(&dashboard, &reader);
         let mut report = static_report;
         report.diagnostics.extend(schema_report.diagnostics);
@@ -523,6 +525,7 @@ impl StudioState {
             interactive: true,
             client_assets: None,
             brand,
+            base_dir: Some(self.root.clone()),
         };
         match DashboardApp::with_options(dashboard.clone(), reader, options) {
             Ok(app) => {

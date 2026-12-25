@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use dash_ir::LayoutNode;
 use dash_ir::grid::{GridPlacement, grid_layout, node_placement};
 use dash_q2_adapter::parse_dashboard_with_base;
 use serde_json::json;
@@ -1411,5 +1412,195 @@ Editing works offline.
             .iter()
             .any(|diag| diag["code"] == "unknown_metric")
     );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn adds_and_updates_gauge_funnel_pivot_image_and_button_items() {
+    let root = temp_dir("new-components");
+    let mut text = GRID_STARTER.to_string();
+    for (kind, extra) in [
+        ("gauge", json!({"metric": "revenue", "title": "Gauge"})),
+        ("funnel", json!({"title": "Funnel"})),
+        ("pivot", json!({"model": "sales", "title": "Pivot"})),
+        (
+            "image",
+            json!({"src": "map.png", "alt": "Map", "title": "Map"}),
+        ),
+        ("button", json!({"title": "Reset"})),
+    ] {
+        let mut op = json!({
+            "op": "add_item",
+            "kind": kind,
+            "tab_id": "overview",
+            "col": 1,
+            "row": 7,
+            "w": 4,
+            "h": 3
+        });
+        if let Some(object) = op.as_object_mut() {
+            for (key, value) in extra.as_object().unwrap() {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+        text =
+            qmd::apply_operation(&text, &root, &op).unwrap_or_else(|err| panic!("{kind}: {err}"));
+    }
+    let dashboard = parse(&text, &root);
+    let layout = grid_layout(&dashboard);
+    let items = &layout.tabs[0].items;
+    let find_path = |pred: &dyn Fn(&LayoutNode) -> bool| -> String {
+        items
+            .iter()
+            .find(|item| pred(item.node))
+            .map(|item| item.path.clone())
+            .expect("component item present")
+    };
+    // Update every new component's structured fields and placement.
+    let gauge_path =
+        find_path(&|node| matches!(node, LayoutNode::Component(dash_ir::Component::Gauge(_))));
+    text = qmd::apply_operation(
+        &text,
+        &root,
+        &json!({
+            "op": "update_item",
+            "path": gauge_path,
+            "title": "Avg sale",
+            "metric": "revenue",
+            "min": 0,
+            "max": 200,
+            "target": 100,
+            "thresholds": [{"to": 100, "color": "danger"}, {"to": 200, "color": "ok"}],
+            "col": 1, "row": 7, "w": 3, "h": 4
+        }),
+    )
+    .unwrap();
+
+    let funnel_path =
+        find_path(&|node| matches!(node, LayoutNode::Component(dash_ir::Component::Funnel(_))));
+    text = qmd::apply_operation(
+        &text,
+        &root,
+        &json!({
+            "op": "update_item",
+            "path": funnel_path,
+            "title": "Sales funnel",
+            "selection_dimension": "stage",
+            "stages": [{"metric": "revenue", "label": "Revenue", "value": "rev"}]
+        }),
+    )
+    .unwrap();
+
+    let pivot_path =
+        find_path(&|node| matches!(node, LayoutNode::Component(dash_ir::Component::Pivot(_))));
+    text = qmd::apply_operation(
+        &text,
+        &root,
+        &json!({
+            "op": "update_item",
+            "path": pivot_path,
+            "title": "Matrix",
+            "model": "sales",
+            "rows": ["region"],
+            "columns": ["region"],
+            "values": [{"column": "revenue", "agg": "sum", "label": "Revenue", "format": "usd"}],
+            "totals": "both",
+            "subtotals": false,
+            "page_size": 20
+        }),
+    )
+    .unwrap();
+
+    let image_path =
+        find_path(&|node| matches!(node, LayoutNode::Component(dash_ir::Component::Image(_))));
+    text = qmd::apply_operation(
+        &text,
+        &root,
+        &json!({
+            "op": "update_item",
+            "path": image_path,
+            "title": "Map",
+            "src": "assets/map.png",
+            "alt": "Region map",
+            "caption": "Pick a region",
+            "fit": "cover",
+            "areas": [{"shape": "circle", "cx": 40, "cy": 30, "r": 4, "label": "Reset", "action": {"type": "reset_selections"}}],
+            "areas_model": null
+        }),
+    )
+    .unwrap();
+
+    let button_path =
+        find_path(&|node| matches!(node, LayoutNode::Component(dash_ir::Component::Button(_))));
+    text = qmd::apply_operation(
+        &text,
+        &root,
+        &json!({
+            "op": "update_item",
+            "path": button_path,
+            "label": "Clear selections",
+            "style": "danger",
+            "action": {"type": "reset_selections"}
+        }),
+    )
+    .unwrap();
+
+    let dashboard = parse(&text, &root);
+    let layout = grid_layout(&dashboard);
+    let items = &layout.tabs[0].items;
+    let mut seen_gauge = false;
+    let mut seen_funnel = false;
+    let mut seen_pivot = false;
+    let mut seen_image = false;
+    let mut seen_button = false;
+    for item in items {
+        match item.node {
+            LayoutNode::Component(dash_ir::Component::Gauge(card)) => {
+                seen_gauge = true;
+                assert_eq!(card.title.as_deref(), Some("Avg sale"));
+                assert_eq!(card.min, Some(0.0));
+                assert_eq!(card.max, Some(200.0));
+                assert_eq!(card.target, Some(100.0));
+                assert_eq!(card.thresholds.len(), 2);
+                assert_eq!(node_placement(item.node).unwrap().unwrap().w, 3);
+            }
+            LayoutNode::Component(dash_ir::Component::Funnel(block)) => {
+                seen_funnel = true;
+                assert_eq!(block.title.as_deref(), Some("Sales funnel"));
+                assert_eq!(block.selection_dimension.as_deref(), Some("stage"));
+                assert_eq!(block.stages.len(), 1);
+                assert_eq!(block.stages[0].metric, "revenue");
+            }
+            LayoutNode::Component(dash_ir::Component::Pivot(block)) => {
+                seen_pivot = true;
+                assert_eq!(block.title.as_deref(), Some("Matrix"));
+                assert_eq!(block.rows, vec!["region".to_string()]);
+                assert_eq!(block.columns, vec!["region".to_string()]);
+                assert_eq!(block.values.len(), 1);
+                assert_eq!(block.totals, dash_ir::PivotTotals::Both);
+                assert_eq!(block.page_size, Some(20));
+            }
+            LayoutNode::Component(dash_ir::Component::Image(block)) => {
+                seen_image = true;
+                assert_eq!(block.src, "assets/map.png");
+                assert_eq!(block.alt, "Region map");
+                assert_eq!(block.caption.as_deref(), Some("Pick a region"));
+                assert_eq!(block.fit, dash_ir::ImageFit::Cover);
+                assert_eq!(block.areas.len(), 1);
+                assert!(block.areas_model.is_none());
+            }
+            LayoutNode::Component(dash_ir::Component::Button(block)) => {
+                seen_button = true;
+                assert_eq!(block.label, "Clear selections");
+                assert_eq!(block.style, dash_ir::ButtonStyle::Danger);
+                assert_eq!(
+                    block.action.as_ref().map(|action| action.kind),
+                    Some(dash_ir::ActionType::ResetSelections)
+                );
+            }
+            _ => {}
+        }
+    }
+    assert!(seen_gauge && seen_funnel && seen_pivot && seen_image && seen_button);
     let _ = fs::remove_dir_all(&root);
 }

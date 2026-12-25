@@ -74,6 +74,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &RenderOptions {
             debug_plan: true,
             brand,
+            base_dir: Some(
+                qmd_path
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .to_path_buf(),
+            ),
             ..Default::default()
         },
     )?;

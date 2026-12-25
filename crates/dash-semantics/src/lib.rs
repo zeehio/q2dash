@@ -84,6 +84,139 @@ pub fn validate(dashboard: &Dashboard) -> ValidationReport {
     }
 }
 
+const IMAGE_LIMIT_PER_FILE: u64 = 5 * 1024 * 1024;
+const IMAGE_LIMIT_TOTAL: u64 = 20 * 1024 * 1024;
+
+/// Filesystem-backed checks for `.image` components that need the QMD
+/// directory: local file existence, per-image (5 MB) and total (20 MB)
+/// embedding size warnings.
+pub fn validate_image_files(dashboard: &Dashboard, base_dir: &std::path::Path) -> ValidationReport {
+    fn walk(
+        nodes: &[LayoutNode],
+        prefix: &str,
+        dashboard: &Dashboard,
+        base_dir: &std::path::Path,
+        total: &mut u64,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        for (index, node) in nodes.iter().enumerate() {
+            let path = format!("{prefix}[{index}]");
+            match node {
+                LayoutNode::Section(section) => walk(
+                    &section.children,
+                    &format!("{path}.children"),
+                    dashboard,
+                    base_dir,
+                    total,
+                    diagnostics,
+                ),
+                LayoutNode::Card(card) => walk(
+                    &card.children,
+                    &format!("{path}.children"),
+                    dashboard,
+                    base_dir,
+                    total,
+                    diagnostics,
+                ),
+                LayoutNode::Group(group) => walk(
+                    &group.children,
+                    &format!("{path}.children"),
+                    dashboard,
+                    base_dir,
+                    total,
+                    diagnostics,
+                ),
+                LayoutNode::Component(Component::Image(block)) => {
+                    let src = block.src.trim();
+                    let lower = src.to_ascii_lowercase();
+                    if src.is_empty()
+                        || lower.starts_with("http://")
+                        || lower.starts_with("https://")
+                        || lower.starts_with("data:")
+                        || lower.starts_with("file:")
+                        || lower.starts_with("javascript:")
+                    {
+                        continue;
+                    }
+                    let local = std::path::Path::new(src);
+                    if local.is_absolute() {
+                        diagnostics.push(Diagnostic {
+                            severity: Severity::Error,
+                            code: "image_invalid_src".into(),
+                            path: format!("{path}.src"),
+                            message: "local image paths must be relative to the QMD".into(),
+                            span: span_for_path(dashboard, &path),
+                        });
+                        continue;
+                    }
+                    let full = base_dir.join(local);
+                    match std::fs::metadata(&full) {
+                        Ok(metadata) if metadata.is_file() => {
+                            let size = metadata.len();
+                            if size > IMAGE_LIMIT_PER_FILE {
+                                diagnostics.push(Diagnostic {
+                                    severity: Severity::Warning,
+                                    code: "image_too_large".into(),
+                                    path: path.clone(),
+                                    message: format!(
+                                        "image {} is {:.1} MB (above the 5 MB per-image limit)",
+                                        src,
+                                        size as f64 / (1024.0 * 1024.0)
+                                    ),
+                                    span: span_for_path(dashboard, &path),
+                                });
+                            }
+                            *total += size;
+                            if *total > IMAGE_LIMIT_TOTAL {
+                                diagnostics.push(Diagnostic {
+                                    severity: Severity::Warning,
+                                    code: "image_too_large".into(),
+                                    path: path.clone(),
+                                    message: "total embedded image size exceeds 20 MB".into(),
+                                    span: span_for_path(dashboard, &path),
+                                });
+                            }
+                        }
+                        _ => diagnostics.push(Diagnostic {
+                            severity: Severity::Error,
+                            code: "image_missing_file".into(),
+                            path: format!("{path}.src"),
+                            message: format!(
+                                "local image {} does not exist relative to the QMD",
+                                src
+                            ),
+                            span: span_for_path(dashboard, &path),
+                        }),
+                    }
+                }
+                LayoutNode::Component(_) => {}
+            }
+        }
+    }
+    let mut diagnostics = Vec::new();
+    let mut total = 0u64;
+    walk(
+        &dashboard.layout,
+        "layout",
+        dashboard,
+        base_dir,
+        &mut total,
+        &mut diagnostics,
+    );
+    ValidationReport { diagnostics }
+}
+
+/// Append [`validate_image_files`] diagnostics to an existing report.
+pub fn extend_image_file_checks(
+    report: &mut ValidationReport,
+    dashboard: &Dashboard,
+    base_dir: &std::path::Path,
+) {
+    report
+        .diagnostics
+        .extend(validate_image_files(dashboard, base_dir).diagnostics);
+}
+
 struct Validator<'a> {
     dashboard: &'a Dashboard,
     diagnostics: Vec<Diagnostic>,
@@ -461,6 +594,13 @@ impl<'a> Validator<'a> {
         for value in &block.values {
             if value.column.trim().is_empty() {
                 self.error("pivot_invalid_value", path, "pivot value needs a `column`");
+            }
+            if value.column.trim() == "*" && value.agg != PivotAgg::Count {
+                self.error(
+                    "pivot_invalid_value",
+                    path,
+                    "pivot value column `*` is only valid with `agg: count`",
+                );
             }
             if value.agg == PivotAgg::Concat {
                 if value.separator.as_deref().is_some_and(|sep| sep.is_empty()) {
