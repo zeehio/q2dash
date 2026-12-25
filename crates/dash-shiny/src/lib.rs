@@ -535,7 +535,7 @@ ui <- fluidPage(
 server <- function(input, output, session) {
   creds <- viewer_credentials(session)
   creds_json <- if (length(creds) == 0) "{}" else toJSON(creds, auto_unbox = TRUE)
-  created <- dash_ok(dash_call("wrap__dash_create", dashboard_json, init_sql, creds_json), "create")
+  created <- dash_ok(dash_call("wrap__dash_create", dashboard_json, init_sql, creds_json, normalizePath(".")), "create")
   handle <- created$handle
   session$onSessionEnded(function() {
     try(dash_call("wrap__dash_destroy", handle), silent = TRUE)
@@ -1057,7 +1057,7 @@ app_ui = ui.page_fluid(
 
 def server(input, output, session):
     creds = viewer_credentials(session)
-    created = dash_call(native.dash_create, DASHBOARD_JSON, INIT_SQL, json.dumps(creds))
+    created = dash_call(native.dash_create, DASHBOARD_JSON, INIT_SQL, json.dumps(creds), str(APP_DIR))
     handle = created["handle"]
     session.on_ended(lambda: native.dash_destroy(handle))
     meta = dash_call(native.dash_metadata, handle)

@@ -11,8 +11,18 @@ fn handle_id(handle: f64) -> u64 {
 }
 
 #[extendr]
-fn dash_create(dashboard_json: &str, init_sql: &str, credentials_json: &str) -> String {
-    dash_bindings::create(dashboard_json, init_sql, credentials_json)
+fn dash_create(
+    dashboard_json: &str,
+    init_sql: &str,
+    credentials_json: &str,
+    base_dir: &str,
+) -> String {
+    dash_bindings::create_with_base_dir(
+        dashboard_json,
+        init_sql,
+        credentials_json,
+        (!base_dir.trim().is_empty()).then_some(base_dir),
+    )
 }
 
 #[extendr]

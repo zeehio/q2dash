@@ -64,6 +64,17 @@ where
 /// Create a session from a dashboard JSON document, optional init SQL and a
 /// JSON object of per-viewer credential overrides for `${VAR}` URI placeholders.
 pub fn create(dashboard_json: &str, init_sql: &str, credentials_json: &str) -> String {
+    create_with_base_dir(dashboard_json, init_sql, credentials_json, None)
+}
+
+/// Like [`create`], with an optional dashboard `base_dir` so local image
+/// sources resolve relative to the QMD/assets directory.
+pub fn create_with_base_dir(
+    dashboard_json: &str,
+    init_sql: &str,
+    credentials_json: &str,
+    base_dir: Option<&str>,
+) -> String {
     let dashboard: Dashboard = match serde_json::from_str(dashboard_json) {
         Ok(dashboard) => dashboard,
         Err(err) => return error(format!("invalid dashboard JSON: {err}")),
@@ -99,7 +110,10 @@ pub fn create(dashboard_json: &str, init_sql: &str, credentials_json: &str) -> S
         interactive: false,
         client_assets: None,
         brand,
-        base_dir: None,
+        base_dir: base_dir
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from),
     };
     let app = match DashboardApp::with_options(dashboard, reader, options) {
         Ok(app) => app,
@@ -135,12 +149,13 @@ pub fn metadata(handle: u64) -> String {
 /// fragment, including plot-data metadata for mark/brush interactions.
 pub fn component(handle: u64, component_id: &str) -> String {
     with_session(handle, |app| {
+        let options = app.render_options().clone();
         let html = render_component_fragment(
             app.executor().dashboard(),
             app.runtime(),
             app.executor(),
             component_id,
-            &RenderOptions::default(),
+            &options,
         )
         .map_err(|err| err.to_string())?;
         Ok(json!({ "html": html }))
@@ -151,11 +166,12 @@ pub fn component(handle: u64, component_id: &str) -> String {
 /// compatibility/fallback; first-class apps use `component` per output.
 pub fn render(handle: u64) -> String {
     with_session(handle, |app| {
+        let options = app.render_options().clone();
         let html = render_dashboard_fragment(
             app.executor().dashboard(),
             app.runtime(),
             app.executor(),
-            &RenderOptions::default(),
+            &options,
         )
         .map_err(|err| err.to_string())?;
         Ok(json!({ "html": html }))
@@ -716,5 +732,41 @@ INSERT INTO genes VALUES ('TP53'),('BRCA1'),('BRCA2');
         let bad: Value = serde_json::from_str(&create(&dashboard_json, "", "{}")).unwrap();
         assert_eq!(bad["ok"], false);
         assert!(bad["error"].as_str().unwrap().contains("VIEWER_DB"));
+    }
+    #[test]
+    fn base_dir_embeds_local_images_in_live_component_rendering() {
+        let dir = std::env::temp_dir().join(format!(
+            "q2dash-bindings-image-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("assets/map.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
+        let qmd = r#"---
+title: "Image session"
+sources:
+  local: { ggsql_uri: "sqlite://:memory:" }
+---
+::: {.image id="map" src="assets/map.png" alt="Map" title="Map"}
+:::
+"#;
+        let dashboard = parse_dashboard(qmd).expect("qmd parses");
+        let json = serde_json::to_string(&dashboard).unwrap();
+        let created: Value = serde_json::from_str(&create_with_base_dir(
+            &json,
+            "",
+            "",
+            Some(dir.to_str().unwrap()),
+        ))
+        .unwrap();
+        assert_eq!(created["ok"], true, "create: {created}");
+        let handle = created["handle"].as_u64().unwrap();
+        let fragment: Value = serde_json::from_str(&component(handle, "map")).unwrap();
+        assert_eq!(fragment["ok"], true, "component: {fragment}");
+        let html = fragment["html"].as_str().unwrap();
+        assert!(html.contains("data:image/png;base64,"), "html: {html}");
+        destroy(handle);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7,8 +7,14 @@
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn dash_create(dashboard_json: &str, init_sql: &str, credentials_json: &str) -> String {
-    dash_bindings::create(dashboard_json, init_sql, credentials_json)
+#[pyo3(signature = (dashboard_json, init_sql, credentials_json, base_dir=None))]
+fn dash_create(
+    dashboard_json: &str,
+    init_sql: &str,
+    credentials_json: &str,
+    base_dir: Option<&str>,
+) -> String {
+    dash_bindings::create_with_base_dir(dashboard_json, init_sql, credentials_json, base_dir)
 }
 
 #[pyfunction]
@@ -100,6 +106,57 @@ fn qmd_apply_operation(source: &str, base_dir: &str, op_json: &str) -> String {
 
 /// Generate a Connect-ready Shiny for Python bundle that imports the
 /// installed `q2dash` wheel instead of shipping a native `.so`.
+/// Copy local image sources referenced by `.image` blocks into the generated
+/// Shiny app directory, preserving their relative paths so the worker's
+/// `base_dir` (`APP_DIR`) resolves and embeds them at render time.
+fn copy_local_images(
+    dashboard: &dash_ir::Dashboard,
+    base_dir: &std::path::Path,
+    app_dir: &std::path::Path,
+) -> Result<(), String> {
+    fn walk(
+        nodes: &[dash_ir::LayoutNode],
+        base_dir: &std::path::Path,
+        app_dir: &std::path::Path,
+    ) -> Result<(), String> {
+        for node in nodes {
+            match node {
+                dash_ir::LayoutNode::Section(section) => {
+                    walk(&section.children, base_dir, app_dir)?
+                }
+                dash_ir::LayoutNode::Card(card) => walk(&card.children, base_dir, app_dir)?,
+                dash_ir::LayoutNode::Group(group) => walk(&group.children, base_dir, app_dir)?,
+                dash_ir::LayoutNode::Component(dash_ir::Component::Image(block)) => {
+                    let src = block.src.trim();
+                    let lower = src.to_ascii_lowercase();
+                    if src.is_empty()
+                        || lower.starts_with("http://")
+                        || lower.starts_with("https://")
+                        || lower.starts_with("data:")
+                        || std::path::Path::new(src).is_absolute()
+                    {
+                        continue;
+                    }
+                    let from = base_dir.join(src);
+                    if !from.is_file() {
+                        continue;
+                    }
+                    let to = app_dir.join(src);
+                    if let Some(parent) = to.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|err| format!("could not create asset directory: {err}"))?;
+                    }
+                    std::fs::copy(&from, &to)
+                        .map_err(|err| format!("could not copy image {src:?}: {err}"))?;
+                }
+                dash_ir::LayoutNode::Component(_) => {}
+            }
+        }
+        Ok(())
+    }
+    walk(&dashboard.layout, base_dir, app_dir)
+}
+
 #[pyfunction]
 fn shiny_bundle_python(
     source: &str,
@@ -121,7 +178,9 @@ fn shiny_bundle_python(
                 app_path,
                 requirements,
             )
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+            copy_local_images(&dashboard, base, app_path)?;
+            Ok(app_path.join("app.py"))
         });
     match result {
         Ok(path) => serde_json::json!({

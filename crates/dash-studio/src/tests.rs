@@ -1604,3 +1604,284 @@ fn adds_and_updates_gauge_funnel_pivot_image_and_button_items() {
     assert!(seen_gauge && seen_funnel && seen_pivot && seen_image && seen_button);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn view_and_clone_item_cover_gauge_funnel_pivot_image_and_button() {
+    let root = temp_dir("clone-new");
+    let text = r#"---
+title: "Clone test"
+sources:
+  local: { ggsql_uri: "sqlite://:memory:" }
+dimensions:
+  region: { from: "region" }
+  channel: { from: "channel" }
+  group: { from: "group" }
+params:
+  region:
+    type: select
+    choices: [North, South]
+    default: North
+selections:
+  funnel_pick:
+    from: funnel_1
+    on: click
+    dimensions: [region]
+    mode: toggle
+    self: highlight
+  pivot_pick:
+    from: pivot_1
+    on: click
+    dimensions: [region, channel]
+    mode: replace
+    self: keep
+  image_pick:
+    from: image_1
+    on: click
+    dimensions: [group]
+    mode: toggle
+    self: highlight
+models:
+  sales:
+    sql: "SELECT region, channel, revenue FROM sales"
+metrics:
+  revenue: { model: sales, expr: "sum(revenue)", format: usd, label: Revenue }
+---
+::: {.tabs}
+::: {.tab id="overview" title="Overview"}
+::: {.gauge id="gauge_1" title="Gauge" metric="revenue" min=0 max=100 col=1 row=1 w=3 h=4}
+thresholds:
+  - {to: 50, color: warning}
+  - {to: 100, color: ok}
+:::
+::: {.funnel id="funnel_1" title="Funnel" col=4 row=1 w=4 h=4 selection_dimension="region"}
+stages:
+  - {metric: revenue, label: Revenue, value: rev}
+:::
+::: {.pivot id="pivot_1" title="Matrix" col=8 row=1 w=5 h=4}
+model: sales
+rows: [region]
+columns: [channel]
+values:
+  - {column: revenue, agg: sum, label: Revenue, format: usd}
+totals: both
+:::
+::: {.image id="image_1" src="assets/map.png" alt="Map" title="Map" col=1 row=5 w=4 h=3}
+areas:
+  - shape: rect
+    x: 1
+    y: 2
+    w: 3
+    h: 4
+    label: Area
+    selection: image_pick
+    values: {group: A}
+:::
+::: {.button id="button_1" label="Reset" style="primary" col=5 row=5 w=2 h=1}
+action: {type: set_param, name: region, value: North, mode: replace}
+:::
+:::
+:::
+"#;
+    let dashboard = parse(text, &root);
+    let view = view::dashboard_view(&dashboard);
+    let items = view["tabs"][0]["items"].as_array().unwrap();
+    let by_id = |id: &str| {
+        items
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap_or_else(|| panic!("missing view item {id}"))
+    };
+    assert_eq!(by_id("gauge_1")["title"], "Gauge");
+    assert_eq!(by_id("gauge_1")["metric"], "revenue");
+    assert_eq!(by_id("gauge_1")["config"]["max"], 100.0);
+    assert_eq!(
+        by_id("funnel_1")["config"]["stages"][0]["metric"],
+        "revenue"
+    );
+    assert_eq!(by_id("pivot_1")["model"], "sales");
+    assert_eq!(by_id("pivot_1")["config"]["totals"], "both");
+    assert_eq!(
+        by_id("image_1")["config"]["areas"][0]["selection"],
+        "image_pick"
+    );
+    assert_eq!(by_id("button_1")["label"], "Reset");
+    assert_eq!(by_id("button_1")["config"]["action"]["type"], "set_param");
+    for id in ["gauge_1", "funnel_1", "pivot_1", "image_1", "button_1"] {
+        assert!(
+            view["component_ids"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(id))
+        );
+    }
+
+    let layout = grid_layout(&dashboard);
+    let path_of = |id: &str| {
+        layout.tabs[0]
+            .items
+            .iter()
+            .find(|item| match item.node {
+                LayoutNode::Component(dash_ir::Component::Gauge(card)) => {
+                    card.id.as_deref() == Some(id)
+                }
+                LayoutNode::Component(dash_ir::Component::Funnel(block)) => {
+                    block.id.as_deref() == Some(id)
+                }
+                LayoutNode::Component(dash_ir::Component::Pivot(block)) => {
+                    block.id.as_deref() == Some(id)
+                }
+                LayoutNode::Component(dash_ir::Component::Image(block)) => {
+                    block.id.as_deref() == Some(id)
+                }
+                LayoutNode::Component(dash_ir::Component::Button(block)) => {
+                    block.id.as_deref() == Some(id)
+                }
+                _ => false,
+            })
+            .map(|item| item.path.clone())
+            .unwrap_or_else(|| panic!("missing item {id}"))
+    };
+    // Clone each new component through clone_item.
+    let mut updated = text.to_string();
+    for (id, extra) in [
+        ("gauge_1", json!({})),
+        ("funnel_1", json!({})),
+        ("pivot_1", json!({})),
+        ("image_1", json!({})),
+        ("button_1", json!({})),
+    ] {
+        let path = path_of(id);
+        let mut op = json!({ "op": "clone_item", "path": path });
+        if let Some(object) = op.as_object_mut() {
+            for (key, value) in extra.as_object().unwrap() {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+        updated = qmd::apply_operation(&updated, &root, &op).unwrap();
+    }
+    let cloned = parse(&updated, &root);
+    let cloned_layout = grid_layout(&cloned);
+    let cloned_items: Vec<_> = cloned_layout.tabs[0]
+        .items
+        .iter()
+        .map(|item| item.node)
+        .collect();
+    let find = |pred: &dyn Fn(&LayoutNode) -> bool| -> usize {
+        cloned_items.iter().filter(|node| pred(node)).count()
+    };
+    assert_eq!(
+        find(
+            &|n| matches!(n, LayoutNode::Component(dash_ir::Component::Gauge(c)) if c.id.as_deref() == Some("gauge_1-copy"))
+        ),
+        1
+    );
+    assert_eq!(
+        find(
+            &|n| matches!(n, LayoutNode::Component(dash_ir::Component::Funnel(b)) if b.id.as_deref() == Some("funnel_1-copy"))
+        ),
+        1
+    );
+    assert_eq!(
+        find(
+            &|n| matches!(n, LayoutNode::Component(dash_ir::Component::Pivot(b)) if b.id.as_deref() == Some("pivot_1-copy"))
+        ),
+        1
+    );
+    assert_eq!(
+        find(
+            &|n| matches!(n, LayoutNode::Component(dash_ir::Component::Image(b)) if b.id.as_deref() == Some("image_1-copy"))
+        ),
+        1
+    );
+    assert_eq!(
+        find(
+            &|n| matches!(n, LayoutNode::Component(dash_ir::Component::Button(b)) if b.id.as_deref() == Some("button_1-copy"))
+        ),
+        1
+    );
+    let gauge_copy = cloned_items
+        .iter()
+        .find_map(|n| match n {
+            LayoutNode::Component(dash_ir::Component::Gauge(c))
+                if c.id.as_deref() == Some("gauge_1-copy") =>
+            {
+                Some(c)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(gauge_copy.thresholds.len(), 2);
+    assert_eq!(gauge_copy.title.as_deref(), Some("Gauge copy"));
+    let funnel_copy = cloned_items
+        .iter()
+        .find_map(|n| match n {
+            LayoutNode::Component(dash_ir::Component::Funnel(b))
+                if b.id.as_deref() == Some("funnel_1-copy") =>
+            {
+                Some(b)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(funnel_copy.stages.len(), 1);
+    let pivot_copy = cloned_items
+        .iter()
+        .find_map(|n| match n {
+            LayoutNode::Component(dash_ir::Component::Pivot(b))
+                if b.id.as_deref() == Some("pivot_1-copy") =>
+            {
+                Some(b)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(pivot_copy.totals, dash_ir::PivotTotals::Both);
+    assert_eq!(pivot_copy.values.len(), 1);
+    let image_copy = cloned_items
+        .iter()
+        .find_map(|n| match n {
+            LayoutNode::Component(dash_ir::Component::Image(b))
+                if b.id.as_deref() == Some("image_1-copy") =>
+            {
+                Some(b)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(image_copy.src, "assets/map.png");
+    assert_eq!(image_copy.areas.len(), 1);
+    assert_eq!(
+        image_copy.areas[0].selection.as_deref(),
+        Some("image_pick_copy")
+    );
+    let button_copy = cloned_items
+        .iter()
+        .find_map(|n| match n {
+            LayoutNode::Component(dash_ir::Component::Button(b))
+                if b.id.as_deref() == Some("button_1-copy") =>
+            {
+                Some(b)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(button_copy.label, "Reset copy");
+    assert_eq!(button_copy.style, dash_ir::ButtonStyle::Primary);
+    assert_eq!(
+        button_copy.action.as_ref().map(|a| a.name.as_deref()),
+        Some(Some("region"))
+    );
+    let selections = &cloned.frontmatter.selections;
+    assert_eq!(selections["funnel_pick_copy"].from, "funnel_1-copy");
+    assert_eq!(selections["pivot_pick_copy"].from, "pivot_1-copy");
+    assert_eq!(selections["image_pick_copy"].from, "image_1-copy");
+    // Original selections remain untouched on the originals.
+    assert_eq!(selections["image_pick"].from, "image_1");
+    let report = dash_semantics::validate(&cloned);
+    assert!(
+        report.is_valid(),
+        "cloned dashboard invalid: {:#?}",
+        report.diagnostics
+    );
+    let _ = fs::remove_dir_all(&root);
+}

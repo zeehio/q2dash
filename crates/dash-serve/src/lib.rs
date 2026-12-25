@@ -149,6 +149,11 @@ impl<R: Reader> DashboardApp<R> {
         &self.runtime
     }
 
+    /// Render options used by this session (including its `base_dir`).
+    pub fn render_options(&self) -> &RenderOptions {
+        &self.options
+    }
+
     /// Snapshot the user-chosen state (parameters and selections) so a live
     /// preview can carry it across a rebuild.
     pub fn state_snapshot(&self) -> AppStateSnapshot {

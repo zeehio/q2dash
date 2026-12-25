@@ -39,6 +39,7 @@ fn item_view(dashboard: &Dashboard, path: &str, node: &LayoutNode) -> Value {
     let (min_w, min_h) = kind.min_size();
     let (default_w, default_h) = kind.default_size();
     let below_min = placement.is_some_and(|placement| placement.w < min_w || placement.h < min_h);
+    let mut attrs: Option<&dash_ir::StringMap> = None;
     let (id, title, metric, query, markdown, format) = match node {
         LayoutNode::Component(Component::Metric(card)) => (
             card.id.clone(),
@@ -67,6 +68,74 @@ fn item_view(dashboard: &Dashboard, path: &str, node: &LayoutNode) -> Value {
             None,
             None,
         ),
+        LayoutNode::Component(Component::Gauge(card)) => {
+            attrs = Some(&card.attrs);
+            (
+                card.id.clone(),
+                card.title.clone().or_else(|| {
+                    dashboard
+                        .frontmatter
+                        .metrics
+                        .get(&card.metric)
+                        .and_then(|metric| metric.label.clone())
+                }),
+                Some(card.metric.clone()),
+                None,
+                None,
+                dashboard
+                    .frontmatter
+                    .metrics
+                    .get(&card.metric)
+                    .and_then(|metric| metric.format.clone()),
+            )
+        }
+        LayoutNode::Component(Component::Funnel(block)) => {
+            attrs = Some(&block.attrs);
+            (
+                block.id.clone(),
+                block.title.clone(),
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        LayoutNode::Component(Component::Pivot(block)) => {
+            attrs = Some(&block.attrs);
+            (
+                block.id.clone(),
+                block.title.clone(),
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        LayoutNode::Component(Component::Image(block)) => {
+            attrs = Some(&block.attrs);
+            (
+                block.id.clone(),
+                block.title.clone(),
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        LayoutNode::Component(Component::Button(block)) => {
+            attrs = Some(&block.attrs);
+            (
+                block.id.clone(),
+                block
+                    .title
+                    .clone()
+                    .or_else(|| (!block.label.trim().is_empty()).then(|| block.label.clone())),
+                None,
+                None,
+                None,
+                None,
+            )
+        }
         LayoutNode::Card(card) => (
             None,
             card.title.clone(),
@@ -80,7 +149,7 @@ fn item_view(dashboard: &Dashboard, path: &str, node: &LayoutNode) -> Value {
         }
         _ => (None, None, None, None, None, None),
     };
-    json!({
+    let mut view = json!({
         "path": path,
         "kind": kind_name,
         "id": id,
@@ -98,7 +167,84 @@ fn item_view(dashboard: &Dashboard, path: &str, node: &LayoutNode) -> Value {
         "below_min": below_min,
         "min": { "w": min_w, "h": min_h },
         "default_size": { "w": default_w, "h": default_h },
-    })
+    });
+    if let Some(map) = view.as_object_mut() {
+        if let Some(attrs) = attrs {
+            map.insert(
+                "attrs".to_string(),
+                serde_json::to_value(attrs).unwrap_or(Value::Null),
+            );
+        }
+        match node {
+            LayoutNode::Component(Component::Gauge(card)) => {
+                map.insert(
+                    "config".to_string(),
+                    json!({
+                        "metric": card.metric,
+                        "min": card.min,
+                        "max": card.max,
+                        "target": card.target,
+                        "thresholds": card.thresholds,
+                    }),
+                );
+            }
+            LayoutNode::Component(Component::Funnel(block)) => {
+                map.insert(
+                    "config".to_string(),
+                    json!({
+                        "stages": block.stages,
+                        "selection_dimension": block.selection_dimension,
+                    }),
+                );
+            }
+            LayoutNode::Component(Component::Pivot(block)) => {
+                map.insert("model".to_string(), json!(block.model));
+                map.insert(
+                    "config".to_string(),
+                    json!({
+                        "model": block.model,
+                        "rows": block.rows,
+                        "columns": block.columns,
+                        "values": block.values,
+                        "totals": block.totals,
+                        "subtotals": block.subtotals,
+                        "page_size": block.page_size,
+                    }),
+                );
+            }
+            LayoutNode::Component(Component::Image(block)) => {
+                map.insert(
+                    "areas_model".to_string(),
+                    serde_json::to_value(&block.areas_model).unwrap_or(Value::Null),
+                );
+                map.insert(
+                    "config".to_string(),
+                    json!({
+                        "src": block.src,
+                        "alt": block.alt,
+                        "caption": block.caption,
+                        "fit": block.fit,
+                        "areas": block.areas,
+                        "areas_model": block.areas_model,
+                        "area_shape": block.area_shape,
+                    }),
+                );
+            }
+            LayoutNode::Component(Component::Button(block)) => {
+                map.insert("label".to_string(), json!(block.label));
+                map.insert(
+                    "config".to_string(),
+                    json!({
+                        "label": block.label,
+                        "style": block.style,
+                        "action": block.action,
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+    view
 }
 
 fn tabs_view(dashboard: &Dashboard, layout: &GridLayoutRef<'_>) -> Vec<Value> {

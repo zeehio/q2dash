@@ -148,8 +148,16 @@ is split into two phases:
 - Visual edits are QMD transformations (`dash-studio::qmd`): frontmatter
   entities are updated in the YAML mapping, while body edits use the adapter's
   source spans to rewrite individual chart/tab blocks and preserve the rest of
-  the Markdown. `add_item`, `update_item` and `move_item` run a deterministic
-  push-down placement pass before rewriting the affected blocks.
+  the Markdown. `add_item`, `update_item`, `clone_item` and `move_item` run a
+  deterministic push-down placement pass before rewriting the affected blocks.
+  `clone_item` deep-copies a component (including thresholds, stages, pivot
+  configuration, image areas and button actions), gives it a new id/title or
+  label, and duplicates any selections emitted by the source under suffixed
+  names (`<name>_copy`), retargeting `from` and image-area selection references
+  to the clone. Dashboard views expose new components with their `id`,
+  `title`/`label`, opening `attrs` and a `config` summary (`metric`/thresholds,
+  stages, pivot model/rows/columns/values/totals, image src/areas/areas_model,
+  button action).
 - The canvas is the real interactive dashboard in a same-origin iframe
   (`/api/canvas`), rendered by `dash-render`/`DashboardApp` from the draft
   text and session credentials. The SPA injects move/resize handles and source

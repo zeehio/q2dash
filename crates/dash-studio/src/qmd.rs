@@ -38,6 +38,7 @@ pub fn apply_operation(text: &str, root: &Path, op: &serde_json::Value) -> Resul
         "delete_selection" => delete_selection(text, op),
         "add_item" => add_item(text, root, op),
         "update_item" => update_item(text, root, op),
+        "clone_item" => clone_item(text, root, op),
         "delete_item" => delete_item(text, root, op),
         "move_item" => move_item(text, root, op),
         "add_tab" => add_tab(text, root, op),
@@ -1422,6 +1423,388 @@ fn update_item(text: &str, root: &Path, op: &serde_json::Value) -> Result<String
         }
     }
     apply_edits(text, edits)
+}
+
+fn node_explicit_id(node: &LayoutNode) -> Option<String> {
+    match node {
+        LayoutNode::Component(Component::Plot(block))
+        | LayoutNode::Component(Component::Table(block)) => block.id.clone(),
+        LayoutNode::Component(Component::Metric(card)) => card.id.clone(),
+        LayoutNode::Component(Component::Gauge(card)) => card.id.clone(),
+        LayoutNode::Component(Component::Funnel(block)) => block.id.clone(),
+        LayoutNode::Component(Component::Pivot(block)) => block.id.clone(),
+        LayoutNode::Component(Component::Image(block)) => block.id.clone(),
+        LayoutNode::Component(Component::Button(block)) => block.id.clone(),
+        LayoutNode::Card(_) | LayoutNode::Component(_) => None,
+        _ => None,
+    }
+}
+
+fn all_component_ids(dashboard: &Dashboard) -> BTreeSet<String> {
+    let mut used = BTreeSet::new();
+    walk_layout(&dashboard.layout, "layout", &mut |node, _| {
+        if let Some(id) = node_explicit_id(node) {
+            used.insert(id);
+        }
+    });
+    used
+}
+
+fn clone_component_id(dashboard: &Dashboard, original: Option<&str>, fallback: &str) -> String {
+    let used = all_component_ids(dashboard);
+    let root = original
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(fallback);
+    let mut candidate = format!("{root}-copy");
+    let mut index = 2;
+    while used.contains(&candidate) {
+        candidate = format!("{root}-copy-{index}");
+        index += 1;
+    }
+    candidate
+}
+
+fn clone_selection_name(selections: &BTreeMap<String, dash_ir::Selection>, base: &str) -> String {
+    let mut candidate = format!("{base}_copy");
+    let mut index = 2;
+    while selections.contains_key(&candidate) {
+        candidate = format!("{base}_copy_{index}");
+        index += 1;
+    }
+    candidate
+}
+
+fn node_display_title(node: &LayoutNode, dashboard: &Dashboard) -> Option<String> {
+    match node {
+        LayoutNode::Card(card) => card.title.clone(),
+        LayoutNode::Component(Component::Plot(block))
+        | LayoutNode::Component(Component::Table(block)) => block.title.clone(),
+        LayoutNode::Component(Component::Metric(card)) => card.title.clone().or_else(|| {
+            dashboard
+                .frontmatter
+                .metrics
+                .get(&card.metric)
+                .and_then(|metric| metric.label.clone())
+        }),
+        LayoutNode::Component(Component::Gauge(card)) => card.title.clone().or_else(|| {
+            dashboard
+                .frontmatter
+                .metrics
+                .get(&card.metric)
+                .and_then(|metric| metric.label.clone())
+        }),
+        LayoutNode::Component(Component::Funnel(block)) => block.title.clone(),
+        LayoutNode::Component(Component::Pivot(block)) => block.title.clone(),
+        LayoutNode::Component(Component::Image(block)) => block.title.clone(),
+        LayoutNode::Component(Component::Button(block)) => block
+            .title
+            .clone()
+            .or_else(|| (!block.label.trim().is_empty()).then(|| block.label.clone())),
+        _ => None,
+    }
+}
+
+fn copy_title(title: Option<String>) -> Option<String> {
+    title
+        .map(|value| format!("{} copy", value.trim()))
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn clone_item(text: &str, root: &Path, op: &serde_json::Value) -> Result<String, String> {
+    let path = required_string(op, "path")?;
+    let dashboard = parse(text, root)?;
+    let node = find_node(&dashboard, &path)
+        .cloned()
+        .ok_or_else(|| format!("item {path} not found"))?;
+    let tab = locate_item_tab(&dashboard, &path)?;
+    let kind = grid_item_kind(&node);
+    let existing_placement = node_placement(&node)
+        .ok()
+        .flatten()
+        .unwrap_or(GridPlacement {
+            col: 1,
+            row: 1,
+            w: kind.default_size().0,
+            h: kind.default_size().1,
+        });
+    // Default clone placement: next to the original, wrapping to a new row.
+    let mut default_placement = existing_placement;
+    default_placement.col = existing_placement.col + existing_placement.w;
+    if default_placement.col + default_placement.w - 1 > GRID_COLUMNS {
+        default_placement.col = 1;
+        default_placement.row = existing_placement.row + existing_placement.h;
+    }
+    let (placement, _) = read_placement(op, Some(default_placement), kind)?;
+    let original_id = node_explicit_id(&node);
+    let new_id = match non_empty_str(op.get("id")) {
+        Some(id) => {
+            if all_component_ids(&dashboard).contains(&id) {
+                return Err(format!("component id {id:?} already exists"));
+            }
+            id
+        }
+        None => clone_component_id(&dashboard, original_id.as_deref(), kind.css_name()),
+    };
+    let mut selection_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut new_selections: Vec<(String, dash_ir::Selection)> = Vec::new();
+    if let Some(original_id) = original_id.as_deref() {
+        for (name, selection) in &dashboard.frontmatter.selections {
+            if selection.from != original_id {
+                continue;
+            }
+            let mut new_name = clone_selection_name(&dashboard.frontmatter.selections, name);
+            while new_selections
+                .iter()
+                .any(|(existing, _)| existing == &new_name)
+            {
+                new_name = format!("{new_name}_copy");
+            }
+            let mut cloned = selection.clone();
+            cloned.from = new_id.clone();
+            selection_map.insert(name.clone(), new_name.clone());
+            new_selections.push((new_name, cloned));
+        }
+    }
+    let title_override = if op.get("title").is_some() {
+        non_empty_str(op.get("title"))
+    } else {
+        copy_title(node_display_title(&node, &dashboard))
+    };
+    let label_override = if op.get("label").is_some() {
+        non_empty_str(op.get("label"))
+    } else {
+        None
+    };
+    let mut cloned_node = node.clone();
+    let rename = |item: &mut LayoutNode,
+                  id: &str,
+                  title: Option<String>,
+                  attrs: &mut StringMap,
+                  label: Option<String>| {
+        set_placement_attrs(attrs, placement);
+        match item {
+            LayoutNode::Card(card) => {
+                card.title = title.clone();
+                set_optional_attr(attrs, "title", title.as_deref());
+            }
+            LayoutNode::Component(Component::Plot(block))
+            | LayoutNode::Component(Component::Table(block)) => {
+                block.id = Some(id.to_string());
+                block.title = title.clone();
+                set_optional_attr(attrs, "title", title.as_deref());
+            }
+            LayoutNode::Component(Component::Metric(card)) => {
+                card.id = Some(id.to_string());
+                card.title = title.clone();
+                set_optional_attr(attrs, "title", title.as_deref());
+            }
+            LayoutNode::Component(Component::Gauge(card)) => {
+                card.id = Some(id.to_string());
+                card.title = title.clone();
+                set_optional_attr(attrs, "title", title.as_deref());
+            }
+            LayoutNode::Component(Component::Funnel(block)) => {
+                block.id = Some(id.to_string());
+                block.title = title.clone();
+                set_optional_attr(attrs, "title", title.as_deref());
+            }
+            LayoutNode::Component(Component::Pivot(block)) => {
+                block.id = Some(id.to_string());
+                block.title = title.clone();
+                set_optional_attr(attrs, "title", title.as_deref());
+            }
+            LayoutNode::Component(Component::Image(block)) => {
+                block.id = Some(id.to_string());
+                block.title = title.clone();
+                set_optional_attr(attrs, "title", title.as_deref());
+                if !selection_map.is_empty() {
+                    for area in &mut block.areas {
+                        if let Some(selection) = &area.selection
+                            && let Some(new_name) = selection_map.get(selection)
+                        {
+                            area.selection = Some(new_name.clone());
+                        }
+                    }
+                }
+            }
+            LayoutNode::Component(Component::Button(block)) => {
+                block.id = Some(id.to_string());
+                if let Some(title) = title.clone() {
+                    block.title = Some(title.clone());
+                    set_optional_attr(attrs, "title", Some(title.as_str()));
+                }
+                if let Some(label) = label {
+                    block.label = label;
+                }
+                set_optional_attr(attrs, "label", Some(block.label.as_str()));
+            }
+            LayoutNode::Component(Component::Code(block)) => {
+                set_placement_attrs(&mut block.attrs, placement);
+            }
+            _ => {}
+        }
+    };
+    let original_label = match &node {
+        LayoutNode::Component(Component::Button(block)) => {
+            let base = block.label.trim();
+            Some(if base.is_empty() {
+                "Button copy".to_string()
+            } else {
+                format!("{base} copy")
+            })
+        }
+        _ => None,
+    };
+    let button_label = label_override.or(original_label);
+    // Apply id/title/label and placement to the cloned node and its attrs map.
+    match &mut cloned_node {
+        LayoutNode::Card(card) => {
+            let mut attrs = card.attrs.clone();
+            rename(
+                &mut cloned_node,
+                &new_id,
+                title_override.clone(),
+                &mut attrs,
+                None,
+            );
+            if let LayoutNode::Card(card) = &mut cloned_node {
+                card.attrs = attrs;
+            }
+        }
+        LayoutNode::Component(Component::Plot(block))
+        | LayoutNode::Component(Component::Table(block)) => {
+            let mut attrs = block.attrs.clone();
+            rename(
+                &mut cloned_node,
+                &new_id,
+                title_override.clone(),
+                &mut attrs,
+                None,
+            );
+            match &mut cloned_node {
+                LayoutNode::Component(Component::Plot(block))
+                | LayoutNode::Component(Component::Table(block)) => block.attrs = attrs,
+                _ => unreachable!(),
+            }
+        }
+        LayoutNode::Component(Component::Metric(card)) => {
+            let mut attrs = card.attrs.clone();
+            rename(
+                &mut cloned_node,
+                &new_id,
+                title_override.clone(),
+                &mut attrs,
+                None,
+            );
+            if let LayoutNode::Component(Component::Metric(card)) = &mut cloned_node {
+                card.attrs = attrs;
+            }
+        }
+        LayoutNode::Component(Component::Gauge(card)) => {
+            let mut attrs = card.attrs.clone();
+            rename(
+                &mut cloned_node,
+                &new_id,
+                title_override.clone(),
+                &mut attrs,
+                None,
+            );
+            if let LayoutNode::Component(Component::Gauge(card)) = &mut cloned_node {
+                card.attrs = attrs;
+            }
+        }
+        LayoutNode::Component(Component::Funnel(block)) => {
+            let mut attrs = block.attrs.clone();
+            rename(
+                &mut cloned_node,
+                &new_id,
+                title_override.clone(),
+                &mut attrs,
+                None,
+            );
+            if let LayoutNode::Component(Component::Funnel(block)) = &mut cloned_node {
+                block.attrs = attrs;
+            }
+        }
+        LayoutNode::Component(Component::Pivot(block)) => {
+            let mut attrs = block.attrs.clone();
+            rename(
+                &mut cloned_node,
+                &new_id,
+                title_override.clone(),
+                &mut attrs,
+                None,
+            );
+            if let LayoutNode::Component(Component::Pivot(block)) = &mut cloned_node {
+                block.attrs = attrs;
+            }
+        }
+        LayoutNode::Component(Component::Image(block)) => {
+            let mut attrs = block.attrs.clone();
+            rename(
+                &mut cloned_node,
+                &new_id,
+                title_override.clone(),
+                &mut attrs,
+                None,
+            );
+            if let LayoutNode::Component(Component::Image(block)) = &mut cloned_node {
+                block.attrs = attrs;
+            }
+        }
+        LayoutNode::Component(Component::Button(block)) => {
+            let mut attrs = block.attrs.clone();
+            rename(
+                &mut cloned_node,
+                &new_id,
+                title_override.clone(),
+                &mut attrs,
+                button_label.clone(),
+            );
+            if let LayoutNode::Component(Component::Button(block)) = &mut cloned_node {
+                block.attrs = attrs;
+            }
+        }
+        LayoutNode::Component(Component::Code(block)) => {
+            set_placement_attrs(&mut block.attrs, placement);
+        }
+        _ => return Err("this node cannot be cloned".to_string()),
+    }
+    let block = canonical_block(&cloned_node)?;
+    let existing: Vec<(String, GridPlacement)> = tab
+        .items
+        .iter()
+        .filter_map(|item| {
+            node_placement(item.node)
+                .ok()
+                .flatten()
+                .map(|p| (item.path.clone(), p))
+        })
+        .collect();
+    let resolved = resolve_push_down(None, placement, &existing);
+    let pushed = apply_placement_edits(text, &dashboard, &tab.items, &resolved)?;
+    let tab_id = (grid_layout(&dashboard).explicit_tabs).then_some(tab.id.as_str());
+    let text_with_body = insert_into_tab(&pushed, root, tab_id, &block)?;
+    if new_selections.is_empty() {
+        return Ok(text_with_body);
+    }
+    mutate_frontmatter(&text_with_body, |mapping| {
+        let key = Yaml::String("selections".to_string());
+        if !mapping.contains_key(&key) {
+            mapping.insert(key.clone(), Yaml::Mapping(Mapping::new()));
+        }
+        let selections = mapping
+            .get_mut(&key)
+            .and_then(Yaml::as_mapping_mut)
+            .ok_or_else(|| "frontmatter `selections` must be a mapping".to_string())?;
+        for (name, selection) in &new_selections {
+            let value = serde_yaml::to_value(selection)
+                .map_err(|err| format!("could not serialize selection {name:?}: {err}"))?;
+            selections.insert(Yaml::String(name.clone()), value);
+        }
+        Ok(())
+    })
 }
 
 fn delete_item(text: &str, root: &Path, op: &serde_json::Value) -> Result<String, String> {
