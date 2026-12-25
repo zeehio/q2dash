@@ -181,6 +181,11 @@ pub fn grid_item_kind(node: &LayoutNode) -> GridItemKind {
         LayoutNode::Component(Component::Metric(_)) => GridItemKind::Kpi,
         LayoutNode::Component(Component::Plot(_)) => GridItemKind::Plot,
         LayoutNode::Component(Component::Table(_)) => GridItemKind::Table,
+        LayoutNode::Component(Component::Gauge(_)) => GridItemKind::Gauge,
+        LayoutNode::Component(Component::Funnel(_)) => GridItemKind::Funnel,
+        LayoutNode::Component(Component::Pivot(_)) => GridItemKind::Pivot,
+        LayoutNode::Component(Component::Image(_)) => GridItemKind::Image,
+        LayoutNode::Component(Component::Button(_)) => GridItemKind::Button,
         LayoutNode::Card(_) => GridItemKind::Markdown,
         _ => GridItemKind::Other,
     }
