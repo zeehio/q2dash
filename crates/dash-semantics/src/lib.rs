@@ -614,14 +614,14 @@ impl<'a> Validator<'a> {
                     // fine: distinct unordered is allowed; kept for clarity
                 }
             }
-            if let Some(format) = &value.format {
-                if !is_valid_metric_format(format) {
-                    self.error(
-                        "pivot_invalid_format",
-                        path,
-                        format!("invalid pivot value format {format:?}"),
-                    );
-                }
+            if let Some(format) = &value.format
+                && !is_valid_metric_format(format)
+            {
+                self.error(
+                    "pivot_invalid_format",
+                    path,
+                    format!("invalid pivot value format {format:?}"),
+                );
             }
         }
         if block.subtotals && block.rows.len() < 2 {
@@ -673,17 +673,17 @@ impl<'a> Validator<'a> {
                 "image needs a non-empty `alt`",
             );
         }
-        if let Some(fit) = block.attrs.get("fit") {
-            if !matches!(
+        if let Some(fit) = block.attrs.get("fit")
+            && !matches!(
                 fit.trim().to_ascii_lowercase().as_str(),
                 "contain" | "cover"
-            ) {
-                self.error(
-                    "image_invalid_fit",
-                    path,
-                    "image `fit` must be `contain` or `cover`",
-                );
-            }
+            )
+        {
+            self.error(
+                "image_invalid_fit",
+                path,
+                "image `fit` must be `contain` or `cover`",
+            );
         }
         let has_areas = !block.areas.is_empty();
         let has_model = block
@@ -809,14 +809,14 @@ impl<'a> Validator<'a> {
                     path,
                     format!("unknown areas model {model_name:?}"),
                 );
-            } else if let Some(model) = self.dashboard.frontmatter.models.get(model_name) {
-                if let Some(image_id) = &block.id {
-                    for filter in &model.filter_by {
-                        if let Some(selection) = self.dashboard.frontmatter.selections.get(filter)
-                            && &selection.from == image_id
-                        {
-                            self.error("image_areas_model_self_filter", path, "areas model cannot be filtered by a selection emitted by the same image");
-                        }
+            } else if let Some(model) = self.dashboard.frontmatter.models.get(model_name)
+                && let Some(image_id) = &block.id
+            {
+                for filter in &model.filter_by {
+                    if let Some(selection) = self.dashboard.frontmatter.selections.get(filter)
+                        && &selection.from == image_id
+                    {
+                        self.error("image_areas_model_self_filter", path, "areas model cannot be filtered by a selection emitted by the same image");
                     }
                 }
             }
@@ -869,17 +869,17 @@ impl<'a> Validator<'a> {
                 "button needs a non-empty `label`",
             );
         }
-        if let Some(style) = block.attrs.get("style") {
-            if !matches!(
+        if let Some(style) = block.attrs.get("style")
+            && !matches!(
                 style.trim().to_ascii_lowercase().as_str(),
                 "secondary" | "primary" | "danger"
-            ) {
-                self.error(
-                    "button_invalid_style",
-                    path,
-                    "button style must be `secondary`, `primary` or `danger`",
-                );
-            }
+            )
+        {
+            self.error(
+                "button_invalid_style",
+                path,
+                "button style must be `secondary`, `primary` or `danger`",
+            );
         }
         match &block.action {
             Some(action) => self.check_action(action, path, true),
@@ -1236,30 +1236,29 @@ impl<'a> Validator<'a> {
                             );
                         }
                     }
-                } else if kind == "funnel" {
-                    if let Some(Component::Funnel(block)) =
+                } else if kind == "funnel"
+                    && let Some(Component::Funnel(block)) =
                         find_component_by_id(&self.dashboard.layout, &selection.from)
+                {
+                    let expected = block.selection_dimension.as_deref();
+                    if expected.is_none()
+                        || selection.dimensions.len() != 1
+                        || selection.dimensions.first().map(String::as_str) != expected
                     {
-                        let expected = block.selection_dimension.as_deref();
-                        if expected.is_none()
-                            || selection.dimensions.len() != 1
-                            || selection.dimensions.first().map(String::as_str) != expected
-                        {
-                            self.error(
-                                "selection_dimension_mismatch",
-                                format!("{path}.dimensions"),
-                                "funnel selection must target `selection_dimension`",
-                            );
-                        }
-                        if selection.dimensions.first().map(String::as_str) != expected {
-                            if let Some(expected) = expected {
-                                self.error(
-                                    "funnel_invalid_selection_dimension",
-                                    format!("{path}.dimensions"),
-                                    format!("funnel selection must use dimension {expected:?}"),
-                                );
-                            }
-                        }
+                        self.error(
+                            "selection_dimension_mismatch",
+                            format!("{path}.dimensions"),
+                            "funnel selection must target `selection_dimension`",
+                        );
+                    }
+                    if selection.dimensions.first().map(String::as_str) != expected
+                        && let Some(expected) = expected
+                    {
+                        self.error(
+                            "funnel_invalid_selection_dimension",
+                            format!("{path}.dimensions"),
+                            format!("funnel selection must use dimension {expected:?}"),
+                        );
                     }
                 }
             }
@@ -1613,15 +1612,15 @@ fn collect_tab_ids(nodes: &[LayoutNode], out: &mut BTreeSet<String>) {
                     if !id.trim().is_empty() {
                         out.insert(id);
                     }
-                    if let Some(id) = &group.id {
-                        if !id.trim().is_empty() {
-                            out.insert(id.clone());
-                        }
+                    if let Some(id) = &group.id
+                        && !id.trim().is_empty()
+                    {
+                        out.insert(id.clone());
                     }
-                    if let Some(id) = group.attrs.get("id") {
-                        if !id.trim().is_empty() {
-                            out.insert(id.clone());
-                        }
+                    if let Some(id) = group.attrs.get("id")
+                        && !id.trim().is_empty()
+                    {
+                        out.insert(id.clone());
                     }
                 }
                 collect_tab_ids(&group.children, out);

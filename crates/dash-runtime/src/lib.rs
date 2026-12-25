@@ -664,9 +664,9 @@ impl Runtime {
         let select_grouped = |row_count: usize, include_col: bool, alias_prefix: &str| -> String {
             let mut parts: Vec<String> = Vec::new();
             let mut group: Vec<String> = Vec::new();
-            for i in 0..row_count {
-                parts.push(format!("{} AS r{i}", row_exprs[i]));
-                group.push(row_exprs[i].clone());
+            for (i, expr) in row_exprs.iter().take(row_count).enumerate() {
+                parts.push(format!("{expr} AS r{i}"));
+                group.push(expr.clone());
             }
             if include_col {
                 parts.push(format!("{col_expr} AS c0"));

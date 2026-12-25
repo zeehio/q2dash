@@ -2456,6 +2456,10 @@ fn render_funnel<R: Reader>(
     }
 }
 
+type PivotValues = Vec<serde_json::Value>;
+type PivotRowMap = BTreeMap<Vec<String>, PivotValues>;
+type PivotColMap = BTreeMap<String, PivotValues>;
+
 fn pivot_missing_text(agg: PivotAgg, format: Option<&str>) -> String {
     match agg {
         PivotAgg::Sum | PivotAgg::Count => format_metric("0", format),
@@ -2640,13 +2644,7 @@ fn render_pivot<R: Reader>(
     let read_totals = |sql: &str,
                        row_count: usize,
                        with_col: bool|
-     -> Result<
-        (
-            BTreeMap<Vec<String>, Vec<serde_json::Value>>,
-            BTreeMap<String, Vec<serde_json::Value>>,
-        ),
-        ExecError,
-    > {
+     -> Result<(PivotRowMap, PivotColMap), ExecError> {
         let df = ctx.executor.execute_warehouse_sql(sql)?;
         let mut by_rows = BTreeMap::new();
         let mut by_cols = BTreeMap::new();
@@ -2689,8 +2687,7 @@ fn render_pivot<R: Reader>(
     } else {
         Vec::new()
     };
-    let mut subtotal_tables: Vec<(usize, BTreeMap<Vec<String>, Vec<serde_json::Value>>)> =
-        Vec::new();
+    let mut subtotal_tables: Vec<(usize, PivotRowMap)> = Vec::new();
     for (prefix, sql) in &plan.subtotal_sql {
         let (map, _) = read_totals(sql, *prefix, false)?;
         subtotal_tables.push((*prefix, map));
@@ -2770,13 +2767,12 @@ fn render_pivot<R: Reader>(
             let values = entries.cloned().unwrap_or_else(|| empty_values.clone());
             let cjson = col_json.get(ck).cloned().unwrap_or(serde_json::Value::Null);
             let mut selection_values = None;
-            if entries.is_some() {
-                if let Some((_, dims)) = &body_selection {
-                    let combined =
-                        pivot_selection_values(dims, &row_dims, &rjson, &col_dim, &cjson);
-                    if combined.is_some() && values.iter().all(|value| !value.is_null()) {
-                        selection_values = combined;
-                    }
+            if entries.is_some()
+                && let Some((_, dims)) = &body_selection
+            {
+                let combined = pivot_selection_values(dims, &row_dims, &rjson, &col_dim, &cjson);
+                if combined.is_some() && values.iter().all(|value| !value.is_null()) {
+                    selection_values = combined;
                 }
             }
             let inner = pivot_values_html(&values, &value_defs);

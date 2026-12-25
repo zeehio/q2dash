@@ -416,20 +416,19 @@ impl<'a> Builder<'a> {
                             }
                         }
                         Component::Image(block) => {
-                            if let Some(model) = block.areas_model.as_deref() {
-                                if self.dashboard.frontmatter.models.contains_key(model) {
-                                    self.graph
-                                        .add_edge(NodeId::Model(model.to_string()), node_id);
-                                }
+                            if let Some(model) = block.areas_model.as_deref()
+                                && self.dashboard.frontmatter.models.contains_key(model)
+                            {
+                                self.graph
+                                    .add_edge(NodeId::Model(model.to_string()), node_id);
                             }
                         }
                         Component::Button(block) => {
-                            if let Some(action) = &block.action {
-                                if let Some(name) = &action.name {
-                                    if self.dashboard.frontmatter.params.contains_key(name) {
-                                        self.graph.add_edge(NodeId::Param(name.clone()), node_id);
-                                    }
-                                }
+                            if let Some(action) = &block.action
+                                && let Some(name) = &action.name
+                                && self.dashboard.frontmatter.params.contains_key(name)
+                            {
+                                self.graph.add_edge(NodeId::Param(name.clone()), node_id);
                             }
                         }
                         Component::Text(_) | Component::Code(_) => {}

@@ -192,9 +192,7 @@ fn mask_component_yaml_braces(source: &str) -> String {
             continue;
         }
         if trimmed == ":::" {
-            if in_component_body > 0 {
-                in_component_body -= 1;
-            }
+            in_component_body = in_component_body.saturating_sub(1);
             out.push_str(line);
             continue;
         }
