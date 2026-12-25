@@ -60,7 +60,8 @@ fn qmd_inspect(source: &str, base_dir: &str) -> String {
     let base = std::path::Path::new(base_dir);
     match dash_q2_adapter::parse_dashboard_with_base(source, base) {
         Ok(dashboard) => {
-            let report = validate(&dashboard);
+            let mut report = validate(&dashboard);
+            dash_semantics::extend_image_file_checks(&mut report, &dashboard, base);
             let (diagnostics, lsp) = diagnostics_json(&report, &dashboard);
             serde_json::json!({
                 "ok": true,
