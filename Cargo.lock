@@ -2786,8 +2786,8 @@ dependencies = [
 
 [[package]]
 name = "q2dash-assets"
-version = "0.2.0"
-source = "git+https://github.com/zeehio/q2dash-assets?tag=v0.2.0#5fa261aabe6dd8517aa4155222ee62cec2cdd8d5"
+version = "0.3.0"
+source = "git+https://github.com/zeehio/q2dash-assets?tag=v0.3.0#e8cf936d95afd357609fe1b4a9e232e97e8f8324"
 
 [[package]]
 name = "quarto-ast-reconcile"
