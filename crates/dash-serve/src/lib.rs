@@ -15,9 +15,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_exec::{CancelToken, ChangeKind, ExecError, Executor};
-use dash_ir::{ComponentAction, Dashboard, ParamSetMode};
+use dash_ir::{ComponentAction, Dashboard, ExportFormat, ParamSetMode};
 use dash_pred::{Literal, Relation, SelectionValue};
-use dash_render::{RenderError, RenderOptions, render_dashboard_with_executor};
+use dash_render::{
+    ExportArtifact, ExportError, RenderError, RenderOptions, render_dashboard_with_executor,
+};
 use dash_runtime::{Runtime, RuntimeError};
 use ggsql::array_util::value_to_string;
 use ggsql::reader::{DialectRef, Reader, SqlDialect};
@@ -304,6 +306,21 @@ impl<R: Reader> DashboardApp<R> {
             }
         }
         Ok(choices)
+    }
+
+    /// Export one component in the current session state.
+    pub fn export_component(
+        &self,
+        component_id: &str,
+        format: ExportFormat,
+    ) -> Result<ExportArtifact, ExportError> {
+        dash_render::export_component(
+            self.executor.dashboard(),
+            &self.runtime,
+            &self.executor,
+            component_id,
+            format,
+        )
     }
 
     pub fn render_page(&self) -> Result<String, RenderError> {
@@ -740,6 +757,86 @@ fn handle_connection<R: Reader + Send>(
                     err.to_string().as_bytes(),
                     &headers,
                 )?,
+            }
+        }
+        ("GET", "/api/export") => {
+            let Some(session_id) = cookie_id.as_deref() else {
+                write_response(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    "text/plain; charset=utf-8",
+                    "no active dashboard session; reload the dashboard",
+                )?;
+                return Ok(());
+            };
+            let Some(entry) = state.session(session_id) else {
+                write_response(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    "text/plain; charset=utf-8",
+                    "dashboard session not found; reload the dashboard",
+                )?;
+                return Ok(());
+            };
+            let params = parse_query(query_string);
+            let param_value = |wanted: &str| {
+                params
+                    .iter()
+                    .find(|(key, _)| key == wanted)
+                    .map(|(_, value)| value.as_str())
+                    .unwrap_or("")
+            };
+            let component = param_value("component");
+            let raw_format = param_value("format");
+            let Some(format) = ExportFormat::parse_id(raw_format) else {
+                write_response(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "text/plain; charset=utf-8",
+                    &format!("unknown export format {raw_format:?}"),
+                )?;
+                return Ok(());
+            };
+            let app = entry
+                .app
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match app.export_component(component, format) {
+                Ok(artifact) => {
+                    let headers = format!(
+                        "Content-Disposition: attachment; filename=\"{}\"\r\nCache-Control: no-store\r\n",
+                        artifact.filename
+                    );
+                    write_bytes_response_with_headers(
+                        &mut stream,
+                        200,
+                        "OK",
+                        artifact.content_type,
+                        &artifact.bytes,
+                        &headers,
+                    )?;
+                }
+                Err(err) => {
+                    let (status, reason) = match &err {
+                        ExportError::UnknownComponent(_)
+                        | ExportError::Disabled(_)
+                        | ExportError::UnsupportedFormat { .. }
+                        | ExportError::FormatDisabled { .. }
+                        | ExportError::PngInBrowser => (400, "Bad Request"),
+                        ExportError::TooManyRows { .. } => (413, "Payload Too Large"),
+                        _ => (500, "Internal Server Error"),
+                    };
+                    write_response(
+                        &mut stream,
+                        status,
+                        reason,
+                        "text/plain; charset=utf-8",
+                        &err.to_string(),
+                    )?;
+                }
             }
         }
         ("POST", "/api/state") => {
@@ -1605,5 +1702,63 @@ SELECT region, revenue FROM {{models.sales}} TABULATE region, revenue
             choices.contains("\"choices\":[\"KRAS\"]"),
             "session choices: {choices}"
         );
+    }
+
+    #[test]
+    fn http_export_route_serves_current_session_files_and_errors() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = app();
+        thread::spawn(move || {
+            let _ = serve_on_listener(app, listener);
+        });
+
+        let page = http_request(
+            addr,
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(page.contains("data-dash-export"), "menu rendered: {page}");
+        assert!(page.contains("/api/export") || page.contains("dashExportRequest"));
+        let cookie = response_cookie(&page);
+        assert!(!cookie.is_empty());
+
+        let response =
+            http_get_with_cookie(addr, "/api/export?component=detail&format=csv", &cookie);
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(
+            response.contains("Content-Disposition: attachment; filename=\"retail-detail.csv\""),
+            "{response}"
+        );
+        assert!(
+            response.contains("region,category,revenue\nNorth,A,300.0\n"),
+            "{response}"
+        );
+
+        let svg = http_get_with_cookie(addr, "/api/export?component=trend&format=svg", &cookie);
+        assert!(svg.starts_with("HTTP/1.1 200 OK"), "{svg}");
+        assert!(svg.contains("<svg"), "{svg}");
+
+        // Filters from the session state are reflected in the export.
+        let body = r#"{"type":"set_param","name":"region","value":"South"}"#;
+        let state = http_post_state(addr, body, &cookie);
+        assert!(state.starts_with("HTTP/1.1 204"), "{state}");
+        let filtered =
+            http_get_with_cookie(addr, "/api/export?component=detail&format=csv", &cookie);
+        assert!(filtered.contains("South,A,75.0"), "{filtered}");
+        assert!(!filtered.contains("North"), "{filtered}");
+
+        // Unknown formats/components are client errors; missing sessions do not
+        // create an exportable default session.
+        let bad_format =
+            http_get_with_cookie(addr, "/api/export?component=detail&format=tiff", &cookie);
+        assert!(bad_format.starts_with("HTTP/1.1 400"), "{bad_format}");
+        let bad_component =
+            http_get_with_cookie(addr, "/api/export?component=missing&format=csv", &cookie);
+        assert!(bad_component.starts_with("HTTP/1.1 400"), "{bad_component}");
+        let no_session = http_request(
+            addr,
+            "GET /api/export?component=detail&format=csv HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(no_session.starts_with("HTTP/1.1 404"), "{no_session}");
     }
 }

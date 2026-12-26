@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "dash-bindings"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-exec",
  "dash-graph",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "dash-exec"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "dash-plan",
@@ -819,8 +819,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dash-export"
+version = "0.4.1"
+dependencies = [
+ "dash-ir",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dash-graph"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "dash-semantics",
@@ -829,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "dash-ir"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -837,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "dash-lsp"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-exec",
  "dash-ir",
@@ -853,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "dash-mcp"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "dash-exec",
@@ -873,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "dash-plan"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "thiserror 2.0.21",
@@ -881,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "dash-pred"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -890,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "dash-python"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-bindings",
  "dash-ir",
@@ -905,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "dash-q2-adapter"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "dash-semantics",
@@ -925,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "dash-r"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-bindings",
  "extendr-api",
@@ -933,10 +942,11 @@ dependencies = [
 
 [[package]]
 name = "dash-render"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "arrow",
  "dash-exec",
+ "dash-export",
  "dash-graph",
  "dash-ir",
  "dash-pred",
@@ -953,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "dash-runtime"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "dash-pred",
@@ -964,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "dash-schema"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-exec",
  "dash-ir",
@@ -976,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "dash-semantics"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "dash-pred",
@@ -986,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "dash-serve"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-exec",
  "dash-ir",
@@ -1006,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "dash-shiny"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-bindings",
  "dash-exec",
@@ -1024,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "dash-studio"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "dash-exec",
@@ -1044,8 +1054,9 @@ dependencies = [
 
 [[package]]
 name = "dash-wasm"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
+ "dash-export",
  "dash-ir",
  "dash-pred",
  "dash-runtime",
@@ -1561,6 +1572,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf199fee7c85475e92a100acba1aa820b90865a777757ab3afbcc9dde212583f"
 dependencies = [
  "clipper2-rust",
+ "flate2",
  "kurbo",
  "parley",
  "peniko",
@@ -2786,8 +2798,8 @@ dependencies = [
 
 [[package]]
 name = "q2dash-assets"
-version = "0.3.0"
-source = "git+https://github.com/zeehio/q2dash-assets?tag=v0.3.0#e8cf936d95afd357609fe1b4a9e232e97e8f8324"
+version = "0.4.1"
+source = "git+https://github.com/zeehio/q2dash-assets?tag=v0.4.1#66b249119efebd69566c6e852df78e0c0a847ee9"
 
 [[package]]
 name = "quarto-ast-reconcile"

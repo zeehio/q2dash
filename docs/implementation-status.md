@@ -203,6 +203,15 @@
   catalog that delegates `Q-*` codes to q2's error catalog. A font-independent
   golden HTML test and the jsdom/Shiny server suites run in CI alongside fmt,
   clippy `-D warnings` and coverage.
+- **Component export (v1)**: per-component export menus for plots (SVG, PDF,
+  PNG, CSV, XLSX) and data-bearing components (CSV, XLSX), with dashboard
+  `export:` policy, per-component opt-out and a default 100,000-row cap.
+  Native generation lives in `dash-render::export` using the `dash-export`
+  policy and CSV/XLSX encoders; `dash-serve`/preview expose
+  `GET /api/export`, Shiny R/Python use native `downloadHandler`s through
+  `dash-bindings`, and the offline `q2dash export` page exports SVG/PNG/CSV/XLSX
+  in the browser (PDF is hidden offline until `ggsql-wasm` exposes `toPdf`).
+  See [docs/export.md](docs/export.md).
 - Remaining stages (live warehouse integration tests with per-viewer
   credentials, Shiny server deployment/RLS and full q2 SASS compilation):
   **partially designed, not fully implemented yet.**

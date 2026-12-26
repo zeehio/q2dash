@@ -62,7 +62,7 @@ async function boot() {
   const [ggsqlModule, clientModule] = await Promise.all([import(ggsqlUrl), import(clientUrl)]);
   const initGgsql = ggsqlModule.default;
   const { GgsqlContext, registerFont, setGenericFamily } = ggsqlModule;
-  const { ClientDashboard, bindDashboardDom } = clientModule;
+  const { ClientDashboard, bindDashboardDom, installDashboardExport } = clientModule;
 
   await initGgsql({ module_or_path: assetBytes("q2dash-asset-ggsql-wasm-bg") });
 
@@ -103,6 +103,7 @@ async function boot() {
   });
   const controller = bindDashboardDom(client, document, {});
   controller.rerender();
+  if (typeof installDashboardExport === "function") installDashboardExport(client, document);
   window.q2dashStandalone = { client, controller, rerender: () => controller.rerender() };
   if (status) status.hidden = true;
 }

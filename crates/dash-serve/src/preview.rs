@@ -13,10 +13,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use dash_exec::{UriReader, open_dashboard_reader_with_env};
+use dash_ir::ExportFormat;
 use dash_q2_adapter::{
     LspDiagnostic, format_diagnostics, parse_dashboard_file, to_lsp_diagnostics,
 };
-use dash_render::{RenderOptions, dashboard_css, load_brand_file};
+use dash_render::{ExportError, RenderOptions, dashboard_css, load_brand_file};
 use dash_runtime::RuntimeError;
 use dash_schema::validate_all;
 use ggsql::reader::Reader;
@@ -25,7 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    DashboardApp, ServeError, StateEvent, find_bytes, parse_query, serve_asset, write_response,
+    DashboardApp, ServeError, StateEvent, find_bytes, parse_query, serve_asset,
+    write_bytes_response_with_headers, write_response,
 };
 
 /// Configuration for the live preview server.
@@ -900,6 +902,77 @@ fn handle_preview_connection(
                 )?,
             }
         }
+        ("GET", "/api/export") => {
+            let params = parse_query(query_string);
+            let param_value = |wanted: &str| {
+                params
+                    .iter()
+                    .find(|(key, _)| key == wanted)
+                    .map(|(_, value)| value.as_str())
+                    .unwrap_or("")
+            };
+            let component = param_value("component");
+            let raw_format = param_value("format");
+            let Some(format) = ExportFormat::parse_id(raw_format) else {
+                write_response(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "text/plain; charset=utf-8",
+                    &format!("unknown export format {raw_format:?}"),
+                )?;
+                return Ok(());
+            };
+            let inner = state
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(app) = &inner.app else {
+                write_response(
+                    &mut stream,
+                    503,
+                    "Service Unavailable",
+                    "text/plain; charset=utf-8",
+                    "dashboard has errors; fix them before exporting",
+                )?;
+                return Ok(());
+            };
+            match app.export_component(component, format) {
+                Ok(artifact) => {
+                    let headers = format!(
+                        "Content-Disposition: attachment; filename=\"{}\"\r\nCache-Control: no-store\r\n",
+                        artifact.filename
+                    );
+                    write_bytes_response_with_headers(
+                        &mut stream,
+                        200,
+                        "OK",
+                        artifact.content_type,
+                        &artifact.bytes,
+                        &headers,
+                    )?;
+                    return Ok(());
+                }
+                Err(err) => {
+                    let (status, reason) = match &err {
+                        ExportError::UnknownComponent(_)
+                        | ExportError::Disabled(_)
+                        | ExportError::UnsupportedFormat { .. }
+                        | ExportError::FormatDisabled { .. }
+                        | ExportError::PngInBrowser => (400, "Bad Request"),
+                        ExportError::TooManyRows { .. } => (413, "Payload Too Large"),
+                        _ => (500, "Internal Server Error"),
+                    };
+                    write_response(
+                        &mut stream,
+                        status,
+                        reason,
+                        "text/plain; charset=utf-8",
+                        &err.to_string(),
+                    )?;
+                }
+            }
+        }
         ("POST", "/api/state") => {
             let event: StateEvent = match serde_json::from_slice(body) {
                 Ok(event) => event,
@@ -1310,6 +1383,57 @@ VISUALISE region AS x, revenue AS y DRAW bar
         let page = http_get(addr, "/");
         assert!(page.contains("dash-preview-errors"), "error page: {page}");
         assert!(page.contains("missing"), "error page text: {page}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_export_route_serves_current_filtered_data() {
+        let dir = temp_dir("export");
+        let qmd = dir.join("dashboard.qmd");
+        let init = dir.join("init.sql");
+        fs::write(
+            &init,
+            "CREATE TABLE fct_orders (region TEXT, revenue REAL);\n\
+             INSERT INTO fct_orders VALUES ('North', 100), ('South', 75);\n",
+        )
+        .unwrap();
+        fs::write(&qmd, dashboard_source("Export preview", FILTERED_SQL)).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = PreviewConfig::new(&qmd)
+            .with_init_sql(&init)
+            .with_debounce(Duration::from_millis(120));
+        let server = PreviewServer::on_listener(config, listener).unwrap();
+        assert_eq!(server.handle().status(), PreviewStatus::Ok);
+        thread::spawn(move || {
+            let _ = server.serve();
+        });
+
+        let page = http_get(addr, "/");
+        assert!(page.contains("data-dash-export"), "toolbar: {page}");
+        let csv = http_get(addr, "/api/export?component=trend&format=csv");
+        assert!(csv.starts_with("HTTP/1.1 200 OK"), "{csv}");
+        assert!(
+            csv.contains("region,revenue\nNorth,100.0\nSouth,75.0\n"),
+            "{csv}"
+        );
+        assert!(
+            csv.contains("Content-Disposition: attachment; filename=\"export-preview-trend.csv\""),
+            "{csv}"
+        );
+
+        let state = http_post(
+            addr,
+            "/api/state",
+            r#"{"type":"set_param","name":"region","value":"South"}"#,
+        );
+        assert!(state.starts_with("HTTP/1.1 204"), "{state}");
+        let filtered = http_get(addr, "/api/export?component=trend&format=csv");
+        assert!(filtered.contains("South,75.0"), "{filtered}");
+        assert!(!filtered.contains("North"), "{filtered}");
+
+        let bad = http_get(addr, "/api/export?component=trend&format=tiff");
+        assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

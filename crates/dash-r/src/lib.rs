@@ -60,6 +60,11 @@ fn dash_state(handle: f64) -> String {
     dash_bindings::state(handle_id(handle))
 }
 
+#[extendr]
+fn dash_export(handle: f64, component_id: &str, format: &str) -> String {
+    dash_bindings::export_component(handle_id(handle), component_id, format)
+}
+
 extendr_module! {
     mod dash_r;
     fn dash_create;
@@ -70,4 +75,5 @@ extendr_module! {
     fn dash_event;
     fn dash_choices;
     fn dash_state;
+    fn dash_export;
 }

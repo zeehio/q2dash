@@ -52,6 +52,11 @@ fn dash_state(handle: u64) -> String {
     dash_bindings::state(handle)
 }
 
+#[pyfunction]
+fn dash_export(handle: u64, component_id: &str, format: &str) -> String {
+    dash_bindings::export_component(handle, component_id, format)
+}
+
 /// Static inspection of a draft QMD: parsed dashboard view + diagnostics.
 #[pyfunction]
 fn qmd_inspect(source: &str, base_dir: &str) -> String {
@@ -288,5 +293,6 @@ fn dash_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dash_event, m)?)?;
     m.add_function(wrap_pyfunction!(dash_choices, m)?)?;
     m.add_function(wrap_pyfunction!(dash_state, m)?)?;
+    m.add_function(wrap_pyfunction!(dash_export, m)?)?;
     Ok(())
 }

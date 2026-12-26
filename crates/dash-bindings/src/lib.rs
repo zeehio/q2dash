@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use dash_exec::{UriReader, open_dashboard_reader_with_env};
 use dash_ir::grid::dashboard_uses_grid;
-use dash_ir::{Component, Dashboard, LayoutNode, ParamKind};
+use dash_ir::{Component, Dashboard, ExportFormat, LayoutNode, ParamKind};
 use dash_render::{RenderOptions, render_component_fragment, render_dashboard_fragment};
 use dash_serve::{DashboardApp, ServeError, StateEvent};
 use ggsql::array_util::value_to_string;
@@ -204,6 +204,47 @@ pub fn state(handle: u64) -> String {
     with_session(handle, |app| Ok(app.runtime().state_json()))
 }
 
+/// Export one component in the current session state. Returns the filename,
+/// content type and base64-encoded file bytes.
+pub fn export_component(handle: u64, component_id: &str, format: &str) -> String {
+    with_session(handle, |app| {
+        let format = ExportFormat::parse_id(format)
+            .ok_or_else(|| format!("unknown export format {format:?}"))?;
+        let artifact = app
+            .export_component(component_id, format)
+            .map_err(|err| err.to_string())?;
+        Ok(json!({
+            "filename": artifact.filename,
+            "content_type": artifact.content_type,
+            "bytes_base64": base64_encode(&artifact.bytes),
+        }))
+    })
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let value = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((value >> 18) & 63) as usize] as char);
+        out.push(TABLE[((value >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((value >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(value & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 fn scalar_string(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -257,12 +298,42 @@ pub fn metadata_for_app<R: Reader>(app: &DashboardApp<R>) -> Result<Value, Strin
         );
     }
     let (layout, outputs) = layout_spec(dashboard);
+    let exports: Vec<Value> = outputs
+        .iter()
+        .filter_map(|output| {
+            let component_id = output.get("component_id")?.as_str()?;
+            let output_id = output.get("output_id")?.as_str()?;
+            let kind = output.get("kind")?.as_str()?;
+            let formats = dash_render::export_formats_for_component_id(dashboard, component_id);
+            if formats.is_empty() {
+                return None;
+            }
+            let downloads: Vec<Value> = formats
+                .iter()
+                .filter(|format| **format != ExportFormat::Png)
+                .map(|format| {
+                    json!({
+                        "format": format.id(),
+                        "output_id": format!("dash_export_{}_{}", output_id, format.id()),
+                    })
+                })
+                .collect();
+            Some(json!({
+                "component_id": component_id,
+                "output_id": output_id,
+                "kind": kind,
+                "formats": formats.iter().map(|format| format.id()).collect::<Vec<_>>(),
+                "downloads": downloads,
+            }))
+        })
+        .collect();
     Ok(json!({
         "title": dashboard.frontmatter.title,
         "params": params,
         "selections": dashboard.frontmatter.selections,
         "layout": layout,
         "outputs": outputs,
+        "exports": exports,
         "grid_mode": dashboard_uses_grid(dashboard),
         "tab_params": dash_graph::tab_param_map(dashboard),
     }))
@@ -768,5 +839,51 @@ sources:
         assert!(html.contains("data:image/png;base64,"), "html: {html}");
         destroy(handle);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn metadata_and_session_exports_cover_components_and_formats() {
+        let handle = create_session();
+        let meta: Value = serde_json::from_str(&metadata(handle)).unwrap();
+        let exports = meta["exports"].as_array().unwrap();
+        assert_eq!(exports.len(), 3, "exports: {exports:?}");
+        let trend = exports
+            .iter()
+            .find(|entry| entry["component_id"] == "trend")
+            .unwrap();
+        assert_eq!(
+            trend["formats"],
+            json!(["svg", "pdf", "png", "csv", "xlsx"])
+        );
+        let downloads = trend["downloads"].as_array().unwrap();
+        assert_eq!(downloads.len(), 4);
+        assert_eq!(downloads[0]["format"], "svg");
+        assert_eq!(downloads[0]["output_id"], "dash_export_out_trend_svg");
+        assert!(downloads.iter().all(|download| download["format"] != "png"));
+        let metric = exports
+            .iter()
+            .find(|entry| entry["kind"] == "metric")
+            .unwrap();
+        assert_eq!(metric["formats"], json!(["csv", "xlsx"]));
+
+        let exported: Value =
+            serde_json::from_str(&export_component(handle, "detail", "csv")).unwrap();
+        assert_eq!(exported["ok"], true, "export: {exported}");
+        assert_eq!(exported["filename"], "retail-detail.csv");
+        assert_eq!(exported["content_type"], "text/csv; charset=utf-8");
+        assert!(
+            exported["bytes_base64"]
+                .as_str()
+                .unwrap()
+                .starts_with("cmVnaW9uLGNhdGVnb3J5LHJldmVudWUK"),
+            "exported: {exported}"
+        );
+        let png: Value = serde_json::from_str(&export_component(handle, "trend", "png")).unwrap();
+        assert_eq!(png["ok"], false);
+        assert!(png["error"].as_str().unwrap().contains("browser"));
+        let bad_format: Value =
+            serde_json::from_str(&export_component(handle, "trend", "tiff")).unwrap();
+        assert_eq!(bad_format["ok"], false);
+        destroy(handle);
     }
 }

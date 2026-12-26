@@ -11,9 +11,10 @@ use dash_ir::grid::{
     tab_identity,
 };
 use dash_ir::{
-    ActionType, AreaShape, ButtonBlock, Component, ComponentAction, Dashboard, FunnelBlock,
-    GaugeCard, GroupNode, ImageBlock, LayoutNode, ParamKind, ParamSetMode, PivotAgg, PivotBlock,
-    PivotTotals, SelectionGesture, SelfMode, SourceSpan,
+    ActionType, AreaShape, ButtonBlock, Component, ComponentAction, Dashboard, ExportFormat,
+    ExportSetting, FunnelBlock, GaugeCard, GroupNode, ImageBlock, LayoutNode, ParamKind,
+    ParamSetMode, PivotAgg, PivotBlock, PivotTotals, SelectionGesture, SelfMode, SourceSpan,
+    StringMap,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,12 +262,73 @@ impl<'a> Validator<'a> {
         self.check_dimensions();
         self.check_params();
         self.collect_components();
+        self.check_export();
         self.check_components();
         self.check_metrics();
         self.check_models();
         self.check_model_cycles();
         self.check_selections();
         self.check_grid_layout();
+    }
+
+    fn check_export(&mut self) {
+        if let Some(ExportSetting::Config(config)) = &self.dashboard.frontmatter.export {
+            for key in config.extra.keys() {
+                self.error(
+                    "export_invalid_config",
+                    format!("export.{key}"),
+                    format!("unknown export option {key:?}; expected formats or max_rows"),
+                );
+            }
+            if let Some(formats) = &config.formats {
+                for (index, raw) in formats.iter().enumerate() {
+                    let valid =
+                        ExportFormat::parse_id(raw).is_some_and(|format| format.id() == raw.trim());
+                    if !valid {
+                        self.error(
+                            "export_invalid_format",
+                            format!("export.formats[{index}]"),
+                            format!(
+                                "unknown export format {raw:?}; expected one of svg, pdf, png, csv, xlsx"
+                            ),
+                        );
+                    }
+                }
+            }
+            if config.max_rows.is_some() && config.max_rows().is_none() {
+                self.error(
+                    "export_invalid_max_rows",
+                    "export.max_rows",
+                    "export.max_rows must be a positive integer",
+                );
+            }
+        }
+        let mut paths = Vec::new();
+        collect_component_paths(&self.dashboard.layout, "layout", &mut paths);
+        for (path, component) in paths {
+            let attrs: Option<&StringMap> = match component {
+                Component::Plot(block) | Component::Table(block) => Some(&block.attrs),
+                Component::Metric(card) => Some(&card.attrs),
+                Component::Gauge(card) => Some(&card.attrs),
+                Component::Funnel(block) => Some(&block.attrs),
+                Component::Pivot(block) => Some(&block.attrs),
+                Component::Image(block) => Some(&block.attrs),
+                Component::Button(block) => Some(&block.attrs),
+                Component::Input(input) => Some(&input.attrs),
+                Component::Code(block) => Some(&block.attrs),
+                Component::Text(_) => None,
+            };
+            if let Some(value) = attrs.and_then(|attrs| attrs.get("export")) {
+                let normalized = value.trim().to_ascii_lowercase();
+                if normalized != "true" && normalized != "false" {
+                    self.error(
+                        "export_invalid_component_option",
+                        format!("{path}.export"),
+                        format!("component export option must be true or false, got {value:?}"),
+                    );
+                }
+            }
+        }
     }
 
     fn check_sources(&mut self) {
@@ -2334,6 +2396,43 @@ mod tests {
         assert_eq!(
             rendered,
             "SELECT week, region, SUM(revenue) AS revenue FROM main.retail.fct_orders WHERE region = 'O''Hare' GROUP BY 1, 2"
+        );
+    }
+
+    #[test]
+    fn export_config_and_component_options_are_validated() {
+        let mut dash = base_dashboard();
+        dash.frontmatter.export = Some(dash_ir::ExportSetting::Config(dash_ir::ExportConfig {
+            formats: Some(vec!["svg".into(), "tiff".into(), "CSV".into()]),
+            max_rows: Some(serde_json::json!(0)),
+            extra: std::collections::BTreeMap::from([(
+                "bogus".to_string(),
+                serde_json::json!(true),
+            )]),
+        }));
+        let report = validate(&dash);
+        let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert!(codes.contains(&"export_invalid_config"), "{codes:?}");
+        assert!(codes.contains(&"export_invalid_max_rows"), "{codes:?}");
+        let format_errors = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "export_invalid_format")
+            .count();
+        assert_eq!(format_errors, 2, "{:?}", report.diagnostics);
+        // Component export overrides must be booleans.
+        if let Some(dash_ir::LayoutNode::Section(section)) = dash.layout.get_mut(1)
+            && let Some(dash_ir::LayoutNode::Component(dash_ir::Component::Plot(block))) =
+                section.children.first_mut()
+        {
+            block.attrs.insert("export".into(), "maybe".into());
+        }
+        let report = validate(&dash);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "export_invalid_component_option")
         );
     }
 }

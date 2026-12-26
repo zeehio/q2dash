@@ -330,6 +330,19 @@ assert(typeof query.data_sql === "string" && !query.data_sql.includes("VISUALISE
   client2.setSelection("map_pick", ["region"], [["North"]]);
   assert(client2.getState().selections.map_pick.kind === "tuples", "image selection stored");
   client2.clearSelections();
+
+  const csv = new TextDecoder().decode(
+    client2.encodeTable("csv", {
+      columns: ["name", "n"],
+      rows: [["a,b", 12], ["plain", null]],
+    }),
+  );
+  assert(csv === 'name,n\n"a,b",12\nplain,\n', "encode_table CSV: " + JSON.stringify(csv));
+  const xlsx = client2.encodeTable("xlsx", {
+    columns: ["name", "n"],
+    rows: [["a,b", 12]],
+  });
+  assert(xlsx[0] === 0x50 && xlsx[1] === 0x4b, "encode_table XLSX is a ZIP");
 }
 
 console.log("dash-wasm client smoke test passed");

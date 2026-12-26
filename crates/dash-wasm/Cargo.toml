@@ -8,6 +8,7 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+dash-export = { path = "../dash-export" }
 dash-ir = { path = "../dash-ir" }
 dash-pred = { path = "../dash-pred" }
 dash-runtime = { path = "../dash-runtime" }
