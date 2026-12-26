@@ -6,11 +6,12 @@ license.workspace = true
 
 [dependencies]
 dash-exec = { path = "../dash-exec" }
+dash-export = { path = "../dash-export" }
 dash-graph = { path = "../dash-graph" }
 dash-ir = { path = "../dash-ir" }
 dash-runtime = { path = "../dash-runtime" }
 arrow = { version = "58", default-features = false }
-ggsql = { version = "0.6.0", default-features = false, features = ["sqlite", "adbc", "odbc", "html", "svg"] }
+ggsql = { version = "0.6.0", default-features = false, features = ["sqlite", "adbc", "odbc", "html", "svg", "pdf"] }
 quarto-brand = { git = "https://github.com/quarto-dev/q2", rev = "71504271af551a3c082a2889b477fff17a460241" }
 serde.workspace = true
 serde_json.workspace = true

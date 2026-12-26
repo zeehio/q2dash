@@ -67,6 +67,10 @@ diagnostics carry a `codeDescription.href` pointing at the anchors below.
 | `button_invalid_param_mode` / `button_invalid_param_value` | `set_param` uses `add`/`remove`/`toggle` on a non-`multi_select` parameter or a value incompatible with the parameter type/choices. |
 | `selection_unsupported_gesture` | A selection gesture is invalid for its source component (for example `row_click`/`column_click` misuse on a pivot or funnel/image gesture other than `click`). |
 | `selection_dimension_mismatch` | A pivot/area selection lists dimensions that are not available for the clicked target or do not match the component declaration. |
+| `export_invalid_config` | The frontmatter `export:` mapping has an unknown key. |
+| `export_invalid_format` | `export.formats` names a value other than `svg`, `pdf`, `png`, `csv` or `xlsx`. |
+| `export_invalid_max_rows` | `export.max_rows` is not a positive integer. |
+| `export_invalid_component_option` | A component's `export` option is neither `true` nor `false`. |
 
 The LSP server additionally reports document-level parsing failures at the
 start of the file with `qmd_parse_error` (QMD/pampa parse failure),

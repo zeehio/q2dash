@@ -58,6 +58,14 @@ def main():
         check("out_trend" in layout, "layout has trend output")
         check("out_detail" in layout, "layout has detail output")
         check("out_layout_1_children_0" in layout, "layout has KPI output")
+        check("dash-shiny-export-link" in layout, "layout has export links")
+        check('data-dash-export-format="csv"' in layout, "layout has csv export link")
+        check('data-dash-export-format="png"' not in layout, "png export is browser-side")
+        download = ts.get_output("dash_export_out_detail_csv")
+        check(
+            "dash_export_out_detail_csv" in str(download.value),
+            "detail csv download output is registered",
+        )
 
         plot = output_html(ts.get_output("out_trend"))
         check("<svg" in plot, "plot is a first-class Shiny output")

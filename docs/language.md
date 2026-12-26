@@ -192,6 +192,21 @@ and type `f`, `d` or `%`). For example `format: "$,.2f"` renders `1234.1666`
 as `$1,234.17`, and `format: ",.1%"` renders `0.1234` as `12.3%`. Unknown
 patterns are shown raw.
 
+### `export`
+
+Component export controls are enabled by default. Disable them or restrict
+formats and the data row cap from frontmatter; individual components can opt
+out with `export: false` (`#| export: false` on a ggsql chunk). See
+[export.md](export.md) for the full behaviour.
+
+```yaml
+export: false          # disable all export controls
+
+export:
+  formats: [svg, pdf, png, csv, xlsx]   # optional allow-list
+  max_rows: 100000                      # optional positive row cap
+```
+
 ## Body: layout and components
 
 Markdown headings build nested sections:

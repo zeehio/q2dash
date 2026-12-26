@@ -9,6 +9,7 @@ members = [
     "crates/dash-render",
     "crates/dash-plan",
     "crates/dash-exec",
+    "crates/dash-export",
     "crates/dash-serve",
     "crates/dash-wasm",
     "crates/dash-shiny",

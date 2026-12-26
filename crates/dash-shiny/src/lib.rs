@@ -61,6 +61,10 @@ fn write_dashboard_assets(dashboard: &Dashboard, app_dir: &Path) -> Result<(), S
     fs::write(app_dir.join("www/dash-selection.js"), selection_js)?;
     fs::write(app_dir.join("www/dash-search-select.js"), SEARCH_SELECT_JS)?;
     fs::write(app_dir.join("www/dash-layout.js"), dash_render::layout_js())?;
+    let mut export_js = String::from(dash_render::export_ui_js());
+    export_js.push('\n');
+    export_js.push_str(SHINY_EXPORT_JS);
+    fs::write(app_dir.join("www/dash-export.js"), export_js)?;
     Ok(())
 }
 
@@ -505,12 +509,29 @@ layout_ui <- function(nodes, in_card = FALSE) {
   tagList(lapply(nodes, function(node) node_ui(node, in_card)))
 }
 
+export_links_ui <- function(exports) {
+  links <- list()
+  for (exp in exports %||% list()) {
+    for (dl in exp$downloads %||% list()) {
+      links[[length(links) + 1]] <- downloadButton(
+        dl$output_id,
+        label = "",
+        class = "dash-shiny-export-link",
+        `data-dash-export-component` = exp$component_id,
+        `data-dash-export-format` = dl$format
+      )
+    }
+  }
+  div(class = "dash-export-links", tagList(links))
+}
+
 ui <- fluidPage(
   tags$head(
     tags$link(rel = "stylesheet", type = "text/css", href = "dash.css"),
     tags$script(src = "dash-selection.js"),
     tags$script(src = "dash-search-select.js"),
-    tags$script(src = "dash-layout.js")
+    tags$script(src = "dash-layout.js"),
+    tags$script(src = "dash-export.js")
   ),
   titlePanel(app_title),
   div(
@@ -560,7 +581,7 @@ server <- function(input, output, session) {
   output$dashboard_content <- renderUI({
     tab_params <- jsonlite::toJSON(meta$tab_params %||% list(), auto_unbox = TRUE)
     content <- if (isTRUE(meta$grid_mode)) grid_layout_ui(meta$layout) else layout_ui(meta$layout)
-    tags$div(class = "dash-content-root", `data-dash-tab-params` = tab_params, content)
+    tags$div(class = "dash-content-root", `data-dash-tab-params` = tab_params, content, export_links_ui(meta$exports))
   })
 
   # First-class Shiny outputs: one renderUI per Plot/Table/KPI component.
@@ -575,6 +596,32 @@ server <- function(input, output, session) {
         HTML(res$html)
       })
     })
+  }
+
+  # One native Shiny download handler per exportable component/format.
+  for (exp in meta$exports %||% list()) {
+    for (dl in exp$downloads %||% list()) {
+      local({
+        did <- dl$output_id
+        cid <- exp$component_id
+        fmt <- dl$format
+        cache <- new.env(parent = emptyenv())
+        get_artifact <- function() {
+          res <- dash_call("wrap__dash_export", handle, cid, fmt)
+          if (!isTRUE(res$ok)) stop(res$error %||% "export failed")
+          cache$res <- res
+          res
+        }
+        output[[did]] <- downloadHandler(
+          filename = function() get_artifact()$filename,
+          content = function(file) {
+            res <- if (is.null(cache$res)) get_artifact() else cache$res
+            writeBin(as.raw(jsonlite::base64_dec(res$bytes_base64)), file)
+            cache$res <- NULL
+          }
+        )
+      })
+    }
   }
 
   # Selection state chips output.
@@ -683,7 +730,8 @@ server <- function(input, output, session) {
 shinyApp(ui, server)
 "#;
 
-const APP_PY: &str = r#"import json
+const APP_PY: &str = r#"import base64
+import json
 import sys
 from pathlib import Path
 
@@ -943,6 +991,24 @@ def layout_ui(nodes, in_card=False):
     return ui.TagList(*children)
 
 
+def export_links_ui(exports):
+    links = []
+    for export_info in exports or []:
+        for download in export_info.get("downloads") or []:
+            links.append(
+                ui.download_button(
+                    download["output_id"],
+                    "",
+                    class_="dash-shiny-export-link",
+                    **{
+                        "data-dash-export-component": export_info["component_id"],
+                        "data-dash-export-format": download["format"],
+                    },
+                )
+            )
+    return ui.div(*links, class_="dash-export-links")
+
+
 def node_ui(node, in_card=False):
     kind = node.get("kind") or ""
     if kind == "section":
@@ -1023,6 +1089,7 @@ app_ui = ui.page_fluid(
         ui.tags.script(src="dash-selection.js"),
         ui.tags.script(src="dash-search-select.js"),
         ui.tags.script(src="dash-layout.js"),
+        ui.tags.script(src="dash-export.js"),
     ),
     ui.tags.h1(TITLE),
     ui.div(
@@ -1096,6 +1163,7 @@ def server(input, output, session):
         )
         return ui.div(
             content,
+            export_links_ui(meta.get("exports") or []),
             class_="dash-content-root",
             **{"data-dash-tab-params": tab_params},
         )
@@ -1116,6 +1184,36 @@ def server(input, output, session):
         output(id=component_output["output_id"])(
             render.ui(make_component(component_output["component_id"]))
         )
+
+    def make_export_download(export_info, download_info):
+        cid = export_info["component_id"]
+        fmt = download_info["format"]
+        did = download_info["output_id"]
+        cache = {}
+
+        def artifact():
+            response = json.loads(native.dash_export(handle, cid, fmt))
+            if not response.get("ok"):
+                raise RuntimeError(response.get("error", "export failed"))
+            cache["res"] = response
+            return response
+
+        def download_fn():
+            response = cache.get("res") or artifact()
+            yield base64.b64decode(response["bytes_base64"])
+            cache.clear()
+
+        output(id=did)(
+            render.download_button(
+                download_fn,
+                filename=lambda: artifact()["filename"],
+                media_type=lambda: artifact()["content_type"],
+            )
+        )
+
+    for export_info in meta.get("exports") or []:
+        for download_info in export_info.get("downloads") or []:
+            make_export_download(export_info, download_info)
 
     def render_selection_chips():
         state_version.get()
@@ -1235,6 +1333,92 @@ def server(input, output, session):
 
 app = App(app_ui, server)
 "#;
+
+const SHINY_EXPORT_JS: &str = r#"(function () {
+  function downloadBlob(filename, blob) {
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+  function findPlotContainer(root, component) {
+    let current = root && root.parentElement;
+    while (current) {
+      const matches = Array.from(current.querySelectorAll('[data-kind="plot"]')).filter(function (node) {
+        return node.getAttribute("data-component") === component;
+      });
+      if (matches.length === 1) return matches[0];
+      current = current.parentElement;
+    }
+    return null;
+  }
+  function cleanPlotSvg(container) {
+    const source = container && container.querySelector("svg");
+    if (!source) return null;
+    const clone = source.cloneNode(true);
+    for (const mark of clone.querySelectorAll("[data-dash-mark]")) {
+      mark.removeAttribute("data-dash-mark");
+      mark.removeAttribute("role");
+      mark.removeAttribute("tabindex");
+      mark.removeAttribute("aria-label");
+      mark.classList.remove("dash-selected", "dash-dimmed", "dash-hover-match", "dash-hover-dim");
+    }
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    return clone;
+  }
+  function rasterizeSvgToPng(svg, width, height) {
+    return new Promise(function (resolve, reject) {
+      const markup = new XMLSerializer().serializeToString(svg);
+      const url = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml;charset=utf-8" }));
+      const image = new Image();
+      image.onload = function () {
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(width * 2));
+        canvas.height = Math.max(1, Math.round(height * 2));
+        const context = canvas.getContext("2d");
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        canvas.toBlob(function (blob) {
+          if (blob) resolve(blob);
+          else reject(new Error("Could not encode PNG"));
+        }, "image/png");
+      };
+      image.onerror = function () {
+        URL.revokeObjectURL(url);
+        reject(new Error("Could not rasterise plot SVG"));
+      };
+      image.src = url;
+    });
+  }
+  window.dashExportRequest = async function (component, format, context) {
+    const root = context && context.root;
+    const basename = (root && root.getAttribute("data-dash-export-basename")) || "dashboard-component";
+    if (format === "png") {
+      const container = findPlotContainer(root, component);
+      if (!container) throw new Error("Plot is not available for export");
+      const svg = cleanPlotSvg(container);
+      const width = Number(container.getAttribute("data-width") || 900);
+      const height = Number(container.getAttribute("data-height") || 420);
+      const blob = await rasterizeSvgToPng(svg, width, height);
+      downloadBlob(basename + ".png", blob);
+      return;
+    }
+    const links = document.querySelectorAll(".dash-shiny-export-link");
+    for (const link of links) {
+      if (link.getAttribute("data-dash-export-component") === component &&
+          link.getAttribute("data-dash-export-format") === format) {
+        link.click();
+        return;
+      }
+    }
+    throw new Error("Export is not available for this component.");
+  };
+})();"#;
 
 const SEARCH_SELECT_JS: &str = r#"(function () {
   const pending = {};
@@ -1570,6 +1754,13 @@ mod tests {
         assert!(selection_js.contains("dashDispatchAction"));
         assert!(selection_js.contains("[data-selection][data-values]"));
         assert!(app_source.contains("input$dash_action"));
+        assert!(app_source.contains("wrap__dash_export"));
+        assert!(app_source.contains("downloadHandler"));
+        assert!(app_source.contains("dash-shiny-export-link"));
+        assert!(app_source.contains("dash-export.js"));
+        let export_js = fs::read_to_string(app_dir.join("www/dash-export.js")).unwrap();
+        assert!(export_js.contains("dashExportRequest"));
+        assert!(export_js.contains("data-dash-export-format"));
         let _ = fs::remove_dir_all(&temp);
     }
 
@@ -1607,6 +1798,11 @@ mod tests {
         assert!(source.contains("dash_action"));
         assert!(source.contains("\"selection_\" + name"));
         assert!(source.contains("app = App(app_ui, server)"));
+        assert!(source.contains("native.dash_export"));
+        assert!(source.contains("render.download_button"));
+        assert!(source.contains("dash-shiny-export-link"));
+        assert!(source.contains("dash-export.js"));
+        assert!(app_dir.join("www/dash-export.js").is_file());
         assert!(app_dir.join("dash_python.so").is_file());
         assert!(app_dir.join("dashboard.json").is_file());
         assert_eq!(

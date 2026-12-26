@@ -516,6 +516,8 @@ fn same_rendering(a: &dyn SqlDialect, b: &dyn SqlDialect) -> bool {
             .all(|s| a.sql_string_literal(s) == b.sql_string_literal(s))
         && a.sql_boolean_literal(true) == b.sql_boolean_literal(true)
         && a.sql_boolean_literal(false) == b.sql_boolean_literal(false)
+        && a.sql_limit("SELECT 1", 1) == b.sql_limit("SELECT 1", 1)
+        && a.sql_limit_wraps_query() == b.sql_limit_wraps_query()
 }
 
 /// Pick the ggsql-owned dialect matching `dialect`.
@@ -1105,6 +1107,28 @@ impl<R: Reader> Executor<R> {
                 .execute_sql(&query.sql)
                 .map_err(Into::into),
             _ => self.warehouse.execute_sql(&query.sql).map_err(Into::into),
+        }
+    }
+
+    /// Like [`execute_sql_query`](Self::execute_sql_query), but asks the
+    /// backend for at most `max_rows + 1` rows so callers can detect a cap
+    /// overflow without materialising the whole result.
+    pub fn execute_sql_query_limited(
+        &self,
+        query: &ExecutionQuery,
+        max_rows: usize,
+    ) -> Result<DataFrame, ExecError> {
+        let limit = max_rows.saturating_add(1);
+        match query.engine {
+            Engine::Cache => {
+                let reader = self.cache.reader();
+                let sql = reader.dialect().sql_limit(&query.sql, limit);
+                reader.execute_sql(&sql).map_err(Into::into)
+            }
+            _ => {
+                let sql = self.warehouse.dialect().sql_limit(&query.sql, limit);
+                self.warehouse.execute_sql(&sql).map_err(Into::into)
+            }
         }
     }
 

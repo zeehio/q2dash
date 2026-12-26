@@ -819,6 +819,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dash-export"
+version = "0.3.1"
+dependencies = [
+ "dash-ir",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dash-graph"
 version = "0.3.1"
 dependencies = [
@@ -937,6 +946,7 @@ version = "0.3.1"
 dependencies = [
  "arrow",
  "dash-exec",
+ "dash-export",
  "dash-graph",
  "dash-ir",
  "dash-pred",
@@ -1046,6 +1056,7 @@ dependencies = [
 name = "dash-wasm"
 version = "0.3.1"
 dependencies = [
+ "dash-export",
  "dash-ir",
  "dash-pred",
  "dash-runtime",
@@ -1561,6 +1572,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf199fee7c85475e92a100acba1aa820b90865a777757ab3afbcc9dde212583f"
 dependencies = [
  "clipper2-rust",
+ "flate2",
  "kurbo",
  "parley",
  "peniko",
@@ -2786,8 +2798,8 @@ dependencies = [
 
 [[package]]
 name = "q2dash-assets"
-version = "0.3.0"
-source = "git+https://github.com/zeehio/q2dash-assets?tag=v0.3.0#e8cf936d95afd357609fe1b4a9e232e97e8f8324"
+version = "0.4.0"
+source = "git+https://github.com/zeehio/q2dash-assets?tag=v0.4.0#05a697bf4e41d01badce766b98ba573b620028b5"
 
 [[package]]
 name = "quarto-ast-reconcile"

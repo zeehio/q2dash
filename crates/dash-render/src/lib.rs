@@ -24,6 +24,11 @@ use serde_json::Value;
 
 mod fonts;
 pub use fonts::ensure_render_fonts;
+mod export;
+pub use export::{
+    ExportArtifact, ExportError, component_export_settings, export_component,
+    export_formats_for_component, export_formats_for_component_id,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -74,6 +79,7 @@ struct RenderCtx<'a, R: Reader> {
     runtime: &'a Runtime,
     executor: &'a Executor<R>,
     options: &'a RenderOptions,
+    show_export: bool,
     plot_data: RefCell<BTreeMap<String, PlotData>>,
     embedded_image_bytes: Cell<usize>,
 }
@@ -84,12 +90,14 @@ impl<'a, R: Reader> RenderCtx<'a, R> {
         runtime: &'a Runtime,
         executor: &'a Executor<R>,
         options: &'a RenderOptions,
+        show_export: bool,
     ) -> Self {
         Self {
             dashboard,
             runtime,
             executor,
             options,
+            show_export,
             plot_data: RefCell::new(BTreeMap::new()),
             embedded_image_bytes: Cell::new(0),
         }
@@ -398,7 +406,8 @@ pub fn render_dashboard_with_executor<R: Reader>(
     executor: &Executor<R>,
     options: &RenderOptions,
 ) -> Result<String, RenderError> {
-    let ctx = RenderCtx::new(dashboard, runtime, executor, options);
+    let show_export = options.interactive || options.client_assets.is_some();
+    let ctx = RenderCtx::new(dashboard, runtime, executor, options, show_export);
     let title = dashboard
         .frontmatter
         .title
@@ -516,7 +525,7 @@ pub fn render_dashboard_fragment<R: Reader>(
     executor: &Executor<R>,
     options: &RenderOptions,
 ) -> Result<String, RenderError> {
-    let ctx = RenderCtx::new(dashboard, runtime, executor, options);
+    let ctx = RenderCtx::new(dashboard, runtime, executor, options, true);
     let content = if dashboard_uses_grid(dashboard) {
         render_grid_content(&ctx)?
     } else {
@@ -546,7 +555,7 @@ pub fn render_component_fragment<R: Reader>(
     component_id: &str,
     options: &RenderOptions,
 ) -> Result<String, RenderError> {
-    let ctx = RenderCtx::new(dashboard, runtime, executor, options);
+    let ctx = RenderCtx::new(dashboard, runtime, executor, options, true);
     let Some(component) = find_component_by_id(dashboard, component_id) else {
         return Err(RenderError::Runtime(RuntimeError::UnknownComponent(
             component_id.to_string(),
@@ -627,6 +636,89 @@ pub fn layout_js() -> &'static str {
     GRID_LAYOUT_JS
 }
 
+/// Shared export-menu behaviour (dropdown positioning, error display and
+/// dispatch to `window.dashExportRequest`). Used by HTML targets and written
+/// into generated Shiny apps as part of `www/dash-export.js`.
+pub fn export_ui_js() -> &'static str {
+    EXPORT_UI_JS
+}
+
+const EXPORT_UI_JS: &str = r#"(function(){
+  function closeMenus(except) {
+    for (const details of document.querySelectorAll('details.dash-export-details[open]')) {
+      if (details !== except) details.removeAttribute('open');
+    }
+  }
+  function positionOpen() {
+    for (const details of document.querySelectorAll('details.dash-export-details[open]')) {
+      const button = details.querySelector('summary');
+      const menu = details.querySelector('.dash-export-menu');
+      if (!button || !menu) continue;
+      const rect = button.getBoundingClientRect();
+      const width = menu.offsetWidth || 116;
+      const height = menu.offsetHeight || 0;
+      let left = rect.right - width;
+      if (left < 8) left = 8;
+      let top = rect.bottom + 4;
+      if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - 4 - height);
+      menu.style.left = left + 'px';
+      menu.style.top = top + 'px';
+    }
+  }
+  function showError(root, message) {
+    const element = root && root.querySelector('[data-dash-export-error]');
+    if (!element) return;
+    element.textContent = message;
+    element.hidden = false;
+    clearTimeout(element._dashTimer);
+    element._dashTimer = setTimeout(function(){ element.hidden = true; }, 6000);
+  }
+  function clearError(root) {
+    const element = root && root.querySelector('[data-dash-export-error]');
+    if (element) element.hidden = true;
+  }
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const toggle = target.closest('summary.dash-export-toggle');
+    if (toggle) {
+      const details = toggle.closest('details');
+      setTimeout(function(){ closeMenus(details); if (details && details.open) positionOpen(); }, 0);
+      return;
+    }
+    const item = target.closest('[data-dash-export-format]');
+    if (item) {
+      const root = item.closest('[data-dash-export]');
+      const component = root && root.getAttribute('data-dash-export-component');
+      const format = item.getAttribute('data-dash-export-format');
+      const details = item.closest('details');
+      if (details) details.removeAttribute('open');
+      event.preventDefault();
+      if (!component || !format) return;
+      clearError(root);
+      if (typeof window.dashExportRequest === 'function') {
+        try {
+          Promise.resolve(window.dashExportRequest(component, format, { button: item, root: root }))
+            .catch(function(error){ showError(root, error && error.message ? error.message : String(error)); });
+        } catch (error) {
+          showError(root, error && error.message ? error.message : String(error));
+        }
+      } else {
+        showError(root, 'Export is not available in this view.');
+      }
+      return;
+    }
+    if (!target.closest('.dash-export')) closeMenus(null);
+  });
+  document.addEventListener('keydown', function(event) {
+    if (event.key === 'Escape') closeMenus(null);
+  });
+  document.addEventListener('scroll', function(){ closeMenus(null); }, true);
+  window.addEventListener('resize', function(){ closeMenus(null); });
+  window.dashExportShowError = showError;
+  window.dashExportCloseMenus = function(){ closeMenus(null); };
+})();"#;
+
 fn render_embeds<R: Reader>(ctx: &RenderCtx<'_, R>) -> Result<String, RenderError> {
     let dashboard = ctx.dashboard;
     let executor = ctx.executor;
@@ -661,6 +753,9 @@ fn render_embeds<R: Reader>(ctx: &RenderCtx<'_, R>) -> Result<String, RenderErro
         out.push_str("<script>\n");
         out.push_str(GRID_LAYOUT_JS);
         out.push_str("</script>\n");
+    }
+    if ctx.show_export {
+        out.push_str(&format!("<script>{EXPORT_UI_JS}</script>\n"));
     }
     if let Some(base) = &options.client_assets {
         out.push_str(&render_client_script(base, options.interactive));
@@ -717,8 +812,25 @@ a { color: var(--dash-link); }
 .row.kpi-row > .kpi-card { min-width: 0; width: auto; overflow: hidden; }
 .row.kpi-row .kpi-label, .row.kpi-row .kpi-value { min-width: 0; overflow-wrap: anywhere; }
 .col, .bslib-grid-item { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
-.card, .bslib-card { background: var(--dash-surface); border: 1px solid var(--dash-border); border-radius: 10px; padding: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); overflow: auto; flex: 1; min-width: 0; }
+.card, .bslib-card { position: relative; background: var(--dash-surface); border: 1px solid var(--dash-border); border-radius: 10px; padding: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); overflow: auto; flex: 1; min-width: 0; }
 .card h3 { margin: 0 0 12px; font-size: 1rem; font-family: var(--dash-heading-font); }
+.dash-export { position: absolute; top: 6px; right: 6px; z-index: 20; font-size: 0.72rem; line-height: 1.2; }
+.dash-export-details { position: relative; }
+.dash-export-toggle { list-style: none; display: inline-flex; align-items: center; gap: 3px; cursor: pointer; padding: 3px 7px; border: 1px solid var(--dash-border); border-radius: 6px; background: var(--dash-surface); color: var(--dash-fg); user-select: none; white-space: nowrap; }
+.dash-export-toggle::-webkit-details-marker { display: none; }
+.dash-export-toggle:hover { background: var(--dash-bg); }
+.dash-export-toggle:focus-visible { outline: 2px solid var(--dash-primary); outline-offset: 1px; }
+.dash-export-caret { font-size: 0.65rem; }
+.dash-export-menu { position: fixed; display: grid; gap: 5px; padding: 5px; min-width: 116px; background: var(--dash-surface); color: var(--dash-fg); border: 1px solid var(--dash-border); border-radius: 7px; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16); z-index: 1000; }
+.dash-export-details:not([open]) .dash-export-menu { display: none; }
+.dash-export-links, .dash-shiny-export-link { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important; white-space: nowrap !important; border: 0 !important; }
+.dash-export-group { display: grid; gap: 2px; }
+.dash-export-group-label { padding: 2px 5px 1px; font-size: 0.62rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dash-muted); }
+.dash-export-item { border: 0; background: transparent; text-align: left; padding: 4px 6px; border-radius: 4px; cursor: pointer; color: var(--dash-fg); font: inherit; }
+.dash-export-item:hover, .dash-export-item:focus-visible { background: var(--dash-bg); outline: none; }
+.dash-export-item:focus-visible { box-shadow: inset 0 0 0 2px var(--dash-primary); }
+.dash-export-error { position: absolute; top: calc(100% + 4px); right: 0; width: max-content; max-width: 280px; padding: 5px 8px; border-radius: 6px; background: #b42318; color: #ffffff; font-size: 0.7rem; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.2); z-index: 1100; }
+.card h3, .plot-card > h3, .table-card > h3 { padding-right: 74px; }
 .kpi-card { display: flex; flex-direction: column; justify-content: center; min-height: 96px; }
 .bslib-value-box { justify-content: center; }
 .value-box-grid { display: flex; flex-direction: column; justify-content: center; }
@@ -1499,6 +1611,93 @@ const INTERACTIVE_JS: &str = r#"
       }
     }
   });
+
+  function downloadBlob(filename, blob) {
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+  function findPlotContainer(root, component) {
+    let current = root && root.parentElement;
+    while (current) {
+      const matches = Array.from(current.querySelectorAll('[data-kind="plot"]')).filter(function (node) {
+        return node.getAttribute("data-component") === component;
+      });
+      if (matches.length === 1) return matches[0];
+      current = current.parentElement;
+    }
+    return null;
+  }
+  function cleanPlotSvg(container) {
+    const source = container && container.querySelector("svg");
+    if (!source) return null;
+    const clone = source.cloneNode(true);
+    for (const mark of clone.querySelectorAll("[data-dash-mark]")) {
+      mark.removeAttribute("data-dash-mark");
+      mark.removeAttribute("role");
+      mark.removeAttribute("tabindex");
+      mark.removeAttribute("aria-label");
+      mark.classList.remove("dash-selected", "dash-dimmed", "dash-hover-match", "dash-hover-dim");
+    }
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    return clone;
+  }
+  function rasterizeSvgToPng(svg, width, height) {
+    return new Promise(function (resolve, reject) {
+      const markup = new XMLSerializer().serializeToString(svg);
+      const url = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml;charset=utf-8" }));
+      const image = new Image();
+      image.onload = function () {
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(width * 2));
+        canvas.height = Math.max(1, Math.round(height * 2));
+        const context = canvas.getContext("2d");
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        canvas.toBlob(function (blob) {
+          if (blob) resolve(blob);
+          else reject(new Error("Could not encode PNG"));
+        }, "image/png");
+      };
+      image.onerror = function () {
+        URL.revokeObjectURL(url);
+        reject(new Error("Could not rasterise plot SVG"));
+      };
+      image.src = url;
+    });
+  }
+  window.dashExportRequest = async function (component, format, context) {
+    const root = context && context.root;
+    const basename = (root && root.getAttribute("data-dash-export-basename")) || "dashboard-component";
+    if (format === "png") {
+      const container = findPlotContainer(root, component);
+      if (!container) throw new Error("Plot is not available for export");
+      const svg = cleanPlotSvg(container);
+      const width = Number(container.getAttribute("data-width") || 900);
+      const height = Number(container.getAttribute("data-height") || 420);
+      const blob = await rasterizeSvgToPng(svg, width, height);
+      downloadBlob(basename + ".png", blob);
+      return;
+    }
+    const response = await fetch("/api/export?component=" + encodeURIComponent(component) + "&format=" + encodeURIComponent(format), {
+      credentials: "same-origin",
+      cache: "no-store"
+    });
+    if (!response.ok) throw new Error((await response.text()) || ("Export failed (" + response.status + ")"));
+    const blob = await response.blob();
+    let filename = basename + "." + format;
+    const disposition = response.headers.get("Content-Disposition") || "";
+    const match = /filename="([^"]+)"/.exec(disposition);
+    if (match) filename = match[1];
+    downloadBlob(filename, blob);
+  };
+
   renderChips();
   applyHighlight();
 })();
@@ -1513,7 +1712,7 @@ fn render_client_script(asset_base: &str, hybrid: bool) -> String {
     let fonts_url = serde_json::to_string(&format!("{base}/ggsql-wasm/fonts/")).unwrap_or_default();
     let template = r#"<script type="module">
 import initGgsql, { GgsqlContext, registerDefaultFonts } from __GGSQL__;
-import { ClientDashboard, bindDashboardDom } from __CLIENT__;
+import { ClientDashboard, bindDashboardDom, installDashboardExport } from __CLIENT__;
 try {
   const wasmBytes = await (await fetch(__WASM__)).arrayBuffer();
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
@@ -1570,6 +1769,9 @@ try {
     }
   } : {};
   bindDashboardDom(client, document, options);
+  if (typeof installDashboardExport === "function") {
+    installDashboardExport(client, document, { serverMode: hybrid });
+  }
 } catch (error) {
   console.error("dash-wasm client failed", error);
 }
@@ -1897,15 +2099,87 @@ fn render_card<R: Reader>(ctx: &RenderCtx<'_, R>, card: &CardNode) -> Result<Str
     ))
 }
 
+fn component_export_title(dashboard: &Dashboard, component: &Component) -> Option<String> {
+    match component {
+        Component::Plot(block) | Component::Table(block) => block.title.clone(),
+        Component::Metric(card) => card.title.clone().or_else(|| {
+            dashboard
+                .frontmatter
+                .metrics
+                .get(&card.metric)
+                .and_then(|metric| metric.label.clone())
+        }),
+        Component::Gauge(card) => card.title.clone().or_else(|| {
+            dashboard
+                .frontmatter
+                .metrics
+                .get(&card.metric)
+                .and_then(|metric| metric.label.clone())
+        }),
+        Component::Funnel(block) => block.title.clone(),
+        Component::Pivot(block) => block.title.clone(),
+        _ => None,
+    }
+}
+
+fn export_toolbar_html(dashboard: &Dashboard, component: &Component, key: &str) -> Option<String> {
+    let formats = export_formats_for_component(dashboard, component);
+    if formats.is_empty() {
+        return None;
+    }
+    let title = component_export_title(dashboard, component)
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| key.to_string());
+    let basename = crate::export::export_download_basename(dashboard, key);
+    let (kind_attr, metric_attr) = match component {
+        Component::Plot(_) => ("plot", None),
+        Component::Table(_) => ("table", None),
+        Component::Metric(card) => ("kpi", Some(card.metric.as_str())),
+        Component::Gauge(card) => ("gauge", Some(card.metric.as_str())),
+        Component::Funnel(_) => ("funnel", None),
+        Component::Pivot(_) => ("pivot", None),
+        _ => ("component", None),
+    };
+    let metric_attr = metric_attr
+        .map(|metric| format!(" data-dash-export-metric=\"{}\"", escape_attr(metric)))
+        .unwrap_or_default();
+    let mut groups = String::new();
+    for (image, name) in [(true, "Image"), (false, "Data")] {
+        let items = formats
+            .iter()
+            .filter(|format| format.is_image() == image)
+            .map(|format| {
+                format!(
+                    "<button type=\"button\" class=\"dash-export-item\" role=\"menuitem\" data-dash-export-format=\"{}\">{}</button>",
+                    format.id(),
+                    format.id().to_ascii_uppercase()
+                )
+            })
+            .collect::<Vec<_>>();
+        if !items.is_empty() {
+            groups.push_str(&format!(
+                "<div class=\"dash-export-group\" role=\"group\" aria-label=\"{name}\"><div class=\"dash-export-group-label\" aria-hidden=\"true\">{name}</div>{}</div>",
+                items.join("")
+            ));
+        }
+    }
+    Some(format!(
+        "<div class=\"dash-export\" data-dash-export data-dash-export-component=\"{key}\" data-dash-export-basename=\"{basename}\" data-dash-export-kind=\"{kind_attr}\"{metric_attr}><details class=\"dash-export-details\"><summary class=\"dash-export-toggle\" aria-label=\"Export {title}\"><span class=\"dash-export-label\">Export</span><span class=\"dash-export-caret\" aria-hidden=\"true\">▾</span></summary><div class=\"dash-export-menu\" role=\"menu\" aria-label=\"Export {title}\">{groups}</div></details><span class=\"dash-export-error\" data-dash-export-error role=\"alert\" hidden></span></div>",
+        key = escape_attr(key),
+        basename = escape_attr(&basename),
+        title = escape_attr(&title),
+    ))
+}
+
 fn render_component<R: Reader>(
     ctx: &RenderCtx<'_, R>,
     component: &Component,
     in_card: bool,
 ) -> Result<String, RenderError> {
     let dashboard = ctx.dashboard;
-    match component {
-        Component::Plot(block) => render_ggsql_plot(ctx, block, in_card),
-        Component::Table(block) => render_ggsql_table(ctx, block, in_card),
+    let html = match component {
+        Component::Plot(block) => render_ggsql_plot(ctx, block, in_card)?,
+        Component::Table(block) => render_ggsql_table(ctx, block, in_card)?,
         Component::Metric(card) => {
             let value = metric_value(dashboard, ctx.runtime, ctx.executor, &card.metric)?;
             let title = card
@@ -1933,24 +2207,22 @@ fn render_component<R: Reader>(
                 escape_html(&value)
             );
             if in_card {
-                Ok(inner)
+                inner
             } else {
-                Ok(format!(
+                format!(
                     "<div class=\"card kpi-card bslib-card bslib-value-box card-body\">{inner}</div>"
-                ))
+                )
             }
         }
         Component::Input(input) => {
-            render_input(dashboard, ctx.runtime, ctx.executor, input, ctx.options)
+            render_input(dashboard, ctx.runtime, ctx.executor, input, ctx.options)?
         }
         Component::Text(text) => {
             let inner = format!("<p>{}</p>", escape_html(&text.text));
             if in_card {
-                Ok(inner)
+                inner
             } else {
-                Ok(format!(
-                    "<div class=\"card text-card bslib-card card-body\">{inner}</div>"
-                ))
+                format!("<div class=\"card text-card bslib-card card-body\">{inner}</div>")
             }
         }
         Component::Code(code) => {
@@ -1960,28 +2232,33 @@ fn render_component<R: Reader>(
                 escape_html(&code.code)
             );
             if in_card {
-                Ok(inner)
+                inner
             } else {
-                Ok(format!(
-                    "<div class=\"card bslib-card card-body\">{inner}</div>"
-                ))
+                format!("<div class=\"card bslib-card card-body\">{inner}</div>")
             }
         }
-        Component::Gauge(card) => render_gauge(ctx, card, in_card),
+        Component::Gauge(card) => render_gauge(ctx, card, in_card)?,
         Component::Funnel(block) => {
             let key = component_key_for(dashboard, component).unwrap_or_default();
-            render_funnel(ctx, block, &key, in_card)
+            render_funnel(ctx, block, &key, in_card)?
         }
         Component::Pivot(block) => {
             let key = component_key_for(dashboard, component).unwrap_or_default();
-            render_pivot(ctx, block, &key, in_card)
+            render_pivot(ctx, block, &key, in_card)?
         }
         Component::Image(block) => {
             let key = component_key_for(dashboard, component).unwrap_or_default();
-            render_image(ctx, block, &key, in_card)
+            render_image(ctx, block, &key, in_card)?
         }
-        Component::Button(block) => render_button(ctx, block, in_card),
+        Component::Button(block) => render_button(ctx, block, in_card)?,
+    };
+    if ctx.show_export
+        && let Some(key) = component_key_for(dashboard, component)
+        && let Some(toolbar) = export_toolbar_html(dashboard, component, &key)
+    {
+        return Ok(format!("{toolbar}{html}"));
     }
+    Ok(html)
 }
 
 fn render_ggsql_plot<R: Reader>(
@@ -4921,5 +5198,324 @@ action: {type: set_param, name: group, value: A, mode: toggle}
             report.diagnostics
         );
         let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    fn export_bytes<R: Reader>(
+        dashboard: &Dashboard,
+        runtime: &Runtime,
+        executor: &Executor<R>,
+        component: &str,
+        format: dash_ir::ExportFormat,
+    ) -> Result<ExportArtifact, ExportError> {
+        export_component(dashboard, runtime, executor, component, format)
+    }
+
+    #[test]
+    fn exports_plot_images_and_component_data_with_current_filters() {
+        let dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let mut runtime = Runtime::new(dashboard.clone());
+        let reader = memory_reader();
+        let mut executor = Executor::new(&dashboard, &reader).unwrap();
+        executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+
+        let svg = export_bytes(
+            &dashboard,
+            &runtime,
+            &executor,
+            "trend",
+            dash_ir::ExportFormat::Svg,
+        )
+        .unwrap();
+        assert_eq!(svg.filename, "retail-trend.svg");
+        assert_eq!(svg.content_type, "image/svg+xml");
+        assert!(String::from_utf8_lossy(&svg.bytes).starts_with("<svg"));
+        let pdf = export_bytes(
+            &dashboard,
+            &runtime,
+            &executor,
+            "trend",
+            dash_ir::ExportFormat::Pdf,
+        )
+        .unwrap();
+        assert!(pdf.bytes.starts_with(b"%PDF-"), "pdf magic");
+
+        let plot_csv = export_bytes(
+            &dashboard,
+            &runtime,
+            &executor,
+            "trend",
+            dash_ir::ExportFormat::Csv,
+        )
+        .unwrap();
+        let plot_csv = String::from_utf8(plot_csv.bytes).unwrap();
+        assert!(plot_csv.starts_with("week,region,revenue\n"), "{plot_csv}");
+        assert!(plot_csv.contains("2026-01-19,South,125"), "{plot_csv}");
+
+        let detail_csv = export_bytes(
+            &dashboard,
+            &runtime,
+            &executor,
+            "detail",
+            dash_ir::ExportFormat::Csv,
+        )
+        .unwrap();
+        let detail_csv = String::from_utf8(detail_csv.bytes).unwrap();
+        assert!(
+            detail_csv.starts_with("region,category,revenue,orders\n"),
+            "{detail_csv}"
+        );
+        assert!(detail_csv.contains("North,A,300.0,2"), "{detail_csv}");
+        let detail_xlsx = export_bytes(
+            &dashboard,
+            &runtime,
+            &executor,
+            "detail",
+            dash_ir::ExportFormat::Xlsx,
+        )
+        .unwrap();
+        assert!(detail_xlsx.bytes.starts_with(b"PK\x03\x04"));
+        assert_eq!(detail_xlsx.filename, "retail-detail.xlsx");
+
+        let kpi_csv = export_bytes(
+            &dashboard,
+            &runtime,
+            &executor,
+            "layout[1].children[0]",
+            dash_ir::ExportFormat::Csv,
+        )
+        .unwrap();
+        let kpi_csv = String::from_utf8(kpi_csv.bytes).unwrap();
+        assert_eq!(kpi_csv, "metric,value\nrevenue,550.0\n");
+
+        // Selection filters target components but not their source plot.
+        let relation = dash_pred::Relation::new(
+            vec!["region".into()],
+            vec![vec![dash_pred::Literal::String("South".into())]],
+        )
+        .unwrap();
+        runtime
+            .set_selection("region_pick", dash_pred::SelectionValue::Tuples(relation))
+            .unwrap();
+        executor.evaluate(&runtime, ChangeKind::Selection).unwrap();
+        let detail_csv = export_bytes(
+            &dashboard,
+            &runtime,
+            &executor,
+            "detail",
+            dash_ir::ExportFormat::Csv,
+        )
+        .unwrap();
+        let detail_csv = String::from_utf8(detail_csv.bytes).unwrap();
+        assert!(detail_csv.contains("South,A,75.0,1"), "{detail_csv}");
+        assert!(!detail_csv.contains("North"), "{detail_csv}");
+        let plot_csv = export_bytes(
+            &dashboard,
+            &runtime,
+            &executor,
+            "trend",
+            dash_ir::ExportFormat::Csv,
+        )
+        .unwrap();
+        let plot_csv = String::from_utf8(plot_csv.bytes).unwrap();
+        assert!(plot_csv.contains("North"), "{plot_csv}");
+    }
+
+    #[test]
+    fn export_policy_caps_and_restricts_formats() {
+        let mut dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let runtime = Runtime::new(dashboard.clone());
+        let reader = memory_reader();
+        let mut executor = Executor::new(&dashboard, &reader).unwrap();
+        executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+
+        dashboard.frontmatter.export =
+            Some(dash_ir::ExportSetting::Config(dash_ir::ExportConfig {
+                formats: Some(vec!["svg".into(), "csv".into()]),
+                max_rows: Some(serde_json::json!(2)),
+                extra: Default::default(),
+            }));
+        assert!(matches!(
+            export_component(
+                &dashboard,
+                &runtime,
+                &executor,
+                "trend",
+                dash_ir::ExportFormat::Pdf
+            ),
+            Err(ExportError::FormatDisabled { .. })
+        ));
+        assert!(matches!(
+            export_component(
+                &dashboard,
+                &runtime,
+                &executor,
+                "detail",
+                dash_ir::ExportFormat::Csv
+            ),
+            Err(ExportError::TooManyRows { limit: 2 })
+        ));
+        assert!(
+            export_component(
+                &dashboard,
+                &runtime,
+                &executor,
+                "trend",
+                dash_ir::ExportFormat::Png
+            )
+            .is_err()
+        );
+
+        dashboard.frontmatter.export = Some(dash_ir::ExportSetting::Bool(false));
+        assert!(matches!(
+            export_component(
+                &dashboard,
+                &runtime,
+                &executor,
+                "trend",
+                dash_ir::ExportFormat::Svg
+            ),
+            Err(ExportError::Disabled(_))
+        ));
+
+        fn disable_export(nodes: &mut [LayoutNode]) {
+            for node in nodes {
+                match node {
+                    LayoutNode::Section(section) => disable_export(&mut section.children),
+                    LayoutNode::Card(card) => disable_export(&mut card.children),
+                    LayoutNode::Group(group) => disable_export(&mut group.children),
+                    LayoutNode::Component(Component::Plot(block))
+                        if block.id.as_deref() == Some("trend") =>
+                    {
+                        block.attrs.insert("export".into(), "false".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut dashboard = parse_dashboard(QMD).expect("qmd parses");
+        disable_export(&mut dashboard.layout);
+        assert!(matches!(
+            export_component(
+                &dashboard,
+                &runtime,
+                &executor,
+                "trend",
+                dash_ir::ExportFormat::Svg
+            ),
+            Err(ExportError::Disabled(_))
+        ));
+        assert!(export_formats_for_component_id(&dashboard, "trend").is_empty());
+    }
+
+    #[test]
+    fn exports_gauge_funnel_and_pivot_data() {
+        let dashboard = parse_dashboard(NEW_COMPONENTS_QMD).expect("qmd parses");
+        let runtime = Runtime::new(dashboard.clone());
+        let reader = new_components_reader();
+        let mut executor = Executor::new(&dashboard, &reader).unwrap();
+        executor.evaluate(&runtime, ChangeKind::Initial).unwrap();
+
+        let gauge = export_component(
+            &dashboard,
+            &runtime,
+            &executor,
+            "gauge",
+            dash_ir::ExportFormat::Csv,
+        )
+        .unwrap();
+        let gauge = String::from_utf8(gauge.bytes).unwrap();
+        assert_eq!(gauge, "metric,value\navg_sale,95.83333333333333\n");
+
+        let funnel = export_component(
+            &dashboard,
+            &runtime,
+            &executor,
+            "sales_funnel",
+            dash_ir::ExportFormat::Csv,
+        )
+        .unwrap();
+        let funnel = String::from_utf8(funnel.bytes).unwrap();
+        assert_eq!(
+            funnel,
+            "stage,metric,value\nVisits,visits,6\nOrders,orders,6\nBuyers,buyers,2\n"
+        );
+
+        let pivot = export_component(
+            &dashboard,
+            &runtime,
+            &executor,
+            "revenue_pivot",
+            dash_ir::ExportFormat::Csv,
+        )
+        .unwrap();
+        let pivot = String::from_utf8(pivot.bytes).unwrap();
+        assert!(pivot.starts_with("region,category,"), "{pivot}");
+        assert!(pivot.contains("online"), "{pivot}");
+        assert!(pivot.contains("North,A,"), "{pivot}");
+        assert!(pivot.contains("subtotal"), "{pivot}");
+        assert!(pivot.contains("Total"), "{pivot}");
+    }
+
+    #[test]
+    fn export_toolbar_only_renders_in_interactive_or_fragment_targets() {
+        let dashboard = parse_dashboard(QMD).expect("qmd parses");
+        let runtime = Runtime::new(dashboard.clone());
+        let reader = memory_reader();
+
+        let static_html =
+            render_dashboard_with_options(&dashboard, &runtime, &reader, &RenderOptions::default())
+                .unwrap();
+        assert!(
+            !static_html.contains("data-dash-export"),
+            "static render has no export menu"
+        );
+
+        let interactive_html = render_dashboard_with_options(
+            &dashboard,
+            &runtime,
+            &reader,
+            &RenderOptions {
+                interactive: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            interactive_html.contains("data-dash-export"),
+            "interactive export menu"
+        );
+        assert!(interactive_html.contains("data-dash-export-format=\"pdf\""));
+        assert!(interactive_html.contains("data-dash-export-format=\"xlsx\""));
+        let fragment = render_component_fragment(
+            &dashboard,
+            &runtime,
+            &Executor::new(&dashboard, &reader).unwrap(),
+            "trend",
+            &RenderOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            fragment.contains("data-dash-export"),
+            "shiny fragment export menu"
+        );
+
+        let mut disabled = dashboard.clone();
+        disabled.frontmatter.export = Some(dash_ir::ExportSetting::Config(dash_ir::ExportConfig {
+            formats: Some(vec!["csv".into()]),
+            max_rows: None,
+            extra: Default::default(),
+        }));
+        let html = render_dashboard_with_options(
+            &disabled,
+            &runtime,
+            &reader,
+            &RenderOptions {
+                interactive: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(html.contains("data-dash-export-format=\"csv\""));
+        assert!(!html.contains("data-dash-export-format=\"svg\""));
     }
 }

@@ -63,6 +63,17 @@ testServer(server, {
   check(grepl(">75</td>", table_html, fixed = TRUE), "South rows rendered")
   check(!grepl(">300</td>", table_html, fixed = TRUE), "North rows filtered by parameter")
 
+  # Component exports come from native download handlers and follow state.
+  layout_html <- paste(output$dashboard_content, collapse = "")
+  check(grepl("dash-shiny-export-link", layout_html, fixed = TRUE), "export links rendered")
+  check(grepl('data-dash-export-format="csv"', layout_html, fixed = TRUE), "csv export link rendered")
+  check(!grepl('data-dash-export-format="png"', layout_html, fixed = TRUE), "png export is browser-side")
+  filtered_path <- output$dash_export_out_detail_csv
+  check(grepl("retail-detail.csv$", filtered_path), "export filename follows dashboard-component")
+  filtered_csv <- paste(readLines(filtered_path, warn = FALSE), collapse = "\n")
+  check(grepl("South,A,75", filtered_csv, fixed = TRUE), "filtered export contains South row")
+  check(!grepl("North", filtered_csv, fixed = TRUE), "filtered export excludes North rows")
+
   # First-class selection_region_pick input updates outputs and chips.
   session$setInputs(param_region = "all")
   session$flushReact()
@@ -87,6 +98,13 @@ testServer(server, {
   table_html <- paste(output$out_detail, collapse = "")
   check(grepl("$550", kpi_html, fixed = TRUE), "cleared selection restores total")
   check(grepl(">75</td>", table_html, fixed = TRUE), "cleared selection restores South rows")
+
+  # Plot image export returns a clean SVG with the native filename.
+  svg_path <- output$dash_export_out_trend_svg
+  check(grepl("retail-trend.svg$", svg_path), "svg export filename")
+  svg_text <- paste(readLines(svg_path, warn = FALSE), collapse = "\n")
+  check(grepl("<svg", svg_text, fixed = TRUE), "svg export content")
+  check(!grepl("data-dash-mark", svg_text, fixed = TRUE), "svg export is clean")
 })
 
 cat("Shiny app server test passed\n")

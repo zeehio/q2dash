@@ -11,7 +11,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use dash_ir::{ComponentAction, Dashboard, ParamSetMode};
+use dash_export::{ExportTable, encode_table};
+use dash_ir::{ComponentAction, Dashboard, ExportFormat, ParamSetMode};
 use dash_pred::{Literal, Relation, SelectionValue};
 use dash_runtime::Runtime;
 use serde::Deserialize;
@@ -26,7 +27,7 @@ thread_local! {
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
     Init {
-        dashboard: Dashboard,
+        dashboard: Box<Dashboard>,
     },
     SetParam {
         name: String,
@@ -76,6 +77,10 @@ enum Request {
         #[serde(default)]
         cache_tables: BTreeMap<String, String>,
     },
+    EncodeTable {
+        table: Box<ExportTable>,
+        format: String,
+    },
 }
 
 fn ok(mut value: Value) -> String {
@@ -89,6 +94,30 @@ fn error(message: impl Into<String>) -> String {
     json!({ "ok": false, "error": message.into() }).to_string()
 }
 
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let value = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((value >> 18) & 63) as usize] as char);
+        out.push(TABLE[((value >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((value >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(value & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 /// Dispatch one JSON request against the thread-local session. This is the
 /// native-testable core of the wasm entry point.
 pub fn handle_request(request_json: &str) -> String {
@@ -98,7 +127,7 @@ pub fn handle_request(request_json: &str) -> String {
     };
     match request {
         Request::Init { dashboard } => {
-            let runtime = Runtime::new(dashboard);
+            let runtime = Runtime::new(*dashboard);
             SESSION.with(|cell| *cell.borrow_mut() = Some(runtime));
             ok(json!({ "initialized": true }))
         }
@@ -172,6 +201,15 @@ pub fn handle_request(request_json: &str) -> String {
             Ok(ok(json!({})))
         }),
         Request::State => with_session(|runtime| Ok(ok(runtime.state_json()))),
+        Request::EncodeTable { table, format } => {
+            let Some(format) = ExportFormat::parse_id(&format) else {
+                return error(format!("unknown table export format {format:?}"));
+            };
+            match encode_table(&table, format) {
+                Ok(bytes) => ok(json!({ "bytes_base64": base64_encode(&bytes) })),
+                Err(err) => error(err.to_string()),
+            }
+        }
         Request::ClearSelections => with_session(|runtime| {
             runtime.clear_all_selections();
             Ok(ok(json!({})))
@@ -710,5 +748,69 @@ mod tests {
         assert!(sql.contains("LIMIT 500"), "sql: {sql}");
         assert_eq!(response["shape"], "rect");
         assert_eq!(response["dimensions"], json!(["region"]));
+    }
+
+    #[test]
+    fn encodes_tables_as_csv_and_xlsx_bytes() {
+        let table = json!({
+            "columns": ["name", "n"],
+            "rows": [["a,b", 12], ["plain", null]]
+        });
+        let csv = call(json!({
+            "op": "encode_table",
+            "format": "csv",
+            "table": table
+        }));
+        assert_eq!(csv["ok"], true, "{csv}");
+        let csv_bytes = base64_decode(csv["bytes_base64"].as_str().unwrap());
+        assert_eq!(
+            String::from_utf8(csv_bytes).unwrap(),
+            "name,n\n\"a,b\",12\nplain,\n"
+        );
+        let xlsx = call(json!({
+            "op": "encode_table",
+            "format": "xlsx",
+            "table": table
+        }));
+        assert_eq!(xlsx["ok"], true);
+        let xlsx_bytes = base64_decode(xlsx["bytes_base64"].as_str().unwrap());
+        assert_eq!(&xlsx_bytes[..4], b"PK\x03\x04");
+        let bad = call(json!({
+            "op": "encode_table",
+            "format": "pdf",
+            "table": table
+        }));
+        assert_eq!(bad["ok"], false);
+    }
+
+    fn base64_decode(text: &str) -> Vec<u8> {
+        let table = |byte: u8| -> u8 {
+            match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => 0,
+            }
+        };
+        let bytes = text.as_bytes();
+        let mut out = Vec::new();
+        let mut index = 0;
+        while index + 3 < bytes.len() {
+            let a = table(bytes[index]);
+            let b = table(bytes[index + 1]);
+            let c = table(bytes[index + 2]);
+            let d = table(bytes[index + 3]);
+            out.push((a << 2) | (b >> 4));
+            if bytes[index + 2] != b'=' {
+                out.push((b << 4) | (c >> 2));
+            }
+            if bytes[index + 3] != b'=' {
+                out.push((c << 6) | d);
+            }
+            index += 4;
+        }
+        out
     }
 }

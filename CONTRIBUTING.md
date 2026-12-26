@@ -19,11 +19,11 @@ required):
   `71504271af551a3c082a2889b477fff17a460241` (`quarto-dev/q2`). These are
   internal interfaces without a crates.io release.
 - **ggsql**: crates.io crate `0.6.0` with features `sqlite`, `adbc`, `odbc`,
-  `html`, `svg`. The PyPI `ggsql` package is separate Python bindings and is
-  not used by this Rust build.
+  `html`, `svg`, `pdf`. The PyPI `ggsql` package is separate Python bindings and
+  is not used by this Rust build.
 - **q2dash-assets**: prebuilt browser runtime bundle (`dash_wasm.wasm`,
   `dash-client.mjs`, pinned `ggsql-wasm@0.6.0` JS/WASM/fonts) from
-  <https://github.com/zeehio/q2dash-assets>, pinned by git tag `v0.3.0`. It is
+  <https://github.com/zeehio/q2dash-assets>, pinned by git tag `v0.4.0`. It is
   embedded in the `q2dash` binary and Python wheel and powers `q2dash export`.
 
 Workspace crates:
@@ -37,6 +37,7 @@ crates/
   dash-graph/         reactive dependency graph and cycle detection
   dash-runtime/       runtime state and filtered SQL rendering
   dash-render/        static HTML renderer (ggsql SVG/HTML + KPI cards)
+  dash-export/        shared export policy, slugs and CSV/XLSX encoders
   dash-plan/          warehouse/cache/browser execution planner
   dash-exec/          plan executor, session cache and browser extracts
   dash-serve/         interactive HTTP runtime and state events

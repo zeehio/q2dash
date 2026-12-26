@@ -37,6 +37,9 @@ pub struct Frontmatter {
     pub models: BTreeMap<String, Model>,
     #[serde(default)]
     pub metrics: BTreeMap<String, Metric>,
+    /// Component export policy (`export: false` or a settings mapping).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<ExportSetting>,
     /// Source spans keyed by diagnostic path (e.g. `models.sales.sql`,
     /// `layout[1].children[0].query`), populated by the QMD adapter.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -63,6 +66,181 @@ pub struct Dashboard {
     pub frontmatter: Frontmatter,
     #[serde(default)]
     pub layout: Vec<LayoutNode>,
+}
+
+/// Component export formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    Svg,
+    Pdf,
+    Png,
+    Csv,
+    Xlsx,
+}
+
+impl ExportFormat {
+    pub const ALL: [ExportFormat; 5] = [
+        ExportFormat::Svg,
+        ExportFormat::Pdf,
+        ExportFormat::Png,
+        ExportFormat::Csv,
+        ExportFormat::Xlsx,
+    ];
+
+    pub fn parse_id(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "svg" => Some(Self::Svg),
+            "pdf" => Some(Self::Pdf),
+            "png" => Some(Self::Png),
+            "csv" => Some(Self::Csv),
+            "xlsx" => Some(Self::Xlsx),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Pdf => "pdf",
+            Self::Png => "png",
+            Self::Csv => "csv",
+            Self::Xlsx => "xlsx",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        self.id()
+    }
+
+    pub fn content_type(self) -> &'static str {
+        match self {
+            Self::Svg => "image/svg+xml",
+            Self::Pdf => "application/pdf",
+            Self::Png => "image/png",
+            Self::Csv => "text/csv; charset=utf-8",
+            Self::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        }
+    }
+
+    pub fn is_image(self) -> bool {
+        matches!(self, Self::Svg | Self::Pdf | Self::Png)
+    }
+
+    pub fn is_data(self) -> bool {
+        matches!(self, Self::Csv | Self::Xlsx)
+    }
+}
+
+/// Dashboard-level `export:` setting: a boolean or a settings mapping.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ExportSetting {
+    Bool(bool),
+    Config(ExportConfig),
+}
+
+/// Mapping form of the dashboard-level `export:` setting.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExportConfig {
+    /// Allowed format ids (`svg`, `pdf`, `png`, `csv`, `xlsx`). `None` = all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formats: Option<Vec<String>>,
+    /// Row cap as written in the document; validated by `dash-semantics`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<serde_json::Value>,
+    /// Unknown mapping keys retained for semantic validation.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl ExportConfig {
+    pub const DEFAULT_MAX_ROWS: u64 = 100_000;
+
+    /// The configured positive integer row cap, when valid.
+    pub fn max_rows(&self) -> Option<u64> {
+        match self.max_rows.as_ref()? {
+            serde_json::Value::Number(number) => number.as_u64().filter(|value| *value > 0),
+            _ => None,
+        }
+    }
+}
+
+impl ExportSetting {
+    pub fn enabled(&self) -> bool {
+        match self {
+            Self::Bool(enabled) => *enabled,
+            Self::Config(_) => true,
+        }
+    }
+
+    pub fn config(&self) -> Option<&ExportConfig> {
+        match self {
+            Self::Config(config) => Some(config),
+            Self::Bool(_) => None,
+        }
+    }
+
+    /// Allowed formats as configured, or `None` when all formats are allowed.
+    pub fn allowed_formats(&self) -> Option<Vec<ExportFormat>> {
+        let config = self.config()?;
+        let formats = config.formats.as_ref()?;
+        Some(
+            formats
+                .iter()
+                .filter_map(|format| ExportFormat::parse_id(format))
+                .collect(),
+        )
+    }
+
+    pub fn max_rows(&self) -> u64 {
+        self.config()
+            .and_then(ExportConfig::max_rows)
+            .unwrap_or(ExportConfig::DEFAULT_MAX_ROWS)
+    }
+}
+
+impl Dashboard {
+    /// Whether exports are enabled at the dashboard level (default: yes).
+    pub fn export_enabled(&self) -> bool {
+        self.frontmatter
+            .export
+            .as_ref()
+            .map(ExportSetting::enabled)
+            .unwrap_or(true)
+    }
+
+    /// Dashboard row cap before any deployment ceiling.
+    pub fn export_max_rows(&self) -> u64 {
+        self.frontmatter
+            .export
+            .as_ref()
+            .map(ExportSetting::max_rows)
+            .unwrap_or(ExportConfig::DEFAULT_MAX_ROWS)
+    }
+
+    /// Whether a format is permitted by the dashboard `export.formats` list.
+    pub fn export_format_allowed(&self, format: ExportFormat) -> bool {
+        if !self.export_enabled() {
+            return false;
+        }
+        match self
+            .frontmatter
+            .export
+            .as_ref()
+            .and_then(ExportSetting::allowed_formats)
+        {
+            Some(allowed) => allowed.contains(&format),
+            None => true,
+        }
+    }
+}
+
+/// Per-component opt-out attribute (`export: false` on a div or `#| export: false`).
+pub fn component_export_enabled(attrs: &StringMap) -> bool {
+    !attrs
+        .get("export")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("false"))
 }
 
 /// A named database connection.
@@ -711,5 +889,46 @@ mod tests {
         assert_eq!(dash, back);
         assert!(json.contains("\"metrics\""));
         assert!(json.contains("\"layout\""));
+    }
+
+    #[test]
+    fn export_setting_accepts_boolean_and_mapping_forms() {
+        let disabled: Frontmatter =
+            serde_json::from_value(serde_json::json!({ "export": false })).unwrap();
+        assert!(!disabled.export.as_ref().unwrap().enabled());
+
+        let configured: Frontmatter = serde_json::from_value(serde_json::json!({
+            "export": { "formats": ["svg", "csv"], "max_rows": 500 }
+        }))
+        .unwrap();
+        let setting = configured.export.as_ref().unwrap();
+        assert!(setting.enabled());
+        assert_eq!(setting.max_rows(), 500);
+        assert_eq!(
+            setting.allowed_formats().unwrap(),
+            vec![ExportFormat::Svg, ExportFormat::Csv]
+        );
+        let dashboard = Dashboard {
+            frontmatter: configured,
+            layout: vec![],
+        };
+        assert!(dashboard.export_enabled());
+        assert!(dashboard.export_format_allowed(ExportFormat::Csv));
+        assert!(!dashboard.export_format_allowed(ExportFormat::Pdf));
+        assert_eq!(dashboard.export_max_rows(), 500);
+    }
+
+    #[test]
+    fn export_config_retains_unknown_keys_and_invalid_max_rows() {
+        let fm: Frontmatter = serde_json::from_value(serde_json::json!({
+            "export": { "formats": ["svg"], "max_rows": -1, "extra": true }
+        }))
+        .unwrap();
+        let config = fm.export.unwrap();
+        let ExportSetting::Config(config) = config else {
+            panic!("expected mapping");
+        };
+        assert!(config.max_rows().is_none());
+        assert!(config.extra.contains_key("extra"));
     }
 }
