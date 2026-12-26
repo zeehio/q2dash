@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "dash-bindings"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-exec",
  "dash-graph",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "dash-exec"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "dash-plan",
@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "dash-export"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "serde",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "dash-graph"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "dash-semantics",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "dash-ir"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "dash-lsp"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-exec",
  "dash-ir",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "dash-mcp"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "dash-exec",
@@ -882,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "dash-plan"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "thiserror 2.0.21",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "dash-pred"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -899,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "dash-python"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-bindings",
  "dash-ir",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "dash-q2-adapter"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "dash-semantics",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "dash-r"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-bindings",
  "extendr-api",
@@ -942,7 +942,7 @@ dependencies = [
 
 [[package]]
 name = "dash-render"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "arrow",
  "dash-exec",
@@ -963,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "dash-runtime"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "dash-pred",
@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "dash-schema"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-exec",
  "dash-ir",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "dash-semantics"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-ir",
  "dash-pred",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "dash-serve"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-exec",
  "dash-ir",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "dash-shiny"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-bindings",
  "dash-exec",
@@ -1034,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "dash-studio"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "dash-exec",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "dash-wasm"
-version = "0.3.1"
+version = "0.4.1"
 dependencies = [
  "dash-export",
  "dash-ir",
