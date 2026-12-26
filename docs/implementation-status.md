@@ -164,8 +164,9 @@
   `export_dashboard` for standalone interactive HTML and installs a `q2dash`
   console entry point that runs the bundled CLI/MCP server
   (`python -m q2dash.cli` equivalent). `.github/workflows/wheels.yml`
-  builds abi3 wheels for Linux x86_64/aarch64 (manylinux 2014), macOS
-  x86_64/arm64 and Windows x86_64 plus a source distribution, smoke-tests each
+  builds abi3 wheels for Linux x86_64/aarch64 (manylinux 2014 and musllinux
+  1.2), macOS x86_64/arm64 and Windows x86_64 plus a source distribution,
+  smoke-tests each
   (including rebuilding the sdist with `GGSQL_SKIP_GENERATE=1` and no
   tree-sitter CLI), and publishes all tagged releases with PyPI trusted
   publishing. Build locally with `cd
