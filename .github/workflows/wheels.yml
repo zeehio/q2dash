@@ -142,7 +142,7 @@ jobs:
           python -m venv /tmp/venv
           /tmp/venv/bin/python -m pip install --upgrade pip
           /tmp/venv/bin/python -m pip install q2dash/dist/*.whl
-          case "$(ls /tmp/venv/lib/python*/site-packages/q2dash-*.dist-info/WHEEL)" in
+          case "$(cat /tmp/venv/lib/python*/site-packages/q2dash-*.dist-info/WHEEL)" in
             *musllinux_1_2*) ;;
             *) echo "expected a musllinux_1_2 wheel"; exit 1 ;;
           esac
