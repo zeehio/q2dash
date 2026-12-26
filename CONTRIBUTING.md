@@ -93,31 +93,27 @@ Run the same coverage report locally:
 # target/coverage/coverage.txt, target/coverage/lcov.info, target/coverage/html/
 ```
 
-## Updating the browser runtime bundle
+## Releasing and updating the browser runtime bundle
 
-`q2dash export` embeds the prebuilt bundle from the `q2dash-assets` crate, so
-it works offline without `npm`/WASM at install time. To publish a new bundle
-(for example after changing `crates/dash-wasm/client/dash-client.mjs` or
-bumping `ggsql-wasm`), run the **Publish browser assets** workflow
-(`.github/workflows/publish-assets.yml`) from the Actions tab with a new tag
-such as `v0.1.1`. It builds `target/dash-assets`, syncs it into
-`zeehio/q2dash-assets`, runs that crate's tests, pushes the new commit and tag,
-and opens a q2dash PR bumping `crates/dash-mcp/Cargo.toml` + `Cargo.lock`.
+Follow [docs/releasing.md](docs/releasing.md) for the full release checklist.
+The short version:
+
+- Never build, copy, commit, tag or push `zeehio/q2dash-assets` by hand.
+- Publish a new bundle only through the **Publish browser assets** workflow
+  (`.github/workflows/publish-assets.yml`), dispatched on a pushed q2dash
+  branch with a new tag such as `v0.4.1` and `open_pr=true`. It builds
+  `target/dash-assets` from that branch, syncs it into q2dash-assets, bumps
+  that crate's version and tag, tests it, and opens the q2dash PR with the
+  `crates/dash-mcp/Cargo.toml` + `Cargo.lock` pin bump.
+- Wait for every PR check before merging; workflow-created PRs may report no
+  checks until they are reopened with your own credentials.
+- Tag q2dash only after the release PR is merged and green.
 
 The workflow needs a repository secret `Q2DASH_ASSETS_TOKEN`: a fine-grained
-PAT with `contents: write` access to `zeehio/q2dash-assets`. (The built-in
-`GITHUB_TOKEN` cannot push to the separate repository.) To do the same step
-manually from a checkout with both repositories:
-
-```sh
-(cd crates/dash-wasm && npm ci && npm run build:wasm && npm run build:assets)
-sh scripts/sync-q2dash-assets.sh ../q2dash-assets
-```
-
-Then bump `version` in `q2dash-assets/Cargo.toml`, commit/tag, and bump the
-pinned tag in `crates/dash-mcp/Cargo.toml` + `cargo update -p q2dash-assets`.
-CI's `wasm` job builds the same bundle so WASM/client changes are exercised,
-and `q2dash-assets` has its own CI workflow for its crate tests.
+PAT with `contents: write` access to `zeehio/q2dash-assets` (the built-in
+`GITHUB_TOKEN` cannot push to the separate repository). For local verification
+only, `(cd crates/dash-wasm && npm ci && npm test)` builds and tests the
+bundle; do not publish from that checkout.
 
 ## Test
 
