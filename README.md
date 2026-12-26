@@ -140,6 +140,7 @@ See the result: [interactive offline HTML](examples/ai_penguins/penguins_dashboa
 ### Technical reference
 
 - [Architecture and design](docs/architecture.md)
+- [Release process](docs/releasing.md)
 - [Detailed implementation notes](docs/implementation-status.md)
 - [Roadmap and project status](docs/roadmap.md)
 - [Contributing and development guide](CONTRIBUTING.md)
