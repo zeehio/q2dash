@@ -18,7 +18,7 @@ dash-schema = { path = "../dash-schema" }
 dash-semantics = { path = "../dash-semantics" }
 dash-serve = { path = "../dash-serve" }
 dash-studio = { path = "../dash-studio" }
-q2dash-assets = { git = "https://github.com/zeehio/q2dash-assets", tag = "v0.4.0" }
+q2dash-assets = { git = "https://github.com/zeehio/q2dash-assets", tag = "v0.4.1" }
 ggsql = { version = "0.6.0", default-features = false, features = ["sqlite", "adbc", "odbc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { workspace = true, features = ["derive"] }
